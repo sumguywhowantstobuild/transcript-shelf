@@ -1,0 +1,18 @@
+# Secrets: never commit real settings. Keep .env.example, which has names only.
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+
+# Logs and local data
+*.log
+
+# OS files
+Thumbs.db
+.DS_Store
