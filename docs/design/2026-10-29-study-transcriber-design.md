@@ -86,12 +86,15 @@ transcripts in the hub, which is what lets Claude use them (Ariel's reason for t
 
 Builder-level calls made in this design (Claude's, open to Ariel's correction):
 
-- **Python 3.11, standard library only** for the tool (the line uses the standard library's `sqlite3`), with `pytest`
+- **Python 3.14, standard library only** for the tool (the line uses the standard library's `sqlite3`), with `pytest`
   and `PyYAML` as development dependencies only (the standard library has no YAML parser; the hub already uses
   PyYAML to read front matter, `brain/notes.py`). The hub's
   scripts are Python with pytest, and test-first needs a testable language; the prototype is PowerShell without
-  tests and is retired once this replaces it. The installed Python is 3.11.4 (2023); the build uses the latest 3.11
-  patch release (security fixes; 3.11 is supported until October 2027).
+  tests and is retired once this replaces it. The installed Python is 3.11.4 (2023); the build uses the latest 3.14
+  patch release (3.14.10 on 2026-10-29), from the python.org installer with its SHA-256 checked against the release
+  page. Changed from 3.11 on 2026-10-31: Windows installers for 3.11 ended at 3.11.9, so its later security fixes
+  can't be installed on Windows; 3.14 is in bugfix support with installers, and 3.15 (October 2026) is passed over
+  until its wheels settle.
 - **External programs stay external:** the official `yt-dlp.exe` (self-updating, first copy checked against the
   published SHA-256), Buzz 1.4.5's command line, FFmpeg and FFprobe (yt-dlp needs both to extract audio; installed
   with winget, `Gyan.FFmpeg` 9.0.2, on the path) and Deno (below). No pip install of any. At start the tool checks

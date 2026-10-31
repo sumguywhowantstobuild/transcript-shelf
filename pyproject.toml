@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "study-transcriber"
+version = "0.1.0"
+description = "Turns pasted video links into transcript notes filed in a notes hub."
+requires-python = ">=3.14"
+# Runtime imports the standard library only. pytest and PyYAML are development
+# dependencies, pinned with hashes in requirements-dev.txt.
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
