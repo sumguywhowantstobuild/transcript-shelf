@@ -8,7 +8,7 @@ document wins; everything it does not mention stays as approved. Status: draft f
 Decided with Ariel on 2026-11-01, during the build (milestone 1 merged, Task 5 built and staged on a hub branch, not
 committed):
 
-1. **Transcripts live in their own repo, not in the notes hub.** Ariel wants them neat and apart from his own notes.
+1. **Transcripts live in their own repo, not in the notes hub.** Ariel wants them neat and apart from Ariel's own notes.
    It also keeps strangers' text out of the hub by structure rather than by every hub tool remembering to skip a
    folder (production standard: keep untrusted input apart from trusted data), and keeps the hub's history from
    growing by about 100 notes a week.
