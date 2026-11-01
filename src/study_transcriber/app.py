@@ -10,11 +10,14 @@ the console mode and exiting with code 0. The worker is a daemon thread, so the 
 ends with the window.
 """
 
+import os
 import threading
 import time
+from pathlib import Path
 
 from study_transcriber.console import LineEditor, Progress, Terminal, render
-from study_transcriber.line import Line, MemoryLine
+from study_transcriber.line import Line
+from study_transcriber.linestore import open_line
 from study_transcriber.linkline import Command, Entry, Refusal, parse_line
 
 _MAX_MESSAGES = 4
@@ -89,11 +92,13 @@ def worker_loop(line: Line, box: ProgressBox) -> None:
             time.sleep(_IDLE_SECONDS)
 
 
-def window_loop(term, line: Line, box: ProgressBox, clock=time.monotonic, sleep=time.sleep) -> None:
+def window_loop(term, line: Line, box: ProgressBox, clock=time.monotonic, sleep=time.sleep,
+                start_messages: list[str] | None = None) -> None:
     """Read keys, act on completed lines, redraw on any change and at least once a second.
+    ``start_messages`` (what happened while opening the line) show in the message area at first.
     Returns on ``quit``; a KeyboardInterrupt passes through to the caller."""
     editor = LineEditor()
-    messages: list[str] = []
+    messages: list[str] = list(start_messages or [])[-_MAX_MESSAGES:]
     last_text = None
     last_drawn = 0.0
     while True:
@@ -112,14 +117,27 @@ def window_loop(term, line: Line, box: ProgressBox, clock=time.monotonic, sleep=
         sleep(_POLL_SECONDS)
 
 
+def home_folder() -> Path:
+    """The working folder: env STUDY_TRANSCRIBER_HOME, else %LOCALAPPDATA%\\study-transcriber. Created if missing."""
+    override = os.environ.get("STUDY_TRANSCRIBER_HOME")
+    if override:
+        home = Path(override)
+    else:
+        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        home = Path(local) / "study-transcriber"
+    home.mkdir(parents=True, exist_ok=True)
+    return home
+
+
 def main() -> int:
     term = Terminal()
-    line = MemoryLine()
     box = ProgressBox()
+    line, damaged = open_line(home_folder() / "line.db")
+    start_messages = ([damaged] if damaged else []) + line.recover()
     term.enable_vt()
     try:
         threading.Thread(target=worker_loop, args=(line, box), daemon=True).start()
-        window_loop(term, line, box)
+        window_loop(term, line, box, start_messages=start_messages)
     except KeyboardInterrupt:
         pass
     finally:
