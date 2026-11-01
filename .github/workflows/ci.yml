@@ -51,3 +51,43 @@ jobs:
           fi
       - name: Scan the full history
         run: gitleaks git . --no-banner --redact --verbose
+
+  tests:
+    name: Tests
+    # The tool is a Windows console program (job object, file lock, console input), so its tests run where it runs.
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # the tests need no token
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14" # the same minor version as the laptop (design, builder-level calls)
+      - name: Install the pinned dev tools (hashes required)
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+      - name: Install the package (no dependencies, the runtime uses the standard library only)
+        run: python -m pip install -e . --no-deps
+      - name: Run the tests
+        run: python -m pytest -q
+
+  deps:
+    name: Dependency audit
+    # Linux again: the audit only reads the pinned file, and Windows minutes count 2x.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PIP_AUDIT_VERSION: 2.10.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install pip-audit (pinned version)
+        run: python -m pip install "pip-audit==${PIP_AUDIT_VERSION}"
+      # Fails on a known vulnerability in any pinned package, and (--strict) when a package could not be checked at
+      # all, so a silent skip cannot pass. --require-hashes makes it audit exactly the hashed files in the pin file.
+      - name: Audit the pinned dev dependencies
+        run: pip-audit -r requirements-dev.txt --require-hashes --strict
