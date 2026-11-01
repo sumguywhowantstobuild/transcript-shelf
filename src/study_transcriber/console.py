@@ -16,13 +16,25 @@ from dataclasses import dataclass
 from study_transcriber.line import Item, Snapshot
 
 # getwch() sends an arrow, navigation or function key as a prefix ("\x00" or "\xe0") and then a
-# code. "\xe0" is also the letter a-grave, so a prefix is only believed when the next character is
-# one of these codes (Home, Up, PgUp, Left, Right, End, Down, PgDn, Insert, Delete, F1 to F10, F11,
-# F12). Enter is never one of them, so a line cannot merge with the next. Text that happens to
-# follow a-grave with one of these capital letters is lost with it; getwch cannot tell the two apart.
+# code (the PC scan-code table). "\xe0" is also the letter a-grave, so a prefix is only believed when
+# the next character is a code its keys send. Swallowed after both prefixes: Home, Up, PgUp, Left,
+# Right, End, Down, PgDn, Insert, Delete, F1 to F10, F11, F12; with Ctrl, the navigation keys
+# (0x73-0x77, 0x84, 0x8D, 0x91-0x93); with Shift, Ctrl or Alt, F11 and F12 (0x87-0x8C). Swallowed
+# after "\x00" only (a NUL is never typed text, and as "\xe0" codes they would eat letters and signs):
+# Shift, Ctrl or Alt with F1 to F10 (0x54-0x71) and Alt with the navigation keys (0x97-0xA3).
+# Enter, "\n", Backspace, Delete (0x7f) and Tab are never codes, so a line cannot merge with the next.
+# Accepted cost: an a-grave typed straight before one of the "\xe0" codes is lost with it, and
+# getwch cannot tell the two apart. The ASCII ones are the capitals G H I K M O P Q R S A B C D, the
+# signs ; < = > ? @, and the lowercase s t u v w (Ctrl+Left, Right, End, PgDn, Home).
 _NUL_PREFIX = "\x00"
 _GRAVE_PREFIX = "\xe0"
-_SCAN_CODES = frozenset("GHIKMOPQRS;<=>?@ABCD\x85\x86")
+_PLAIN_CODES = "GHIKMOPQRS;<=>?@ABCD\x85\x86"
+_CTRL_NAVIGATION = "stuvw\x84\x8d\x91\x92\x93"
+_MODIFIED_F11_F12 = "".join(chr(c) for c in range(0x87, 0x8D))
+_MODIFIED_F1_TO_F10 = "".join(chr(c) for c in range(0x54, 0x72))
+_ALT_NAVIGATION = "".join(chr(c) for c in range(0x97, 0xA4))
+_GRAVE_CODES = frozenset(_PLAIN_CODES + _CTRL_NAVIGATION + _MODIFIED_F11_F12)
+_NUL_CODES = _GRAVE_CODES | frozenset(_MODIFIED_F1_TO_F10 + _ALT_NAVIGATION)
 _MAX_LISTED = 4  # links listed under Waiting and under Failed; the rest are counted
 _ESTIMATE_SPEED = 28  # Buzz "small" transcribes about 28 times real time on this laptop
 
@@ -39,9 +51,10 @@ class LineEditor:
     def feed(self, ch: str) -> list[str]:
         if self._prefix is not None:
             prefix, self._prefix = self._prefix, None
-            if ch in _SCAN_CODES:
-                if prefix == _GRAVE_PREFIX:
-                    self.buffer = self.buffer[:-1]  # take back the a-grave shown for it
+            if prefix == _GRAVE_PREFIX and ch in _GRAVE_CODES:
+                self.buffer = self.buffer[:-1]  # take back the a-grave shown for it
+                return []
+            if prefix == _NUL_PREFIX and ch in _NUL_CODES:
                 return []
         # getwch hands out a character outside the BMP (an emoji) as two surrogate units.
         if self._high is not None:

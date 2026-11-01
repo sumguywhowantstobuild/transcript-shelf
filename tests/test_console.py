@@ -69,6 +69,92 @@ def test_navigation_and_function_keys_are_swallowed(prefix, code):
     ed = LineEditor(); feed_all(ed, "a" + prefix + code + "b"); assert ed.buffer == "ab"
 
 
+# The codes getwch sends after a prefix, written out from the PC scan-code table (not from the code).
+PLAIN_NAV = list("GHIKMOPQRS")                        # Home Up PgUp Left Right End Down PgDn Ins Del
+F1_TO_F10 = list(";<=>?@ABCD")
+F11_F12 = ["\x85", "\x86"]
+CTRL_NAV = list("stuvw") + ["\x84", "\x8d", "\x91", "\x92", "\x93"]
+MODIFIED_F1_TO_F10 = [chr(c) for c in range(0x54, 0x72)]       # Shift, Ctrl, Alt + F1 to F10
+MODIFIED_F11_F12 = [chr(c) for c in range(0x87, 0x8D)]         # Shift, Ctrl, Alt + F11, F12
+ALT_NAV = [chr(c) for c in range(0x97, 0xA4)]
+# "\xe0" is also a typed a-grave, so it gets only the codes its keys send; the F-keys with a modifier
+# are letters and signs, which would eat real text, so they are "\x00" only.
+CODES_AFTER = {
+    "\x00": set(PLAIN_NAV + F1_TO_F10 + F11_F12 + CTRL_NAV + MODIFIED_F1_TO_F10 + MODIFIED_F11_F12 + ALT_NAV),
+    "\xe0": set(PLAIN_NAV + F1_TO_F10 + F11_F12 + CTRL_NAV + MODIFIED_F11_F12),
+}
+
+
+@pytest.mark.parametrize("prefix", ["\x00", "\xe0"])
+@pytest.mark.parametrize("code", CTRL_NAV + MODIFIED_F11_F12)
+def test_modified_navigation_and_f11_f12_are_swallowed_after_either_prefix(prefix, code):
+    ed = LineEditor(); feed_all(ed, "a" + prefix + code + "b"); assert ed.buffer == "ab"
+
+
+@pytest.mark.parametrize("code", MODIFIED_F1_TO_F10 + ALT_NAV)
+def test_modified_f_keys_and_alt_navigation_are_swallowed_after_nul(code):
+    ed = LineEditor(); feed_all(ed, "a\x00" + code + "b"); assert ed.buffer == "ab"
+
+
+def test_exactly_the_listed_codes_are_swallowed_after_a_grave():
+    # Every character 0 to 255 after "\xe0" is tried; only the listed codes may make the a-grave vanish.
+    swallowed = set()
+    for n in range(256):
+        ch = chr(n)
+        if ch in "\r\n\b\x7f\t":
+            continue  # Enter, Backspace and Tab have their own tests
+        ed = LineEditor(); feed_all(ed, "x\xe0" + ch)
+        if ed.buffer == "x":
+            swallowed.add(ch)
+    assert swallowed == CODES_AFTER["\xe0"]
+
+
+def test_exactly_the_listed_codes_are_swallowed_after_nul():
+    # A NUL is never typed text and is dropped either way, so only a printable code shows the difference
+    # (a code that prints nothing leaves the same buffer swallowed or not).
+    swallowed = set()
+    for n in range(256):
+        ch = chr(n)
+        if ch.isprintable():
+            ed = LineEditor(); feed_all(ed, "x\x00" + ch)
+            if ed.buffer == "x":
+                swallowed.add(ch)
+    assert swallowed == {c for c in CODES_AFTER["\x00"] if c.isprintable()}
+
+
+@pytest.mark.parametrize("prefix", ["\x00", "\xe0"])
+def test_enter_after_either_prefix_still_ends_the_line(prefix):
+    keep = "\xe0" if prefix == "\xe0" else ""
+    assert feed_all(LineEditor(), "ab" + prefix + "\rcd" + prefix + "\n") == ["ab" + keep, "cd" + keep]
+    assert feed_all(LineEditor(), "ab" + prefix + "\r\ncd\r") == ["ab" + keep, "cd"]
+
+
+@pytest.mark.parametrize("prefix", ["\x00", "\xe0"])
+@pytest.mark.parametrize("key", ["\b", "\x7f", "\t"])
+def test_backspace_and_tab_after_either_prefix_still_work(prefix, key):
+    ed = LineEditor(); feed_all(ed, "ab" + prefix + key + "c")
+    keep = "\xe0" if prefix == "\xe0" else ""
+    # for "\xe0" the a-grave was already in the buffer, so Backspace removes it and Tab follows it
+    expected = {"\b": "ab" if prefix == "\xe0" else "a", "\x7f": "ab" if prefix == "\xe0" else "a",
+                "\t": "ab" + keep + " "}[key] + "c"
+    assert ed.buffer == expected
+
+
+def test_enter_backspace_and_tab_are_in_no_code_list():
+    for codes in CODES_AFTER.values():
+        assert not codes & set("\r\n\b\x7f\t")
+
+
+@pytest.mark.parametrize("letter", [c for c in "abcdefghijklmnopqrstuvwxyz0123456789 .,-" if c not in CODES_AFTER["\xe0"]])
+def test_a_grave_followed_by_ordinary_text_is_kept(letter):
+    ed = LineEditor(); feed_all(ed, "x\xe0" + letter); assert ed.buffer == "x\xe0" + letter
+
+
+@pytest.mark.parametrize("prefix", ["\x00", "\xe0"])
+def test_a_modified_key_leaves_no_trace_and_the_next_line_is_unaffected(prefix):
+    assert feed_all(LineEditor(), "ab" + prefix + "s" + "cd" + prefix + "\x93\ref\r") == ["abcd", "ef"]
+
+
 def test_nul_prefix_before_text_is_dropped_but_not_the_text():
     ed = LineEditor(); feed_all(ed, "a\x00zb"); assert ed.buffer == "azb"
 
