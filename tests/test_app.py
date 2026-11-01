@@ -1,4 +1,4 @@
-from study_transcriber.app import ProgressBox, handle_lines, home_folder, process_one, window_loop
+from study_transcriber.app import ProgressBox, handle_lines, process_one, window_loop
 from study_transcriber.line import MemoryLine
 
 
@@ -125,18 +125,6 @@ def test_window_loop_shows_the_start_up_messages():
     window_loop(term, ln, ProgressBox(), clock=clock, sleep=clock.sleep,
                 start_messages=["The saved line was damaged.", "1 link picked up again."])
     assert "The saved line was damaged." in term.drawn[0] and "1 link picked up again." in term.drawn[0]
-
-
-def test_home_folder_uses_the_override_and_creates_it(tmp_path, monkeypatch):
-    target = tmp_path / "custom" / "home"
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(target))
-    assert home_folder() == target and target.is_dir()
-
-
-def test_home_folder_defaults_to_local_app_data(tmp_path, monkeypatch):
-    monkeypatch.delenv("STUDY_TRANSCRIBER_HOME", raising=False)
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    assert home_folder() == tmp_path / "study-transcriber" and (tmp_path / "study-transcriber").is_dir()
 
 
 def test_window_loop_lets_ctrl_c_through():

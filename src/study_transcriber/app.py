@@ -13,12 +13,13 @@ ends with the window.
 import os
 import threading
 import time
-from pathlib import Path
 
 from study_transcriber.console import LineEditor, Progress, Terminal, render
 from study_transcriber.line import Line
 from study_transcriber.linestore import open_line
 from study_transcriber.linkline import Command, Entry, Refusal, parse_line
+from study_transcriber.lock import acquire
+from study_transcriber.settings import SettingsError, home_dir, load_settings
 
 _MAX_MESSAGES = 4
 _POLL_SECONDS = 0.02
@@ -117,29 +118,33 @@ def window_loop(term, line: Line, box: ProgressBox, clock=time.monotonic, sleep=
         sleep(_POLL_SECONDS)
 
 
-def home_folder() -> Path:
-    """The working folder: env STUDY_TRANSCRIBER_HOME, else %LOCALAPPDATA%\\study-transcriber. Created if missing."""
-    override = os.environ.get("STUDY_TRANSCRIBER_HOME")
-    if override:
-        home = Path(override)
-    else:
-        local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        home = Path(local) / "study-transcriber"
+def main(argv: list[str] | None = None) -> int:
+    """Start-up path: working folder, lock, settings, the saved line, then the window.
+    A second copy or a bad settings file prints why and exits 1 before the window opens."""
+    home = home_dir(os.environ)
     home.mkdir(parents=True, exist_ok=True)
-    return home
-
-
-def main() -> int:
-    term = Terminal()
-    box = ProgressBox()
-    line, damaged = open_line(home_folder() / "line.db")
-    start_messages = ([damaged] if damaged else []) + line.recover()
-    term.enable_vt()
+    lock = acquire(home)
+    if lock is None:
+        print("Study transcriber is already open in another window.")
+        return 1
     try:
-        threading.Thread(target=worker_loop, args=(line, box), daemon=True).start()
-        window_loop(term, line, box, start_messages=start_messages)
-    except KeyboardInterrupt:
-        pass
+        try:
+            load_settings(home, os.environ)  # checked now so a typo stops the start; used from Task 6
+        except SettingsError as error:
+            print(error)
+            return 1
+        term = Terminal()
+        box = ProgressBox()
+        line, damaged = open_line(home / "line.db")
+        start_messages = ([damaged] if damaged else []) + line.recover()
+        term.enable_vt()
+        try:
+            threading.Thread(target=worker_loop, args=(line, box), daemon=True).start()
+            window_loop(term, line, box, start_messages=start_messages)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            term.restore()
+        return 0
     finally:
-        term.restore()
-    return 0
+        lock.release()
