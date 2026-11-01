@@ -3,6 +3,10 @@
 Small project: the requirements are folded into this document (project kit, "Scale to size"). `docs/PRD.md` points
 here.
 
+**Amended 2026-11-01** by `docs/design/2026-11-01-transcripts-repo-design.md`: transcripts live in their own repo,
+carry several tags instead of one topic, and can be judged against Ariel's setup on request. Where the two differ,
+the amendment wins.
+
 ## Context
 
 Ariel watches useful short videos (TikTok, Facebook, YouTube) and wants to keep what they teach, not just the video.
