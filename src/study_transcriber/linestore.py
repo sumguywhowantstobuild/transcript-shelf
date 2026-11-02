@@ -46,6 +46,15 @@ CREATE TABLE IF NOT EXISTS links (
 )
 """
 
+# Notes written and not yet committed: the path inside the transcripts repo and the SHA-256 of the bytes written.
+# Not part of the line: ``recover`` and ``remove_done`` never touch it, so rows survive a restart.
+_OUTBOX_SCHEMA = """
+CREATE TABLE IF NOT EXISTS outbox (
+    rel    TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL
+)
+"""
+
 
 class DamagedFile(Exception):
     """The file is not a readable SQLite database."""
@@ -66,6 +75,7 @@ class LineStore:
         try:
             conn = self._conn()
             conn.execute(_SCHEMA)
+            conn.execute(_OUTBOX_SCHEMA)
             if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 raise DamagedFile("the integrity check failed")
         except sqlite3.DatabaseError as exc:
@@ -189,6 +199,23 @@ class LineStore:
         finally:
             c.execute("COMMIT")
         return Snapshot(done, Item(*row) if row else None, waiting, failed)
+
+    # -- the outbox --------------------------------------------------------------
+
+    def outbox_add(self, rel: str, sha256: str) -> None:
+        """Record a note written and not yet committed. A name already there gets the new hash."""
+        with self._write() as c:
+            c.execute("DELETE FROM outbox WHERE rel = ?", (rel,))  # delete first: a re-added name goes to the back
+            c.execute("INSERT INTO outbox (rel, sha256) VALUES (?, ?)", (rel, sha256))
+
+    def outbox_pending(self) -> list[tuple[str, str]]:
+        """``(rel, sha256)`` of every note waiting for a commit, oldest first."""
+        c = self._conn()
+        return [(rel, sha) for rel, sha in c.execute("SELECT rel, sha256 FROM outbox ORDER BY rowid")]
+
+    def outbox_remove(self, rel: str) -> None:
+        with self._write() as c:
+            c.execute("DELETE FROM outbox WHERE rel = ?", (rel,))
 
     # -- start-up ----------------------------------------------------------------
 

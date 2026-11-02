@@ -8,8 +8,12 @@ skips the download, and nothing reaches the repo before the hub's check has pass
 The repo is checked (``repo_problem``) before every download, so a folder that went missing, was swapped for
 another repo, or became unwritable stops the link before any audio is fetched. An older run folder is deleted
 only when it is inside ``<home>/runs`` and holds no finished download; sweeping expired folders is Task 11's.
+
+A note that is written goes on the line's outbox in the same step (its path and the hash of its bytes), and
+``worker_loop`` commits the outbox in one batch each time the line empties, and pushes the commits (``commit.py``).
 """
 
+import hashlib
 import shutil
 import threading
 import time
@@ -19,6 +23,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from study_transcriber.captions import transcribe
+from study_transcriber.commit import flush_outbox, push_backup
 from study_transcriber.download import (
     StepFailed, VideoInfo, fetch_info, probe_duration, update_ytdlp,
 )
@@ -28,19 +33,27 @@ from study_transcriber.line import Item, Line
 from study_transcriber.linkline import tags_from_text
 from study_transcriber.note import note_rel, render_note
 from study_transcriber.paragraphs import group
+from study_transcriber.proc import Result, run
 from study_transcriber.settings import Settings
 from study_transcriber.startup import Tools
 
 _IDLE_SECONDS = 0.2
 
 
+def _ignore(*args) -> None:
+    pass
+
+
 @dataclass(frozen=True)
 class Context:
     settings: Settings
     tools: Tools
-    line: Line
+    line: Line  # also holds the outbox, so in the tool it is the ``LineStore``
     today: Callable[[], date]
     on_step: Callable[[str, int | None], None]  # the step now starting, and the video's seconds when known
+    say: Callable[[str], None] = _ignore  # a message for the window, shown once
+    backup: Callable[[int], None] = _ignore  # commits GitHub does not have yet, after each push attempt
+    git: Callable[..., Result] = run  # replaced in tests
 
 
 @dataclass(frozen=True)
@@ -101,6 +114,9 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
         raise StepFailed("write", f"A note named {rel} already exists, so nothing was written.") from None
     except OSError:
         raise StepFailed("write", f"The note could not be written to {rel}.") from None
+    # In the same step as the write, so a note on disk has its row. (A crash between the two lines leaves one
+    # note uncommitted but safe; parked in the design amendment.)
+    ctx.line.outbox_add(rel, hashlib.sha256(text.encode("utf-8")).hexdigest())
     return Outcome("filed", repo / rel, f"Filed {rel}")
 
 
@@ -162,11 +178,68 @@ def work_one(ctx: Context, finished: Callable[[Outcome | None], None]) -> bool:
     return True
 
 
+def _unreadable_words(rels: list[str]) -> str | None:
+    if not rels:
+        return None
+    names = ", ".join(rels)
+    return f"commit: {names} could not be read just now, so it is kept and will be committed once it can be."
+
+
+class _Backup:
+    """Commits the filed notes and pushes them, and tells the window about what went wrong once until it changes
+    or a later attempt works. Nothing here may stop the worker: a commit that is refused leaves the notes in the
+    outbox, and a push that fails leaves the commits in the repo."""
+
+    def __init__(self, ctx: Context) -> None:
+        self._ctx = ctx
+        self._told: dict[str, str | None] = {"commit": None, "push": None, "read": None}
+
+    def settle(self, at_start: bool = False) -> None:
+        """Commit what the outbox holds, then push after a commit that worked and once at start."""
+        ctx = self._ctx
+        committed = False
+        try:
+            if ctx.line.outbox_pending():
+                result = flush_outbox(ctx.line, ctx.settings, ctx.git)
+                for rel, why in result.dropped:
+                    ctx.say(f"commit: {rel} was not committed ({why}).")
+                self._tell("commit", result.refused)
+                self._tell("read", _unreadable_words(result.unreadable))
+                committed = bool(result.committed)
+        except Exception as error:
+            self._tell("commit", f"commit: something unexpected went wrong ({type(error).__name__}). "
+                       "The notes are kept.")
+        if not (committed or at_start):
+            return
+        try:
+            pushed = push_backup(ctx.settings, ctx.git)
+            ctx.backup(pushed.ahead)
+            self._tell("push", pushed.message or None)
+        except Exception as error:
+            self._tell("push", f"backup: something unexpected went wrong ({type(error).__name__}). "
+                       "The commits stay on this laptop.")
+
+    def _tell(self, kind: str, message: str | None) -> None:
+        if message != self._told[kind] and message is not None:
+            self._ctx.say(message)
+        self._told[kind] = message
+
+
 def worker_loop(ctx: Context, finished: Callable[[Outcome | None], None], sleep=time.sleep,
                 stop: threading.Event | None = None) -> None:
-    """Update yt-dlp once (a failed update changes nothing), then take links until ``stop`` is set (never,
-    in the tool: the worker is a daemon thread that ends with the window)."""
+    """Update yt-dlp once (a failed update changes nothing), commit and push what an earlier session left,
+    then take links until ``stop`` is set (never, in the tool: the worker is a daemon thread that ends with the
+    window). Each time the line goes from busy to empty the filed notes are committed, whatever the last link's
+    outcome, and pushed when that worked."""
     update_ytdlp(ctx.tools)
+    backup = _Backup(ctx)
+    backup.settle(at_start=True)
+    busy = False
     while stop is None or not stop.is_set():
-        if not work_one(ctx, finished):
-            sleep(_IDLE_SECONDS)
+        if work_one(ctx, finished):
+            busy = True
+            continue
+        if busy:
+            busy = False
+            backup.settle()
+        sleep(_IDLE_SECONDS)

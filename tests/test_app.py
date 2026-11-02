@@ -181,7 +181,7 @@ class StartRecorder:
         monkeypatch.setattr(app, "repo_problem", lambda settings: None)  # the real laptop's repo is not looked at
     def enable_vt(self): pass
     def restore(self): pass
-    def record_window(self, term, line, box, **kwargs): self.window = kwargs
+    def record_window(self, term, line, box, **kwargs): self.window = kwargs; self.box = box
     def record_worker(self, ctx, finished): self.context = ctx; self.worker_started.set()
 
 
@@ -259,3 +259,41 @@ def test_main_asks_about_the_repo_with_the_loaded_settings(start, monkeypatch):
     monkeypatch.setattr(app, "repo_problem", lambda settings: seen.append(settings.transcripts))
     assert main([]) == 0
     assert len(seen) == 1 and seen[0].name == "transcripts"
+
+
+# -- the backup line -----------------------------------------------------------------------------
+
+
+def test_the_box_holds_the_backup_count_and_words_it_for_the_window():
+    box = ProgressBox()
+    assert box.backup_notice() == ""
+    box.set_backup(3)
+    assert box.backup_notice() == "backup pending: 3 commits"
+    box.set_backup(1)
+    assert box.backup_notice() == "backup pending: 1 commit"
+    box.set_backup(0)
+    assert box.backup_notice() == ""
+
+
+def test_window_shows_the_backup_line_while_commits_are_waiting_and_not_after():
+    ln = MemoryLine(); clock = FakeClock(); box = ProgressBox()
+    box.set_backup(2)
+    term = FakeTerminal("")
+    def sleep(s):
+        clock.sleep(s)
+        if clock.t > 1.5: box.set_backup(0)
+        if clock.t > 3.5: raise Stop
+    try:
+        window_loop(term, ln, box, clock=clock, sleep=sleep)
+    except Stop:
+        pass
+    assert "backup pending: 2 commits" in term.drawn[0] and "backup pending" not in term.drawn[-1]
+
+
+def test_main_hands_the_worker_ways_to_tell_the_window_about_the_backup(start, monkeypatch):
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
+    assert main([]) == 0 and start.worker_started.wait(2) is True
+    ctx = start.context
+    ctx.say("commit: refused")
+    ctx.backup(4)
+    assert start.box.take_messages() == ["commit: refused"] and start.box.backup_notice() == "backup pending: 4 commits"
