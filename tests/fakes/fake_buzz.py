@@ -9,11 +9,14 @@ FAKE_BUZZ_LOG    a file; each call appends one JSON line: its arguments and the 
 FAKE_BUZZ_MODE   ok (default) | fail (exit FAKE_BUZZ_EXIT, default 3, no file) | none (exit 0, no file)
                  | two (two files) | empty (an empty file) | badbytes (a file that is not UTF-8)
                  | text (the file holds FAKE_BUZZ_SRT)
+FAKE_BUZZ_STARTED  a file; created when Buzz starts working (so a test knows Buzz is running)
+FAKE_BUZZ_WAIT_FOR a file; Buzz waits (up to 30 s) until it exists before writing its captions
 """
 
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 DEFAULT_SRT = (
@@ -29,6 +32,13 @@ def main(argv: list[str]) -> int:
         with open(log, "a", encoding="utf-8") as handle:
             handle.write(json.dumps({"argv": argv, "telemetry": os.environ.get("BUZZ_DISABLE_TELEMETRY")}) + "\n")
     mode = os.environ.get("FAKE_BUZZ_MODE", "ok")
+    started, wait_for = os.environ.get("FAKE_BUZZ_STARTED"), os.environ.get("FAKE_BUZZ_WAIT_FOR")
+    if started:
+        Path(started).write_text("started")
+    if wait_for:
+        deadline = time.monotonic() + 30
+        while not Path(wait_for).exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
     if mode == "fail":
         return int(os.environ.get("FAKE_BUZZ_EXIT", "3"))
     if mode == "none":

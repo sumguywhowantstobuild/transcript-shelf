@@ -33,7 +33,8 @@ def tools():
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(hub=tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe", buzz=tmp_path / "Buzz.exe",
+    return Settings(hub=tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe",
+                    transcripts=tmp_path / "transcripts", transcripts_remote="", buzz=tmp_path / "Buzz.exe",
                     ytdlp=tmp_path / "yt-dlp.exe", model_size="small", word_list="Claude Code, Claude.",
                     home=tmp_path)
 

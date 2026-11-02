@@ -1,9 +1,8 @@
-"""The window: reads pasted and typed lines, shows the line, and runs a fake worker.
+"""The window: reads pasted and typed lines, shows the line, and starts the worker (``worker.py``).
 
-The fake worker stands in for the real pipeline (Task 9); it does run the real once-per-session
-yt-dlp update first. The loop logic is kept
-apart from the real console (``handle_lines``, ``process_one``, ``window_loop`` take
-what they need as arguments) so it is tested without one.
+The loop logic is kept apart from the real console (``handle_lines`` and ``window_loop`` take what they
+need as arguments) so it is tested without one. The worker reaches the window only through the
+``ProgressBox``: the step it is on, and the short messages it wants shown.
 
 One shutdown path: ``quit`` returns from the loop, Ctrl+C is a ``KeyboardInterrupt`` in
 the main thread (the console keeps processed input), and both end in ``main`` restoring
@@ -15,32 +14,32 @@ import os
 import shutil
 import threading
 import time
+from collections.abc import Callable
+from datetime import date
 
 from study_transcriber.console import LineEditor, Progress, Terminal, render
-from study_transcriber.download import update_ytdlp
+from study_transcriber.hub import repo_problem
 from study_transcriber.line import Line
 from study_transcriber.linestore import open_line
 from study_transcriber.linkline import Command, Entry, Refusal, parse_line
 from study_transcriber.lock import acquire
 from study_transcriber.proc import contain_self
 from study_transcriber.settings import SettingsError, home_dir, load_settings
-from study_transcriber.startup import Tools, check_tools, tools_from
+from study_transcriber.startup import check_tools, tools_from
+from study_transcriber.worker import Context, Outcome, worker_loop
 
 _MAX_MESSAGES = 4
 _POLL_SECONDS = 0.02
 _REDRAW_SECONDS = 1.0
-_IDLE_SECONDS = 0.2
-_FAKE_DOWNLOAD_SECONDS = 2
-_FAKE_TRANSCRIBE_SECONDS = 3
-_FAKE_VIDEO_SECONDS = 84  # about 3 s of transcribing at 28 times real time
 
 
 class ProgressBox:
-    """The step the worker is on, handed from the worker thread to the window."""
+    """What the worker hands to the window: the step it is on, and messages to show once."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._progress: Progress | None = None
+        self._messages: list[str] = []
 
     def set(self, progress: Progress | None) -> None:
         with self._lock:
@@ -50,10 +49,36 @@ class ProgressBox:
         with self._lock:
             return self._progress
 
+    def say(self, message: str) -> None:
+        with self._lock:
+            self._messages.append(message)
+
+    def take_messages(self) -> list[str]:
+        with self._lock:
+            taken, self._messages = self._messages, []
+            return taken
+
+
+def step_reporter(box: ProgressBox, clock: Callable[[], float] = time.monotonic) -> Callable[[str, int | None], None]:
+    """The worker's ``on_step``: the window shows the step, how long it has run, and for transcribing the
+    estimate from the video's length."""
+    return lambda step, seconds: box.set(Progress(step, clock(), seconds))
+
+
+def finished_reporter(box: ProgressBox) -> Callable[[Outcome | None], None]:
+    """The worker's ``finished``: clear the step, and say how a link that did not fail ended. A failure shows
+    under Failed with its step and message, so it needs no message here."""
+    def finished(outcome: Outcome | None) -> None:
+        box.set(None)
+        if outcome is not None:
+            box.say(outcome.message)
+    return finished
+
 
 def handle_lines(lines: list[str], line: Line, blocked: bool = False) -> tuple[list[str], bool]:
     """Act on completed lines. Returns the messages to show and whether to quit.
-    When ``blocked`` (a needed program is missing) pasted links are refused; commands still work."""
+    When ``blocked`` (a needed program or the transcripts repo is not usable) pasted links are refused;
+    commands still work."""
     messages: list[str] = []
     for text in lines:
         parsed = parse_line(text)
@@ -61,7 +86,7 @@ def handle_lines(lines: list[str], line: Line, blocked: bool = False) -> tuple[l
             continue
         if isinstance(parsed, Entry):
             if blocked:
-                messages.append(f"Fix the missing program first. Not added: {parsed.url}")
+                messages.append(f"Fix the start-up problem first. Not added: {parsed.url}")
             else:
                 messages.append(f"{parsed.url}: {line.add(parsed.url, parsed.topic)}")
         elif isinstance(parsed, Refusal):
@@ -75,39 +100,12 @@ def handle_lines(lines: list[str], line: Line, blocked: bool = False) -> tuple[l
     return messages, False
 
 
-def process_one(line: Line, box: ProgressBox, sleep=time.sleep, clock=time.monotonic) -> bool:
-    """Fake worker: take the next link, show download then transcribe, then done.
-    A link containing "fail" fails at download. Returns False when the line was empty."""
-    item = line.next()
-    if item is None:
-        return False
-    line.set_step(item.id, "download")
-    box.set(Progress("download", clock(), None))
-    sleep(_FAKE_DOWNLOAD_SECONDS)
-    if "fail" in item.url:
-        box.set(None)
-        line.fail(item.id, "download", "the fake worker was told to fail here")
-        return True
-    line.set_step(item.id, "transcribe")
-    box.set(Progress("transcribe", clock(), _FAKE_VIDEO_SECONDS))
-    sleep(_FAKE_TRANSCRIBE_SECONDS)
-    box.set(None)
-    line.done(item.id)
-    return True
-
-
-def worker_loop(line: Line, box: ProgressBox, tools: Tools) -> None:
-    update_ytdlp(tools)  # once per session, before the first link; a failed update changes nothing
-    while True:
-        if not process_one(line, box):
-            time.sleep(_IDLE_SECONDS)
-
-
 def window_loop(term, line: Line, box: ProgressBox, clock=time.monotonic, sleep=time.sleep,
                 start_messages: list[str] | None = None, blocked: bool = False) -> None:
     """Read keys, act on completed lines, redraw on any change and at least once a second.
-    ``start_messages`` (what happened while starting) show in the message area at first; ``blocked``
-    refuses pasted links. Returns on ``quit``; a KeyboardInterrupt passes through to the caller."""
+    ``start_messages`` (what happened while starting) show in the message area at first, then what the
+    worker says through the box; ``blocked`` refuses pasted links. Returns on ``quit``; a
+    KeyboardInterrupt passes through to the caller."""
     editor = LineEditor()
     messages: list[str] = list(start_messages or [])[-_MAX_MESSAGES:]
     last_text = None
@@ -117,7 +115,7 @@ def window_loop(term, line: Line, box: ProgressBox, clock=time.monotonic, sleep=
         while (ch := term.read_char()) is not None:
             completed += editor.feed(ch)
         new_messages, quitting = handle_lines(completed, line, blocked)
-        messages = (messages + new_messages)[-_MAX_MESSAGES:]
+        messages = (messages + new_messages + box.take_messages())[-_MAX_MESSAGES:]
         now = clock()
         text = render(line.snapshot(), box.get(), messages, editor.buffer, now, term.width() - 1)
         if text != last_text or now - last_drawn >= _REDRAW_SECONDS:
@@ -132,7 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     """Start-up path: contain the process, working folder, lock, settings, the program check, the
     saved line, then the window. A second copy, a bad settings file or a process that cannot be
     contained prints why and exits 1 before the window opens. A missing program does not stop the
-    window: it is named there, pasted links are refused and the worker stays off until a restart."""
+    window: it is named there, pasted links are refused and the worker stays off until a restart. The same
+    goes for a transcripts folder that is missing, unwritable, or not a git repo of its own."""
     try:
         contain_self()  # first: every program started later is then inside the job from its first instant
     except OSError as error:
@@ -151,17 +150,20 @@ def main(argv: list[str] | None = None) -> int:
             print(error)
             return 1
         report = check_tools(settings, shutil.which)
+        problem = repo_problem(settings)
+        blocking = report.blocking + ([problem] if problem else [])
         tools = tools_from(settings, shutil.which)
         term = Terminal()
         box = ProgressBox()
         line, damaged = open_line(home / "line.db")
         # Blocking problems last, so they are the ones still showing if there are more than fit.
-        start_messages = ([damaged] if damaged else []) + line.recover() + report.warnings + report.blocking
+        start_messages = ([damaged] if damaged else []) + line.recover() + report.warnings + blocking
         term.enable_vt()
         try:
-            if not report.blocking:  # links already in the line stay saved and wait for a start that works
-                threading.Thread(target=worker_loop, args=(line, box, tools), daemon=True).start()
-            window_loop(term, line, box, start_messages=start_messages, blocked=bool(report.blocking))
+            if not blocking:  # links already in the line stay saved and wait for a start that works
+                ctx = Context(settings, tools, line, date.today, step_reporter(box))
+                threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()
+            window_loop(term, line, box, start_messages=start_messages, blocked=bool(blocking))
         except KeyboardInterrupt:
             pass
         finally:

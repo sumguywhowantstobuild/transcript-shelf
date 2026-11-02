@@ -18,8 +18,8 @@ def make_settings(tmp_path: Path) -> Settings:
     ytdlp, buzz = tmp_path / "yt-dlp.exe", tmp_path / "Buzz.exe"
     ytdlp.write_bytes(b"")
     buzz.write_bytes(b"")
-    return Settings(hub=tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe", buzz=buzz,
-                    ytdlp=ytdlp, model_size="small", word_list="Python.", home=tmp_path)
+    return Settings(hub=tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe",
+                    transcripts=tmp_path / "transcripts", transcripts_remote="", buzz=buzz, ytdlp=ytdlp, model_size="small", word_list="Python.", home=tmp_path)
 
 
 def which_without(*missing: str):

@@ -5,6 +5,9 @@ FAKE_YTDLP_MODE         ok (default) | fail (exit 1) | live (a live video: no ou
                         | path (a download that prints FAKE_YTDLP_PATH instead of its own file)
 FAKE_YTDLP_JSON         the metadata line to print (a default one otherwise)
 FAKE_YTDLP_UPDATE_EXIT  the exit code of -U (default 0)
+FAKE_YTDLP_FAIL_FOR     a text; a link containing it behaves as in ``fail`` mode, others as in FAKE_YTDLP_MODE
+FAKE_YTDLP_LIVE_FOR     a text; a link containing it behaves as in ``live`` mode
+FAKE_YTDLP_ID_FROM_URL  when set, the video id is the last part of the link (one fake, many videos)
 """
 
 import json
@@ -31,12 +34,20 @@ def main(argv: list[str]) -> int:
     mode = os.environ.get("FAKE_YTDLP_MODE", "ok")
     if "-U" in argv:
         return int(os.environ.get("FAKE_YTDLP_UPDATE_EXIT", "0"))
+    url = argv[-1]
+    if os.environ.get("FAKE_YTDLP_FAIL_FOR") and os.environ["FAKE_YTDLP_FAIL_FOR"] in url:
+        mode = "fail"
+    if os.environ.get("FAKE_YTDLP_LIVE_FOR") and os.environ["FAKE_YTDLP_LIVE_FOR"] in url:
+        mode = "live"
     if mode == "fail":
         return 1
     if mode == "live":
         return 0
     if "-j" in argv:
-        print(os.environ.get("FAKE_YTDLP_JSON") or json.dumps(DEFAULT_JSON))
+        raw = os.environ.get("FAKE_YTDLP_JSON") or json.dumps(DEFAULT_JSON)
+        if os.environ.get("FAKE_YTDLP_ID_FROM_URL"):
+            raw = json.dumps({**json.loads(raw), "id": url.rstrip("/").rsplit("/", 1)[-1]})
+        print(raw)  # printed as given: some tests feed it text that is not JSON
         return 0
     if mode == "path":
         print(os.environ.get("FAKE_YTDLP_PATH", ""))
