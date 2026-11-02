@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_WORD_LIST = "Claude Code, Claude, Anthropic, n8n, Make, Zapier, GitHub, Python."
-NAMES = ("HUB_PATH", "HUB_PYTHON", "BUZZ_PATH", "YTDLP_PATH", "BUZZ_MODEL_SIZE", "WORD_LIST")
+NAMES = ("HUB_PATH", "HUB_PYTHON", "TRANSCRIPTS_PATH", "TRANSCRIPTS_REMOTE", "BUZZ_PATH", "YTDLP_PATH",
+         "BUZZ_MODEL_SIZE", "WORD_LIST")
 
 
 class SettingsError(Exception):
@@ -20,8 +21,10 @@ class SettingsError(Exception):
 
 @dataclass(frozen=True)
 class Settings:
-    hub: Path
+    hub: Path  # only the home of the note checker; notes are not written here
     hub_python: Path
+    transcripts: Path  # the transcripts repo, where notes are written
+    transcripts_remote: str  # its GitHub copy; empty means the tool never pushes
     buzz: Path
     ytdlp: Path
     model_size: str
@@ -44,6 +47,8 @@ def load_settings(home: Path, env: Mapping[str, str]) -> Settings:
     return Settings(
         hub=hub,
         hub_python=Path(values.get("HUB_PYTHON") or hub / ".venv" / "Scripts" / "python.exe"),
+        transcripts=Path(values.get("TRANSCRIPTS_PATH") or profile / "projects" / "transcripts"),
+        transcripts_remote=values.get("TRANSCRIPTS_REMOTE", ""),
         buzz=Path(values.get("BUZZ_PATH") or local / "Programs" / "Buzz" / "Buzz.exe"),
         ytdlp=Path(values.get("YTDLP_PATH") or home / "yt-dlp.exe"),
         model_size=values.get("BUZZ_MODEL_SIZE") or "small",

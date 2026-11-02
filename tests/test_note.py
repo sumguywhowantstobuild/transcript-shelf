@@ -1,0 +1,486 @@
+"""The note: front matter, escaping, safe links and the file name. Strangers' text goes through all of them."""
+
+import random
+import re
+import time
+from datetime import date
+from urllib.parse import unquote
+
+import pytest
+import yaml
+
+import transcript_rules
+from study_transcriber.download import VideoInfo
+from study_transcriber.linkline import tags_from_text
+from study_transcriber.note import escape_body, note_rel, render_note, safe_url, slug, yaml_text
+from study_transcriber.paragraphs import Paragraph
+
+TODAY = date(2026, 10, 29)
+HOSTILE = "![p](https://e.invalid/p.png) [l](https://x) <img src=x> # h | t `c` %%hidden%% $x$"
+HOSTILE_TITLES = ['a: b', 'say "hi"', "back\\slash", "line\nbreak", "nul\x00x", "emoji 🎬🔥", " sep", ""]
+ESCAPED = set("\\`*_[]()#!|~=$%")
+ENTITIES = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
+URL_ENCODED = set("()<>[]!\"'\\`")
+
+
+def make_info(**changes) -> VideoInfo:
+    fields = dict(
+        platform="tiktok",
+        video_id="7696244076152229151",
+        title="How to X",
+        creator="Some Creator",
+        duration_seconds=64,
+        page_url="https://www.tiktok.com/@c/video/7696244076152229151",
+        is_live=False,
+    )
+    fields.update(changes)
+    return VideoInfo(**fields)
+
+
+def render(info=None, tags=(), paragraphs=(Paragraph(0.0, "hello there"),), pasted="https://vm.tiktok.com/abc/"):
+    return render_note(info or make_info(), list(tags), list(paragraphs), TODAY, pasted)
+
+
+def split_note(text: str):
+    """The parsed front matter and the body. Every front matter value is one line, so the first
+    closing line is the real one."""
+    assert text.startswith("---\n")
+    head, closing, body = text[4:].partition("\n---\n")
+    assert closing
+    return yaml.safe_load(head), head, body
+
+
+def body_lines(text: str) -> list[str]:
+    """Body lines the way Markdown and Python's own line splitting see them (so \\u2028 or \\x85 would show)."""
+    return split_note(text)[2].splitlines()
+
+
+def unescape(text: str) -> str:
+    """Undo ``escape_body``, refusing anything it should have escaped."""
+    out = []
+    i = 0
+    while i < len(text):
+        char = text[i]
+        if char == "\\":
+            assert i + 1 < len(text) and text[i + 1] in ESCAPED | set("-+."), f"dangling or unknown escape in {text!r}"
+            out.append(text[i + 1])
+            i += 2
+        elif char == "&":
+            entity = next((e for e in ENTITIES.values() if text.startswith(e, i)), None)
+            assert entity, f"raw & in {text!r}"
+            out.append(next(k for k, v in ENTITIES.items() if v == entity))
+            i += len(entity)
+        else:
+            assert char not in ESCAPED | {"<", ">"}, f"unescaped {char!r} in {text!r}"
+            out.append(char)
+            i += 1
+    return "".join(out)
+
+
+def kept(char: str) -> bool:
+    """Independent statement of what YAML (PyYAML) accepts in a text file."""
+    cp = ord(char)
+    return 0x20 <= cp <= 0x7E or 0xA0 <= cp <= 0xD7FF or 0xE000 <= cp <= 0xFFFD or cp >= 0x10000
+
+
+def cleaned(text: str) -> str:
+    """Independent oracle for the cleaning: line breaks and tabs are spaces, other unwanted characters go,
+    runs of whitespace become one space, ends are trimmed."""
+    spaced = "".join(" " if c in "\t\n\x0b\x0c\r\x85  " else c for c in text)
+    return " ".join("".join(c for c in spaced if kept(c)).split())
+
+
+# --- front matter ---------------------------------------------------------------------------------------------
+
+
+def test_front_matter_parses_back():
+    meta, head, _ = split_note(render(tags=["motion", "video-editing"]))
+    assert meta == {
+        "type": "transcript",
+        "tags": ["motion", "video-editing"],
+        "summary": "How to X",
+        "updated": TODAY,
+        "platform": "tiktok",
+        "url": "https://www.tiktok.com/@c/video/7696244076152229151",
+        "title": "How to X",
+        "creator": "Some Creator",
+        "video_id": "7696244076152229151",
+        "duration_seconds": 64,
+        "transcribed": TODAY,
+        "review": "new",
+    }
+    assert list(meta) == [
+        "type", "tags", "summary", "updated", "platform", "url", "title", "creator", "video_id",
+        "duration_seconds", "transcribed", "review",
+    ]  # fmt: skip
+    assert "topic" not in meta
+    assert isinstance(meta["video_id"], str)  # an all-digit id stays text
+    assert transcript_rules.check(meta) == []
+
+
+@pytest.mark.parametrize("title", HOSTILE_TITLES)
+def test_hostile_titles(title):
+    note = render(make_info(title=title))
+    meta, head, body = split_note(note)
+    assert transcript_rules.check(meta) == []
+    expected = cleaned(title) or "(untitled)"
+    assert meta["title"] == expected
+    assert meta["summary"] == expected
+    assert len(head.splitlines()) == 12  # one line per field: no value spilled onto another line
+    assert all(kept(c) or c == "\n" for c in note)
+    assert not [c for c in meta["title"] if ord(c) < 0x20 or c in "\x7f\x85  "]
+    heading, blank, source, *_ = body.splitlines()
+    assert heading.startswith("# ") and blank == "" and source.startswith("Source: ")
+
+
+def test_missing_creator_and_duration():
+    meta, _, _ = split_note(render(make_info(creator="", duration_seconds=None)))
+    assert (meta["creator"], meta["duration_seconds"]) == ("(unknown)", 0)
+    assert transcript_rules.check(meta) == []
+
+
+def test_missing_video_id_text_gets_a_placeholder():
+    meta, _, _ = split_note(render(make_info(video_id="\x00")))
+    assert meta["video_id"] == "(unknown)"
+    assert transcript_rules.check(meta) == []
+
+
+def test_tags_hold_subjects_only():
+    meta, head, _ = split_note(render(tags=["video-editing", "motion"]))
+    assert 'tags: ["video-editing", "motion"]' in head.splitlines()
+    assert meta["tags"] == ["video-editing", "motion"]
+    assert "transcript" not in meta["tags"] and "tiktok" not in meta["tags"]
+
+
+def test_no_tags_written_as_empty_list():
+    meta, head, _ = split_note(render(tags=[]))
+    assert "tags: []" in head.splitlines()
+    assert meta["tags"] == []
+    assert transcript_rules.check(meta) == []
+
+
+def test_url_is_page_link_from_ytdlp():
+    info = make_info(platform="youtube", video_id="abc", page_url="https://www.youtube.com/watch?v=abc")
+    note = render(info, pasted="https://youtu.be/abc?si=x")
+    meta, _, body = split_note(note)
+    assert meta["url"] == "https://www.youtube.com/watch?v=abc"
+    assert "Source: <https://www.youtube.com/watch?v=abc>" in body.splitlines()
+    assert "youtu.be" not in note
+
+
+def test_pasted_link_is_used_when_page_url_is_not_http():
+    info = make_info(page_url="ftp://elsewhere/x")
+    meta, _, body = split_note(render(info, pasted="https://vm.tiktok.com/abc/"))
+    assert meta["url"] == "https://vm.tiktok.com/abc/"
+    assert "Source: <https://vm.tiktok.com/abc/>" in body.splitlines()
+
+
+def test_pasted_link_cannot_add_an_image():
+    info = make_info(page_url="")
+    note = render(info, pasted="https://x/a)![p](https://t.example/p.png)")
+    meta, _, body = split_note(note)
+    source = [line for line in body.splitlines() if line.startswith("Source:")]
+    assert source == ["Source: <https://x/a%29%21%5Bp%5D%28https://t.example/p.png%29>"]
+    assert "![" not in note and "](" not in note
+    assert meta["url"] == source[0][len("Source: <") : -1]
+    assert transcript_rules.check(meta) == []
+
+
+def test_a_page_link_cannot_add_an_image_either():
+    info = make_info(page_url='https://x/a)![p](https://t.example/p.png)">')
+    note = render(info)
+    assert "![" not in note and "](" not in note and '">' not in note
+
+
+# --- body -----------------------------------------------------------------------------------------------------
+
+
+def test_body_escapes_markdown():
+    note = render(paragraphs=[Paragraph(0.0, HOSTILE)])
+    body = split_note(note)[2]
+    assert "![" not in body and "](" not in body and "<img" not in body
+    assert not re.search(r"(?<!\\)%%", body)
+    line = [x for x in body.splitlines() if x.startswith("[0:00] ")][0]
+    assert unescape(line[len("[0:00] ") :]) == HOSTILE  # the visible words are all there
+
+
+def test_heading_title_escaped():
+    note = render(make_info(title=HOSTILE))
+    heading = split_note(note)[2].splitlines()[0]
+    assert heading.startswith("# ")
+    assert "![" not in heading and "](" not in heading and "<img" not in heading
+    assert unescape(heading[2:]) == HOSTILE
+    assert split_note(note)[0]["title"] == HOSTILE  # the front matter keeps the text as it is (quoted)
+
+
+@pytest.mark.parametrize("text,escaped", [("- a", "\\- a"), ("+ a", "\\+ a"), ("1. a", "1\\. a"), ("22. a", "22\\. a")])
+def test_leading_list_markers_escaped(text, escaped):
+    assert escape_body(text) == escaped
+    body = split_note(render(paragraphs=[Paragraph(0.0, text)]))[2]
+    assert f"[0:00] {escaped}" in body.splitlines()
+
+
+def test_a_marker_after_a_line_break_cannot_start_a_line():
+    # Line breaks become spaces, so there is only one line start: the text's own.
+    assert escape_body("a\n- b\n# c\n> d\n1. e") == "a - b \\# c &gt; d 1. e"
+    assert escape_body("\n\n- b") == "\\- b"
+
+
+def test_youtube_times_are_links_others_plain():
+    paragraphs = [Paragraph(0.0, "first"), Paragraph(64.0, "second")]
+    info = make_info(platform="youtube", video_id="abc_DEF-123", page_url="https://www.youtube.com/watch?v=abc_DEF-123")
+    lines = body_lines(render(info, paragraphs=paragraphs, pasted="https://youtu.be/abc_DEF-123"))
+    assert "[\\[1:04\\]](https://www.youtube.com/watch?v=abc_DEF-123&t=64s) second" in lines
+    assert "[\\[0:00\\]](https://www.youtube.com/watch?v=abc_DEF-123&t=0s) first" in lines
+    other = body_lines(render(make_info(), paragraphs=paragraphs))
+    assert "[1:04] second" in other and "[0:00] first" in other
+    assert not [line for line in other if "](" in line]
+
+
+def test_youtube_time_link_id_cannot_break_out():
+    info = make_info(platform="youtube", video_id="a)![p](https://t.example/p.png)", page_url="https://www.youtube.com/watch?v=a")
+    note = render(info, paragraphs=[Paragraph(5.0, "x")])
+    assert "![" not in split_note(note)[2]  # (the front matter is data, not Markdown)
+    line = [x for x in body_lines(note) if x.endswith(" x")][0]
+    assert line.count("](") == 1
+
+
+def test_one_line_per_paragraph_and_no_empty_body():
+    lines = body_lines(render(paragraphs=[Paragraph(0.0, "a\nb\r\nc"), Paragraph(3.0, "d")]))
+    assert lines == ["# How to X", "", "Source: <https://www.tiktok.com/@c/video/7696244076152229151>", "",
+                     "[0:00] a b c", "", "[0:03] d"]  # fmt: skip
+    assert body_lines(render(paragraphs=[]))[-1].startswith("Source: ")
+
+
+def test_long_title_heading_cut_front_matter_whole():
+    title = "word " * 60 + "end"
+    note = render(make_info(title=title))
+    meta, _, body = split_note(note)
+    heading = body.splitlines()[0]
+    assert heading == "# " + title[:120].rstrip() + "…"
+    assert meta["title"] == title
+    assert len(meta["summary"]) <= 120 and title.startswith(meta["summary"])
+    assert "…" not in meta["title"]
+
+
+def test_heading_cut_edges():
+    def heading(title):
+        return body_lines(render(make_info(title=title)))[0]
+
+    assert heading("a" * 120) == "# " + "a" * 120  # exactly 120: not cut, no ellipsis
+    assert heading("a" * 121) == "# " + "a" * 120 + "…"
+    # Cut before escaping: an escape is never split, a trailing backslash is escaped and then the ellipsis.
+    assert heading("a" * 119 + "\\" + "bbb") == "# " + "a" * 119 + "\\\\…"
+    assert heading("[" * 200) == "# " + "\\[" * 120 + "…"
+    # An emoji (outside the 16-bit range) is kept or dropped whole, never half.
+    cut_after = heading("a" * 119 + "🎬" + "tail")
+    assert cut_after == "# " + "a" * 119 + "🎬…"
+    cut_before = heading("a" * 120 + "🎬" + "tail")
+    assert cut_before == "# " + "a" * 120 + "…"
+    for text in (cut_after, cut_before):
+        text.encode("utf-8")  # raises on a lone surrogate
+
+
+def test_summary_is_the_title_cut_to_120_and_never_empty():
+    meta = split_note(render(make_info(title="x" * 300)))[0]
+    assert meta["summary"] == "x" * 120
+    assert split_note(render(make_info(title="x " * 59 + " y y")))[0]["summary"]
+    assert split_note(render(make_info(title="  ")))[0]["summary"] == "(untitled)"
+
+
+def test_note_ends_with_one_newline():
+    assert render().endswith("\n") and not render().endswith("\n\n")
+
+
+# --- names ----------------------------------------------------------------------------------------------------
+
+
+def test_note_rel():
+    assert note_rel(make_info(title="How to X!"), TODAY) == "tiktok/2026-10-29-how-to-x-7696244076152229151.md"
+
+
+def test_note_rel_uses_the_safe_id():
+    assert note_rel(make_info(video_id="../a b"), TODAY) == "tiktok/2026-10-29-how-to-x-___a_b.md"
+
+
+@pytest.mark.parametrize("title", ["🎬🔥", "日本語のタイトル", "!!!", "", "   "])
+def test_slug_falls_back_to_video(title):
+    assert slug(title) == "video"
+
+
+def test_slug_rules():
+    assert slug("Café déjà vu — ÉCOLE") == "cafe-deja-vu-ecole"
+    assert slug("ＡＢＣ  one_two") == "abc-one-two"
+    cut = slug("a" * 49 + " b")
+    assert cut == "a" * 49 and len(slug("word " * 30)) <= 50
+    assert not slug("word " * 30).endswith("-")
+
+
+# --- escaping, one character at a time ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("char", sorted(ESCAPED))
+def test_each_markdown_character_is_escaped(char):
+    assert escape_body(f"a{char}b") == f"a\\{char}b"
+    assert escape_body(char * 2) == "\\" + char + "\\" + char
+
+
+@pytest.mark.parametrize("char", sorted(ENTITIES))
+def test_each_html_character_is_an_entity(char):
+    assert escape_body(f"a{char}b") == f"a{ENTITIES[char]}b"
+
+
+def test_entities_are_not_escaped_twice():
+    assert escape_body("a & b < c > d &amp;") == "a &amp; b &lt; c &gt; d &amp;amp;"
+
+
+def test_escape_body_leaves_plain_words_alone():
+    assert escape_body("Hello, world: it's 5 o'clock.") == "Hello, world: it's 5 o'clock."
+
+
+def test_escape_body_is_one_clean_line():
+    out = escape_body("a\nb\r\nc d\x85e\x00f\tg   h")
+    assert out == "a b c d ef g h"  # line breaks are spaces, NUL is removed, runs of spaces collapse
+
+
+@pytest.mark.parametrize("char", sorted(URL_ENCODED))
+def test_each_url_character_is_percent_encoded(char):
+    assert safe_url(f"https://x/{char}y") == f"https://x/%{ord(char):02X}y"
+
+
+@pytest.mark.parametrize("char", [" ", "\t", "\n", "\r", " ", " ", "　", "\x00", "é"])
+def test_whitespace_and_non_ascii_are_percent_encoded(char):
+    out = safe_url(f"https://x/{char}y")
+    assert re.fullmatch(r"https://x/(%[0-9A-F]{2})+y", out)
+    assert unquote(out) == f"https://x/{char}y"
+
+
+def test_safe_url_leaves_a_normal_link_alone():
+    link = "https://www.youtube.com/watch?v=abc_DEF-123&t=64s&x=a%20b#frag"
+    assert safe_url(link) == link
+
+
+def test_safe_url_does_not_crash_on_a_lone_surrogate():
+    assert safe_url("https://x/\ud800") == "https://x/%3F"
+
+
+# --- YAML text ------------------------------------------------------------------------------------------------
+
+
+def yaml_value(text: str):
+    return yaml.safe_load("key: " + yaml_text(text))["key"]
+
+
+@pytest.mark.parametrize("text", HOSTILE_TITLES + ["a: b #c", "- x", "[a, b]", "{a: b}", "'single'", "---", "...", "%TAG",
+                                                  "@at", "`tick`", "!tag", "&anchor", "*alias", "a\\nb", "\\u2028", "\"", "\\"])
+def test_yaml_text_round_trips_hostile_text(text):
+    out = yaml_text(text)
+    assert out.startswith('"') and out.endswith('"') and "\n" not in out
+    assert yaml_value(text) == cleaned(text)
+
+
+@pytest.mark.parametrize("char", ["\n", "\r", "\x85", " ", " ", "\x0b", "\x0c", "\t"])
+def test_yaml_line_breaks_become_a_space(char):
+    assert yaml_value(f"a{char}b") == "a b"
+    assert yaml_text(f"a{char}b") == '"a b"'  # not just read back as a space: the file never holds the character
+
+
+@pytest.mark.parametrize("char", ["\x00", "\x01", "\x08", "\x1b", "\x7f", "\x80", "\x9f", "￾", "￿", "\ud800", "\udfff"])
+def test_yaml_control_characters_are_removed(char):
+    assert yaml_value(f"a{char}b") == "ab"
+
+
+def test_yaml_text_every_character_up_to_the_symbol_blocks_and_the_edges():
+    codes = list(range(0x2200)) + [0xD7FF, 0xE000, 0xFEFF, 0xFFFD, 0xFFFE, 0xFFFF, 0x10000, 0x1F3AC, 0x10FFFF]
+    for code in codes:
+        text = f"a{chr(code)}b"
+        value = yaml_value(text)
+        assert value == cleaned(text), hex(code)
+        assert not [c for c in value if not kept(c)], hex(code)
+
+
+def test_yaml_text_empty_and_blank_stay_empty_strings():
+    assert yaml_value("") == "" and yaml_value("  \n ") == ""
+
+
+# --- the rules copy catches what the hub catches ------------------------------------------------------------------
+
+
+def good_meta():
+    return split_note(render())[0]
+
+
+@pytest.mark.parametrize(
+    "change,fragment",
+    [
+        ({"platform": "vimeo"}, "platform"),
+        ({"url": "ftp://x"}, "url must start with http"),
+        ({"title": ""}, "title is required"),
+        ({"title": "a\nb"}, "single line"),
+        ({"duration_seconds": -1}, "duration_seconds"),
+        ({"duration_seconds": True}, "duration_seconds"),
+        ({"transcribed": "soon"}, "transcribed"),
+        ({"review": "studied"}, "review_on is required"),
+        ({"tags": ["a b"]}, "valid Obsidian tags"),
+        ({"tags": ["2026"]}, "valid Obsidian tags"),
+        ({"tags": "x"}, "tags must be a list"),
+        ({"summary": " "}, "summary is required"),
+        ({"type": "doc"}, "type"),
+    ],
+)  # fmt: skip
+def test_rules_copy_rejects_bad_notes(change, fragment):
+    meta = {**good_meta(), **change}
+    assert any(fragment in problem for problem in transcript_rules.check(meta))
+
+
+# --- fuzz -------------------------------------------------------------------------------------------------------
+
+
+def test_fuzz_escaping_yaml_urls_slugs_and_tags_are_safe_and_fast():
+    rng = random.Random(20261102)
+    pieces = list("abcXYZ019 -._~:/?#[]@!$&'()*+,;=%\\`\"<>|^{}\t\n\r\x00\x1b\x7f\x85   ​‍﻿￾￿")
+    pieces += list("éÉß日本🎬🔥𐏿٣²") + ["![", "](", "%%", "<img ", "---", "...", "1. ", "- ", "+ ", "# ", "> ", "\\\\", "://", "&amp;", "&#41;", "\n- ", ", "]
+    slowest = {"escape_body": 0.0, "yaml_text": 0.0, "safe_url": 0.0, "slug": 0.0, "tags_from_text": 0.0}
+
+    def timed(name, function, text):
+        start = time.perf_counter()
+        result = function(text)
+        slowest[name] = max(slowest[name], time.perf_counter() - start)
+        return result
+
+    for _ in range(6000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 40)))
+
+        escaped = timed("escape_body", escape_body, text)
+        assert escaped.splitlines() in ([escaped], []) and "\n" not in escaped
+        assert unescape(escaped) == cleaned(text)
+
+        quoted = timed("yaml_text", yaml_text, text)
+        assert quoted.startswith('"') and quoted.endswith('"') and quoted.splitlines() == [quoted]
+        assert all(kept(c) for c in quoted)
+        assert yaml.safe_load("k: " + quoted)["k"] == cleaned(text)
+
+        url = timed("safe_url", safe_url, text)
+        assert re.fullmatch(r"[\x21-\x7e]*", url) and not (URL_ENCODED & set(url))
+        assert safe_url(url) == url  # already safe: nothing more to do, nothing to double-encode
+        if "%" not in text and not any(0xD800 <= ord(c) <= 0xDFFF for c in text):
+            assert unquote(url) == text  # nothing lost, only encoded
+
+        name = timed("slug", slug, text)
+        assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) and len(name) <= 50
+
+        tags = timed("tags_from_text", tags_from_text, text)
+        assert len(tags) == len(set(tags)) and all(transcript_rules.obsidian_tag(tag) for tag in tags)
+
+    # Far longer than any title or paragraph (a paragraph is at most 90 s of speech).
+    big = ["a" * 200_000, "[" * 100_000, "\n- " * 50_000, "\ud800" * 50_000, "é" * 100_000, "&<>" * 50_000,
+           ", " * 50_000, "1" * 100_000 + ". x", "a, " * 50_000 + "-",
+           ", ".join(f"t{i}" for i in range(50_000))]  # fmt: skip
+    for text in big:
+        timed("escape_body", escape_body, text)
+        timed("yaml_text", yaml_text, text)
+        timed("safe_url", safe_url, text)
+        timed("slug", slug, text)
+        timed("tags_from_text", tags_from_text, text)
+    print("slowest call (s):", {k: round(v, 4) for k, v in slowest.items()})
+    assert max(slowest.values()) < 1.0, slowest

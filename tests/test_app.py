@@ -1,5 +1,14 @@
-from study_transcriber.app import ProgressBox, handle_lines, process_one, window_loop
+import threading
+
+import pytest
+
+from study_transcriber import app
+from study_transcriber.app import ProgressBox, finished_reporter, handle_lines, main, step_reporter, window_loop
+from study_transcriber.console import Progress
 from study_transcriber.line import MemoryLine
+from study_transcriber.linestore import open_line
+from study_transcriber.startup import StartupReport
+from study_transcriber.worker import Outcome
 
 
 def test_entry_lines_join_the_line_once_and_say_so():
@@ -48,29 +57,31 @@ class FakeClock:
     def sleep(self, s): self.t += s
 
 
-def test_fake_worker_runs_download_then_transcribe_then_done():
-    ln = MemoryLine(); box = ProgressBox(); clock = FakeClock(); seen = []
-    ln.add("https://a", "")
-    def sleep(s):
-        seen.append((ln.snapshot().current.step, s, box.get().step)); clock.sleep(s)
-    assert process_one(ln, box, sleep=sleep, clock=clock) is True
-    assert seen == [("download", 2, "download"), ("transcribe", 3, "transcribe")]
-    snap = ln.snapshot()
-    assert snap.done == 1 and snap.current is None and snap.failed == [] and box.get() is None
+def test_the_worker_step_shows_in_the_window_with_its_estimate():
+    box = ProgressBox(); clock = FakeClock(); clock.t = 100.0
+    step_reporter(box, clock)("transcribe", 84)
+    assert box.get() == Progress("transcribe", 100.0, 84)
+    step_reporter(box, clock)("check", None)
+    assert box.get() == Progress("check", 100.0, None)
 
 
-def test_fake_worker_fails_a_link_containing_fail_at_download():
-    ln = MemoryLine(); box = ProgressBox(); clock = FakeClock()
-    ln.add("https://example.com/fail-me", "")
-    assert process_one(ln, box, sleep=clock.sleep, clock=clock) is True
-    snap = ln.snapshot()
-    assert snap.done == 0 and [(i.step, i.state) for i in snap.failed] == [("download", "failed")]
-    assert snap.failed[0].message and box.get() is None
+def test_a_finished_link_clears_the_step_and_says_how_it_ended():
+    box = ProgressBox(); box.set(Progress("write", 0.0, None))
+    finished_reporter(box)(Outcome("filed", None, "Filed youtube/x.md"))
+    assert box.get() is None and box.take_messages() == ["Filed youtube/x.md"]
+    box.set(Progress("download", 0.0, None))
+    finished_reporter(box)(None)  # a failure is shown under Failed, not as a message
+    assert box.get() is None and box.take_messages() == []
 
 
-def test_fake_worker_with_an_empty_line_does_nothing():
-    clock = FakeClock()
-    assert process_one(MemoryLine(), ProgressBox(), sleep=clock.sleep, clock=clock) is False
+def test_window_shows_the_worker_messages_once_and_the_step_it_is_on():
+    ln = MemoryLine(); clock = FakeClock(); box = ProgressBox()
+    ln.add("https://a", ""); ln.next()
+    box.set(Progress("transcribe", 0.0, 840)); box.say("Filed youtube/x.md")
+    term = FakeTerminal("quit\r")
+    window_loop(term, ln, box, clock=clock, sleep=clock.sleep)
+    assert "transcribe" in term.drawn[0] and "left" in term.drawn[0] and "Filed youtube/x.md" in term.drawn[0]
+    assert box.take_messages() == []
 
 
 class FakeTerminal:
@@ -135,3 +146,116 @@ def test_window_loop_lets_ctrl_c_through():
     except KeyboardInterrupt:
         return
     raise AssertionError("KeyboardInterrupt was swallowed")
+
+
+def test_blocked_start_refuses_links_but_keeps_the_commands():
+    ln = MemoryLine(); ln.add("https://old", ""); ln.fail(ln.next().id, "download", "x")
+    msgs, quit_ = handle_lines(["https://a Python", "retry", "quit"], ln, blocked=True)
+    assert quit_ is True
+    assert "Fix the start-up problem first" in msgs[0] and "https://a" in msgs[0]
+    assert [i.url for i in ln.snapshot().waiting] == ["https://old"]  # the retry worked, the new link was not added
+
+
+def test_blocked_start_still_says_not_a_link_for_junk():
+    msgs, _ = handle_lines(["not a link"], MemoryLine(), blocked=True)
+    assert "not a link" in msgs[0]
+
+
+def test_window_loop_refuses_pasted_links_when_blocked():
+    ln = MemoryLine(); clock = FakeClock()
+    term = FakeTerminal("https://a\rquit\r")
+    window_loop(term, ln, ProgressBox(), clock=clock, sleep=clock.sleep, blocked=True)
+    assert ln.snapshot().waiting == [] and "Fix the start-up problem first" in term.drawn[-1]
+
+
+class StartRecorder:
+    """Stands in for the console, the window and the worker, so main's start-up can be read."""
+
+    def __init__(self, monkeypatch):
+        self.window = None
+        self.context = None
+        self.worker_started = threading.Event()  # the worker runs in a thread
+        monkeypatch.setattr(app, "Terminal", lambda: self)
+        monkeypatch.setattr(app, "window_loop", self.record_window)
+        monkeypatch.setattr(app, "worker_loop", self.record_worker)
+        monkeypatch.setattr(app, "repo_problem", lambda settings: None)  # the real laptop's repo is not looked at
+    def enable_vt(self): pass
+    def restore(self): pass
+    def record_window(self, term, line, box, **kwargs): self.window = kwargs
+    def record_worker(self, ctx, finished): self.context = ctx; self.worker_started.set()
+
+
+@pytest.fixture
+def start(tmp_path, monkeypatch):
+    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(tmp_path))
+    return StartRecorder(monkeypatch)
+
+
+def test_main_contains_the_process_before_anything_else(start, monkeypatch):
+    order = []
+    monkeypatch.setattr(app, "contain_self", lambda: order.append("contain"))
+    monkeypatch.setattr(app, "acquire", lambda home: order.append("acquire"))  # returns None: main stops there
+    assert main([]) == 1
+    assert order == ["contain", "acquire"]
+
+
+def test_main_does_not_start_when_the_process_cannot_be_contained(start, monkeypatch, capsys):
+    def fail(): raise OSError("no job object")
+    seen = []
+    monkeypatch.setattr(app, "contain_self", fail)
+    monkeypatch.setattr(app, "acquire", lambda home: seen.append(home))
+    assert main([]) == 1 and seen == [] and start.window is None
+    assert "no job object" in capsys.readouterr().out
+
+
+def test_main_with_a_missing_program_blocks_links_and_leaves_the_worker_off(start, monkeypatch, tmp_path):
+    saved, _ = open_line(tmp_path / "line.db")
+    saved.add("https://saved", "")
+    saved.close()
+    monkeypatch.setattr(app, "check_tools",
+                        lambda settings, which: StartupReport(["Buzz was not found at X."], ["Deno is not installed"]))
+    assert main([]) == 0
+    assert start.window["blocked"] is True and start.worker_started.wait(0.3) is False
+    shown = start.window["start_messages"]
+    assert shown[-1] == "Buzz was not found at X." and "Deno is not installed" in shown
+    again, _ = open_line(tmp_path / "line.db")
+    assert [i.url for i in again.snapshot().waiting] == ["https://saved"]  # still saved
+    again.close()
+
+
+def test_main_with_only_a_warning_shows_it_once_and_starts_the_worker(start, monkeypatch):
+    monkeypatch.setattr(app, "check_tools",
+                        lambda settings, which: StartupReport([], ["YouTube links may fail: Deno is not installed"]))
+    assert main([]) == 0
+    assert start.window["blocked"] is False and start.worker_started.wait(2) is True
+    assert start.window["start_messages"].count("YouTube links may fail: Deno is not installed") == 1
+
+
+def test_main_hands_the_real_worker_its_settings_tools_and_line(start, monkeypatch):
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
+    assert main([]) == 0 and start.worker_started.wait(2) is True
+    ctx = start.context
+    assert ctx.settings.home.name and ctx.tools.ytdlp and ctx.line is not None and callable(ctx.on_step)
+
+
+def test_main_with_a_repo_problem_blocks_links_like_a_missing_program(start, monkeypatch, tmp_path):
+    saved, _ = open_line(tmp_path / "line.db")
+    saved.add("https://saved", "")
+    saved.close()
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], ["Deno is not installed"]))
+    monkeypatch.setattr(app, "repo_problem", lambda settings: "The transcripts folder was not found at X.")
+    assert main([]) == 0
+    assert start.window["blocked"] is True and start.worker_started.wait(0.3) is False
+    shown = start.window["start_messages"]
+    assert shown[-1] == "The transcripts folder was not found at X." and "Deno is not installed" in shown
+    again, _ = open_line(tmp_path / "line.db")
+    assert [i.url for i in again.snapshot().waiting] == ["https://saved"]  # still saved for a start that works
+    again.close()
+
+
+def test_main_asks_about_the_repo_with_the_loaded_settings(start, monkeypatch):
+    seen = []
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
+    monkeypatch.setattr(app, "repo_problem", lambda settings: seen.append(settings.transcripts))
+    assert main([]) == 0
+    assert len(seen) == 1 and seen[0].name == "transcripts"

@@ -26,6 +26,8 @@ def test_defaults_match_laptop(tmp_path):
     assert load_settings(tmp_path, LAPTOP) == Settings(
         hub=Path(r"C:\Users\Ariel\projects\notes"),
         hub_python=Path(r"C:\Users\Ariel\projects\notes\.venv\Scripts\python.exe"),
+        transcripts=Path(r"C:\Users\Ariel\projects\transcripts"),
+        transcripts_remote="",
         buzz=Path(r"C:\Users\Ariel\AppData\Local\Programs\Buzz\Buzz.exe"),
         ytdlp=tmp_path / "yt-dlp.exe",
         model_size="small",
@@ -47,6 +49,20 @@ def test_hub_python_can_point_elsewhere(tmp_path):
     write_settings(tmp_path, "HUB_PATH=D:\\clone\nHUB_PYTHON=C:\\Users\\Ariel\\projects\\notes\\.venv\\Scripts\\python.exe\n")
     s = load_settings(tmp_path, LAPTOP)
     assert s.hub_python == Path(r"C:\Users\Ariel\projects\notes\.venv\Scripts\python.exe")
+
+
+def test_transcripts_names_override_the_defaults(tmp_path):
+    write_settings(tmp_path, "TRANSCRIPTS_PATH=D:\\scratch\\transcripts\nTRANSCRIPTS_REMOTE=https://example.invalid/t.git\n")
+    s = load_settings(tmp_path, LAPTOP)
+    assert s.transcripts == Path(r"D:\scratch\transcripts")
+    assert s.transcripts_remote == "https://example.invalid/t.git"
+    assert s.hub == Path(r"C:\Users\Ariel\projects\notes")  # the hub does not follow the transcripts repo
+
+
+def test_empty_transcripts_values_keep_the_defaults(tmp_path):
+    write_settings(tmp_path, "TRANSCRIPTS_PATH=\nTRANSCRIPTS_REMOTE=\n")
+    s = load_settings(tmp_path, LAPTOP)
+    assert (s.transcripts, s.transcripts_remote) == (Path(r"C:\Users\Ariel\projects\transcripts"), "")
 
 
 def test_unknown_name_refused(tmp_path):
