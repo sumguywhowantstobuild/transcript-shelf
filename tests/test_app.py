@@ -1,5 +1,12 @@
-from study_transcriber.app import ProgressBox, handle_lines, process_one, window_loop
+import threading
+
+import pytest
+
+from study_transcriber import app
+from study_transcriber.app import ProgressBox, handle_lines, main, process_one, window_loop, worker_loop
 from study_transcriber.line import MemoryLine
+from study_transcriber.linestore import open_line
+from study_transcriber.startup import StartupReport
 
 
 def test_entry_lines_join_the_line_once_and_say_so():
@@ -135,3 +142,100 @@ def test_window_loop_lets_ctrl_c_through():
     except KeyboardInterrupt:
         return
     raise AssertionError("KeyboardInterrupt was swallowed")
+
+
+def test_blocked_start_refuses_links_but_keeps_the_commands():
+    ln = MemoryLine(); ln.add("https://old", ""); ln.fail(ln.next().id, "download", "x")
+    msgs, quit_ = handle_lines(["https://a Python", "retry", "quit"], ln, blocked=True)
+    assert quit_ is True
+    assert "Fix the missing program first" in msgs[0] and "https://a" in msgs[0]
+    assert [i.url for i in ln.snapshot().waiting] == ["https://old"]  # the retry worked, the new link was not added
+
+
+def test_blocked_start_still_says_not_a_link_for_junk():
+    msgs, _ = handle_lines(["not a link"], MemoryLine(), blocked=True)
+    assert "not a link" in msgs[0]
+
+
+def test_window_loop_refuses_pasted_links_when_blocked():
+    ln = MemoryLine(); clock = FakeClock()
+    term = FakeTerminal("https://a\rquit\r")
+    window_loop(term, ln, ProgressBox(), clock=clock, sleep=clock.sleep, blocked=True)
+    assert ln.snapshot().waiting == [] and "Fix the missing program first" in term.drawn[-1]
+
+
+def test_worker_updates_ytdlp_once_before_the_first_link(monkeypatch):
+    seen = []
+    monkeypatch.setattr(app, "update_ytdlp", lambda tools: seen.append(("update", tools)))
+    def one_link(line, box):
+        seen.append(("link",))
+        if len(seen) > 3:
+            raise Stop
+        return False
+    monkeypatch.setattr(app, "process_one", one_link)
+    monkeypatch.setattr(app.time, "sleep", lambda s: None)
+    with pytest.raises(Stop):
+        worker_loop(MemoryLine(), ProgressBox(), "the tools")
+    assert seen[0] == ("update", "the tools") and [s[0] for s in seen].count("update") == 1
+    assert len(seen) == 4
+
+
+class StartRecorder:
+    """Stands in for the console, the window and the worker, so main's start-up can be read."""
+
+    def __init__(self, monkeypatch):
+        self.window = None
+        self.worker_started = threading.Event()  # the worker runs in a thread
+        monkeypatch.setattr(app, "Terminal", lambda: self)
+        monkeypatch.setattr(app, "window_loop", self.record_window)
+        monkeypatch.setattr(app, "worker_loop", self.record_worker)
+    def enable_vt(self): pass
+    def restore(self): pass
+    def record_window(self, term, line, box, **kwargs): self.window = kwargs
+    def record_worker(self, line, box, tools): self.worker_started.set()
+
+
+@pytest.fixture
+def start(tmp_path, monkeypatch):
+    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(tmp_path))
+    return StartRecorder(monkeypatch)
+
+
+def test_main_contains_the_process_before_anything_else(start, monkeypatch):
+    order = []
+    monkeypatch.setattr(app, "contain_self", lambda: order.append("contain"))
+    monkeypatch.setattr(app, "acquire", lambda home: order.append("acquire"))  # returns None: main stops there
+    assert main([]) == 1
+    assert order == ["contain", "acquire"]
+
+
+def test_main_does_not_start_when_the_process_cannot_be_contained(start, monkeypatch, capsys):
+    def fail(): raise OSError("no job object")
+    seen = []
+    monkeypatch.setattr(app, "contain_self", fail)
+    monkeypatch.setattr(app, "acquire", lambda home: seen.append(home))
+    assert main([]) == 1 and seen == [] and start.window is None
+    assert "no job object" in capsys.readouterr().out
+
+
+def test_main_with_a_missing_program_blocks_links_and_leaves_the_worker_off(start, monkeypatch, tmp_path):
+    saved, _ = open_line(tmp_path / "line.db")
+    saved.add("https://saved", "")
+    saved.close()
+    monkeypatch.setattr(app, "check_tools",
+                        lambda settings, which: StartupReport(["Buzz was not found at X."], ["Deno is not installed"]))
+    assert main([]) == 0
+    assert start.window["blocked"] is True and start.worker_started.wait(0.3) is False
+    shown = start.window["start_messages"]
+    assert shown[-1] == "Buzz was not found at X." and "Deno is not installed" in shown
+    again, _ = open_line(tmp_path / "line.db")
+    assert [i.url for i in again.snapshot().waiting] == ["https://saved"]  # still saved
+    again.close()
+
+
+def test_main_with_only_a_warning_shows_it_once_and_starts_the_worker(start, monkeypatch):
+    monkeypatch.setattr(app, "check_tools",
+                        lambda settings, which: StartupReport([], ["YouTube links may fail: Deno is not installed"]))
+    assert main([]) == 0
+    assert start.window["blocked"] is False and start.worker_started.wait(2) is True
+    assert start.window["start_messages"].count("YouTube links may fail: Deno is not installed") == 1

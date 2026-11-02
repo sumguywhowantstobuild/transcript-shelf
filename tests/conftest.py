@@ -3,6 +3,14 @@ import pytest
 from study_transcriber.line import MemoryLine
 
 
+@pytest.fixture(autouse=True)
+def no_job_object(monkeypatch):
+    """``app.main`` puts its own process in a kill-on-close job object. Tests that call it must not do
+    that to pytest itself, so the call is replaced here; the real one is tested through a helper
+    process (tests/helpers/spawn_child.py), and a test of ``main`` puts a recorder in its place."""
+    monkeypatch.setattr("study_transcriber.app.contain_self", lambda: None)
+
+
 @pytest.fixture(params=["memory", "store"])
 def line(request, tmp_path):
     """The same line protocol tests run against the in-memory line and the one on disk."""
