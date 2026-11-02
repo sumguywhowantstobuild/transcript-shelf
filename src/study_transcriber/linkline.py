@@ -62,11 +62,26 @@ def parse_line(text: str) -> Entry | Refusal | Command | None:
     if not valid_link(url):
         return Refusal(stripped, "not a link")
     topic = normalise_topic(rest)
-    if topic.startswith("-"):
-        return Refusal(stripped, "the topic starts with a dash")
-    if "://" in topic:
-        return Refusal(stripped, "the topic looks like a link")
+    # The text after the link is a list of subjects split on commas; each part is checked on its own.
+    for part in topic.split(","):
+        part = part.strip()
+        if part.startswith("-"):
+            return Refusal(stripped, "the topic starts with a dash")
+        if "://" in part:
+            return Refusal(stripped, "the topic looks like a link")
     return Entry(url, topic)
+
+
+def tags_from_text(text: str) -> list[str]:
+    """The subject tags in the text after a link: split on commas, each part trimmed and lowercased, empty
+    parts dropped, ``topic_tag`` per part, repeats dropped, order kept. Every tag is made only of
+    ``a-z 0-9 _ / -`` and is never all digits, which is what the hub's check accepts."""
+    tags: dict[str, None] = {}  # a dict keeps the order and drops repeats in one pass
+    for part in text.split(","):
+        part = normalise_topic(part)
+        if part:
+            tags.setdefault(topic_tag(part))
+    return list(tags)
 
 
 def topic_tag(topic: str) -> str:

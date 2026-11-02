@@ -5,6 +5,7 @@ from study_transcriber.linkline import (
     Entry,
     Refusal,
     parse_line,
+    tags_from_text,
     topic_tag,
     valid_link,
 )
@@ -67,6 +68,51 @@ def test_tag_is_never_empty_or_all_digits_or_dash_edged():
         tag = topic_tag(topic)
         assert tag and not tag.isdigit() and not tag.startswith("-") and not tag.endswith("-")
         assert all(c in "abcdefghijklmnopqrstuvwxyz0123456789_/-" for c in tag)
+
+
+@pytest.mark.parametrize("text,tags", [
+    ("", []),
+    ("motion", ["motion"]),
+    ("Video Editing, Motion", ["video-editing", "motion"]),
+    ("  error   handling ,  n8n  ", ["error-handling", "n8n"]),
+    ("motion, MOTION, Motion", ["motion"]),
+    ("motion,", ["motion"]),
+    ("motion,, editing", ["motion", "editing"]),
+    (",", []),
+    (" , , ", []),
+    ("2026, c++, 日本語, !!!", ["topic-2026", "cplusplus", "topic-untitled"]),
+])
+def test_tags_from_text(text, tags): assert tags_from_text(text) == tags
+
+
+@pytest.mark.parametrize("line", ["https://x/1 motion, -x", "https://x/1 motion, https://y", "https://x/1 -x, motion",
+                                  "https://x/1 motion,-x", "https://x/1 a, b ://c"])
+def test_a_flag_or_link_part_refuses_the_line(line): assert isinstance(parse_line(line), Refusal)
+
+
+def test_part_refusal_reasons():
+    assert parse_line("https://x/1 motion, -x").reason == "the topic starts with a dash"
+    assert parse_line("https://x/1 motion, https://y").reason == "the topic looks like a link"
+
+
+def test_comma_parts_are_accepted_and_the_line_keeps_the_raw_text():
+    assert parse_line("https://x/1 Motion,  Video   Editing,") == Entry("https://x/1", "motion, video editing,")
+    assert parse_line("https://x/1 a, b-c, d --e") == Entry("https://x/1", "a, b-c, d --e")
+
+
+def test_every_tag_has_the_hub_shape_and_is_never_all_digits():
+    """The hub refuses a tag outside ``[A-Za-z0-9_/-]`` or made only of digits; whatever is typed, none is made."""
+    import random
+    import re
+
+    rng = random.Random(7)
+    alphabet = list("abcZ019 -_/+#.,é日٣²٠İß‍!?:") + ["2026", "c++", "c#", ", ", " , ", "--", "/"]
+    for _ in range(20000):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 20)))
+        tags = tags_from_text(text)
+        assert len(tags) == len(set(tags))
+        for tag in tags:
+            assert re.fullmatch(r"[A-Za-z0-9_/-]+", tag) and not tag.isdigit(), (text, tag)
 
 
 def test_fuzz_accepted_links_are_safe_and_fast():
