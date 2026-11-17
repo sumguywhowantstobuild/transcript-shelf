@@ -40,6 +40,19 @@ class ProgressBox:
         self._lock = threading.Lock()
         self._progress: Progress | None = None
         self._messages: list[str] = []
+        self._backup = 0
+
+    def set_backup(self, commits: int) -> None:
+        """How many commits GitHub does not have yet (0 clears the standing line)."""
+        with self._lock:
+            self._backup = commits
+
+    def backup_notice(self) -> str:
+        with self._lock:
+            commits = self._backup
+        if commits <= 0:
+            return ""
+        return f"backup pending: {commits} commit{'' if commits == 1 else 's'}"
 
     def set(self, progress: Progress | None) -> None:
         with self._lock:
@@ -117,7 +130,8 @@ def window_loop(term, line: Line, box: ProgressBox, clock=time.monotonic, sleep=
         new_messages, quitting = handle_lines(completed, line, blocked)
         messages = (messages + new_messages + box.take_messages())[-_MAX_MESSAGES:]
         now = clock()
-        text = render(line.snapshot(), box.get(), messages, editor.buffer, now, term.width() - 1)
+        text = render(line.snapshot(), box.get(), messages, editor.buffer, now, term.width() - 1,
+                      box.backup_notice())
         if text != last_text or now - last_drawn >= _REDRAW_SECONDS:
             term.draw(text)
             last_text, last_drawn = text, now
@@ -161,7 +175,8 @@ def main(argv: list[str] | None = None) -> int:
         term.enable_vt()
         try:
             if not blocking:  # links already in the line stay saved and wait for a start that works
-                ctx = Context(settings, tools, line, date.today, step_reporter(box))
+                ctx = Context(settings, tools, line, date.today, step_reporter(box), say=box.say,
+                              backup=box.set_backup)
                 threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()
             window_loop(term, line, box, start_messages=start_messages, blocked=bool(blocking))
         except KeyboardInterrupt:

@@ -139,8 +139,9 @@ def _listing(title: str, items: list[Item], describe) -> list[str]:
 
 
 def render(snap: Snapshot, progress: Progress | None, messages: list[str],
-           buffer: str, now: float, width: int) -> str:
-    """The whole screen as text, ending with the prompt so the cursor sits after the typing."""
+           buffer: str, now: float, width: int, notice: str = "") -> str:
+    """The whole screen as text, ending with the prompt so the cursor sits after the typing. ``notice`` is a
+    standing line (the backup that is pending) that stays above the messages for as long as it is given."""
     lines = [f"Done: {snap.done}"]
     if snap.current is None:
         lines.append("Now: nothing")
@@ -156,6 +157,8 @@ def render(snap: Snapshot, progress: Progress | None, messages: list[str],
         lines.append(detail)
     lines += _listing("Waiting", snap.waiting, _label)
     lines += _listing("Failed", snap.failed, lambda i: f"{i.url} - {i.step}: {i.message}")
+    if notice:
+        lines.append(notice)
     lines += messages
     return "\n".join([_fit(line, width) for line in lines] + [_prompt(buffer, width)])
 

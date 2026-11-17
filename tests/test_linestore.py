@@ -257,3 +257,44 @@ def test_clear_failed_returns_items_with_run_dirs(line):
     [cleared] = line.clear_failed()
     assert (cleared.url, cleared.run_dir, cleared.state) == ("https://a", "runs/1", "failed")
     assert line.snapshot().failed == []
+
+
+# -- the outbox: notes written and not yet committed ---------------------------------------------
+
+
+def test_outbox_keeps_rows_in_the_order_they_were_added(db):
+    store = LineStore(db)
+    store.outbox_add("youtube/b.md", "hash-b"); store.outbox_add("tiktok/a.md", "hash-a")
+    assert store.outbox_pending() == [("youtube/b.md", "hash-b"), ("tiktok/a.md", "hash-a")]
+    store.close()
+
+
+def test_outbox_remove_takes_one_row_and_ignores_an_unknown_one(db):
+    store = LineStore(db)
+    store.outbox_add("a.md", "1"); store.outbox_add("b.md", "2")
+    store.outbox_remove("a.md"); store.outbox_remove("never-there.md")
+    assert store.outbox_pending() == [("b.md", "2")]
+    store.close()
+
+
+def test_outbox_adding_a_name_again_keeps_one_row_with_the_new_hash(db):
+    store = LineStore(db)
+    store.outbox_add("a.md", "old"); store.outbox_add("a.md", "new")
+    assert store.outbox_pending() == [("a.md", "new")]
+    store.close()
+
+
+def test_outbox_survives_a_restart_and_the_start_up_clean_up(db):
+    store = LineStore(db)
+    store.outbox_add("a.md", "1"); store.add("https://a", ""); store.done(store.next().id)
+    store.close()
+    again, _ = open_line(db)  # clears finished links, recovers nothing: the outbox is not the line
+    assert again.outbox_pending() == [("a.md", "1")] and again.recover() == []
+    again.close()
+
+
+def test_outbox_is_shared_by_the_window_thread_and_the_worker_thread(db):
+    store = LineStore(db)
+    t = threading.Thread(target=store.outbox_add, args=("a.md", "1")); t.start(); t.join()
+    assert store.outbox_pending() == [("a.md", "1")]
+    store.close()

@@ -1,6 +1,7 @@
 """The worker: one link from the line to a checked note in the transcripts repo, with fake yt-dlp, Buzz,
 FFprobe and checker. The failure tests also prove what a failure leaves behind: the audio kept, the repo untouched."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -15,11 +16,12 @@ import pytest
 import yaml
 
 import transcript_rules
-from study_transcriber import worker
+from study_transcriber import commit, worker
 from study_transcriber.download import StepFailed
 from study_transcriber.line import FAILED
 from study_transcriber.linestore import LineStore
 from study_transcriber.note import note_rel
+from study_transcriber.proc import Result, run
 from study_transcriber.settings import Settings
 from study_transcriber.startup import Tools
 from study_transcriber.worker import Context, Outcome, process, work_one, worker_loop
@@ -29,6 +31,10 @@ TODAY = date(2026, 11, 2)
 LINK = "https://www.youtube.com/watch?v=abc123"
 NOTE = "youtube/2026-11-02-a-talk-abc123.md"
 LIVE = "This is a live stream; paste it again once it has ended."
+
+
+def git(repo, *args, check=True) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=check)
 
 
 @pytest.fixture
@@ -43,6 +49,13 @@ def repo(tmp_path):
     path = tmp_path / "transcripts"
     path.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True, capture_output=True)
+    # The repo's own identity (CI has none), no signing, and no hooks (a laptop's machine-wide hooks path may
+    # refuse commits by an author it does not know).
+    for name, value in (("user.name", "Test"), ("user.email", "test@example.invalid"),
+                        ("commit.gpgsign", "false"), ("core.autocrlf", "false"),
+                        ("core.hooksPath", str(path.parent / "no-hooks"))):
+        git(path, "config", name, value)
+    git(path, "commit", "-q", "--allow-empty", "-m", "first")  # the real repo has its scaffolding commit
     return path
 
 
@@ -74,8 +87,19 @@ def steps():
 
 
 @pytest.fixture
-def ctx(settings, tools, line, steps):
-    return Context(settings, tools, line, lambda: TODAY, lambda step, seconds: steps.append((step, seconds)))
+def said():
+    return []
+
+
+@pytest.fixture
+def backup_counts():
+    return []
+
+
+@pytest.fixture
+def ctx(settings, tools, line, steps, said, backup_counts):
+    return Context(settings, tools, line, lambda: TODAY, lambda step, seconds: steps.append((step, seconds)),
+                   say=said.append, backup=backup_counts.append)
 
 
 @pytest.fixture
@@ -439,3 +463,261 @@ def test_link_added_while_buzz_runs_goes_next(ctx, line, repo, tmp_path, monkeyp
     finish()
     stems = [Path(c["argv"][-1]).stem for c in buzz_calls()]
     assert [s.split("-", 1)[1] for s in stems] == ["first", "second", "third"]  # in the order they were added
+
+
+# -- the outbox and the batched commits ----------------------------------------------------------
+
+
+def note_for(name: str) -> str:
+    return f"youtube/2026-11-02-a-talk-{name}.md"
+
+
+def link_for(name: str) -> str:
+    return f"https://example.com/v/{name}"
+
+
+def sha_of(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def subjects(repo) -> list[str]:
+    return git(repo, "log", "--format=%s").stdout.splitlines()
+
+
+def committed_in_head(repo) -> list[str]:
+    return git(repo, "show", "--name-only", "--format=", "HEAD").stdout.split()
+
+
+class CountingGit:
+    """The real git, with every call recorded and a way to make chosen calls answer differently."""
+
+    def __init__(self, handler=None):
+        self.calls: list[list[str]] = []
+        self.handler = handler
+
+    def __call__(self, cmd, **kwargs):
+        self.calls.append(list(cmd))
+        if self.handler is not None:
+            answer = self.handler(list(cmd), kwargs)
+            if answer is not None:
+                return answer
+        return run(cmd, **kwargs)
+
+    def pushes(self) -> int:
+        return sum("push" in c for c in self.calls)
+
+
+@pytest.fixture
+def ids_from_urls(monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_ID_FROM_URL", "1")
+
+
+@pytest.fixture
+def bare(tmp_path, repo):
+    path = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(path)], check=True, capture_output=True)
+    git(repo, "remote", "add", "origin", str(path))
+    return path
+
+
+@pytest.fixture
+def pushing(ctx, settings, bare):
+    return replace(ctx, settings=replace(settings, transcripts_remote=str(bare)))
+
+
+def test_worker_adds_written_note_to_outbox_in_same_step(ctx, line, repo):
+    outcome = process(start(line), ctx)
+    assert outcome.kind == "filed"
+    assert line.outbox_pending() == [(NOTE, sha_of(repo / NOTE))]  # the row holds the hash of the bytes on disk
+
+
+def test_a_failed_or_duplicate_link_adds_nothing_to_the_outbox(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    failure(process, start(line), ctx)
+    assert line.outbox_pending() == []
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "ok")
+    process(start(line, "https://youtu.be/abc123"), ctx)
+    line.outbox_remove(NOTE)
+    process(start(line, "https://youtu.be/abc123?si=x"), ctx)  # a duplicate: nothing written, nothing queued
+    assert line.outbox_pending() == []
+
+
+def test_one_commit_per_empty_line(ctx, line, repo, ids_from_urls):
+    before = len(subjects(repo))
+    for name in ("one", "two", "three"):
+        line.add(link_for(name), "")
+    finish = run_worker(ctx)
+    wait_for(lambda: line.snapshot().done == 3 and line.outbox_pending() == [])
+    finish()
+    assert len(subjects(repo)) == before + 1
+    assert subjects(repo)[0] == "transcripts: file 3 videos"
+    assert sorted(committed_in_head(repo)) == sorted(note_for(n) for n in ("one", "two", "three"))
+    assert git(repo, "status", "--porcelain").stdout == ""
+
+
+def test_retried_when_line_empties_after_only_failures(ctx, line, repo, ids_from_urls, said, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_FAIL_FOR", "bad")
+    git(repo, "checkout", "-q", "-b", "scratch")
+    line.add(link_for("one"), "")
+    finish = run_worker(ctx)
+    wait_for(lambda: bool(said))  # the line emptied and the commit was refused
+    assert [row[0] for row in line.outbox_pending()] == [note_for("one")]
+    git(repo, "checkout", "-q", "main")
+    line.add(link_for("bad"), "")  # the next batch is only a failure
+    wait_for(lambda: line.outbox_pending() == [])
+    finish()
+    assert committed_in_head(repo) == [note_for("one")] and subjects(repo)[0] == "transcripts: file 1 videos"
+    assert line.snapshot().failed[0].url.endswith("/bad")
+
+
+def test_refusal_keeps_outbox_and_message_once(ctx, line, repo, ids_from_urls, said, monkeypatch):
+    flushes = []
+    real = worker.flush_outbox
+
+    def counted(*args, **kwargs):
+        result = real(*args, **kwargs)
+        flushes.append(result)
+        return result
+
+    monkeypatch.setattr(worker, "flush_outbox", counted)
+    git(repo, "checkout", "-q", "-b", "scratch")
+    line.add(link_for("one"), "")
+    finish = run_worker(ctx)
+    wait_for(lambda: len(flushes) == 1 and line.snapshot().done == 1)  # none at start: the outbox was empty
+    line.add(link_for("two"), "")
+    wait_for(lambda: len(flushes) == 2 and line.snapshot().done == 2)
+    time.sleep(0.3)  # the worker tells the window right after the flush returns
+    assert len(line.outbox_pending()) == 2
+    assert len(said) == 1 and said[0].startswith("commit: ") and "scratch" in said[0]  # told once, not per flush
+    git(repo, "checkout", "-q", "main")
+    line.add(link_for("three"), "")
+    wait_for(lambda: line.outbox_pending() == [])
+    git(repo, "checkout", "-q", "-b", "scratch2")
+    line.add(link_for("four"), "")
+    wait_for(lambda: len(said) == 2)  # a flush that succeeded, then a refusal again: told again
+    finish()
+    assert "scratch2" in said[1] and len(line.outbox_pending()) == 1
+
+
+def test_retried_at_start(ctx, line, repo):
+    path = repo / NOTE
+    path.parent.mkdir()
+    path.write_bytes(b"left over from the last session\n")
+    line.outbox_add(NOTE, sha_of(path))
+    finish = run_worker(ctx)
+    wait_for(lambda: line.outbox_pending() == [])
+    finish()
+    assert committed_in_head(repo) == [NOTE] and subjects(repo)[0] == "transcripts: file 1 videos"
+
+
+def test_edited_note_not_sent_and_the_session_is_told(ctx, line, repo, said):
+    path = repo / NOTE
+    path.parent.mkdir()
+    path.write_bytes(b"as filed\n")
+    line.outbox_add(NOTE, sha_of(path))
+    path.write_bytes(b"as a session edited it\n")
+    finish = run_worker(ctx)
+    wait_for(lambda: line.outbox_pending() == [] and bool(said))
+    finish()
+    assert subjects(repo) == ["first"] and NOTE in said[0] and "left for the session that edited it" in said[0]
+
+
+def in_sync(repo, bare) -> bool:
+    """GitHub's copy (the bare repo) has the same main as the repo."""
+    there = git(bare, "rev-parse", "--verify", "--quiet", "main", check=False).stdout.strip()
+    return there != "" and there == git(repo, "rev-parse", "main").stdout.strip()
+
+
+def test_push_after_flush(pushing, line, repo, bare, ids_from_urls, backup_counts):
+    line.add(link_for("one"), "")
+    finish = run_worker(pushing)
+    wait_for(lambda: line.snapshot().done == 1 and line.outbox_pending() == [] and in_sync(repo, bare))
+    finish()
+    assert git(bare, "log", "-1", "--format=%s", "main").stdout.strip() == "transcripts: file 1 videos"
+    assert backup_counts[-1] == 0
+
+
+def test_push_at_start_when_ahead_with_empty_outbox(pushing, line, repo, bare, backup_counts):
+    (repo / "session.md").write_text("a session committed this\n", encoding="utf-8")
+    git(repo, "add", "--", "session.md")
+    git(repo, "commit", "-q", "-m", "session work")
+    assert line.outbox_pending() == []
+    finish = run_worker(pushing)
+    wait_for(lambda: in_sync(repo, bare))
+    finish()
+    assert git(bare, "log", "-1", "--format=%s", "main").stdout.strip() == "session work"
+    assert backup_counts[-1] == 0
+
+
+def test_no_remote_setting_never_pushes_from_the_worker(ctx, line, repo, bare, ids_from_urls):
+    spy = CountingGit()
+    line.add(link_for("one"), "")
+    finish = run_worker(replace(ctx, git=spy))
+    wait_for(lambda: line.outbox_pending() == [])
+    finish()
+    assert spy.pushes() == 0 and git(bare, "rev-parse", "--verify", "--quiet", "main", check=False).returncode != 0
+
+
+def test_a_failing_push_never_stops_the_worker_or_loses_a_commit(pushing, line, repo, ids_from_urls, said,
+                                                                 backup_counts):
+    offline = CountingGit(lambda cmd, kw: Result(128, "", "fatal: unable to access 'https://x/': Could not resolve "
+                                                 "host: github.com") if "push" in cmd else None)
+    line.add(link_for("one"), "")
+    finish = run_worker(replace(pushing, git=offline))
+    wait_for(lambda: line.outbox_pending() == [] and offline.pushes() >= 2)  # one at start, one after the batch
+    line.add(link_for("two"), "")
+    wait_for(lambda: line.outbox_pending() == [] and offline.pushes() >= 3 and line.snapshot().done == 2)
+    finish()
+    assert subjects(repo)[:2] == ["transcripts: file 1 videos"] * 2
+    assert backup_counts[-1] == 3  # the first commit and both batches are not on GitHub yet
+    assert len(said) == 1 and said[0].startswith("backup: ")  # told once, not at every push
+
+
+def test_hanging_git_stopped_at_limit_and_the_worker_carries_on(pushing, line, repo, ids_from_urls, said,
+                                                                monkeypatch, tmp_path):
+    monkeypatch.setattr(commit, "PUSH_SECONDS", 1)
+    monkeypatch.setenv("FAKE_GIT_PIDS", str(tmp_path / "pids"))
+    hang = CountingGit(lambda cmd, kw: run([sys.executable, str(FAKES / "fake_git_hang.py")], **kw)
+                       if "push" in cmd else None)
+    line.add(link_for("one"), "")
+    finish = run_worker(replace(pushing, git=hang))
+    wait_for(lambda: line.outbox_pending() == [] and hang.pushes() >= 2)
+    line.add(link_for("two"), "")  # the worker is past a hung push and takes the next link
+    wait_for(lambda: line.snapshot().done == 2 and line.outbox_pending() == [] and hang.pushes() >= 3, seconds=60)
+    finish()
+    assert (repo / note_for("two")).is_file() and committed_in_head(repo) == [note_for("two")]
+
+
+def test_a_note_that_cannot_be_read_is_kept_and_told_once_in_plain_words(ctx, line, repo, said, monkeypatch):
+    for name in ("one", "two"):
+        path = repo / note_for(name)
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(f"note {name}\n".encode())
+        line.outbox_add(note_for(name), sha_of(path))
+    real = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes",
+                        lambda self: (_ for _ in ()).throw(PermissionError(13, "in use")) if "one" in self.name
+                        else real(self))
+    backup = worker._Backup(ctx)
+    backup.settle()
+    assert committed_in_head(repo) == [note_for("two")] and [r[0] for r in line.outbox_pending()] == [note_for("one")]
+    assert len(said) == 1 and note_for("one") in said[0] and "could not be read" in said[0]
+    assert "git could not be run" not in said[0]
+    backup.settle()
+    assert len(said) == 1  # still unreadable, still the same words: not said again
+    monkeypatch.setattr(Path, "read_bytes", real)
+    backup.settle()
+    assert committed_in_head(repo) == [note_for("one")] and line.outbox_pending() == [] and len(said) == 1
+
+
+def test_a_git_that_blows_up_never_stops_the_worker(ctx, line, repo, ids_from_urls, said):
+    def boom(cmd, **kwargs):
+        raise RuntimeError("git exploded")
+
+    line.add(link_for("one"), "")
+    finish = run_worker(replace(ctx, git=boom))
+    wait_for(lambda: line.snapshot().done == 1 and bool(said))
+    line.add(link_for("two"), "")
+    wait_for(lambda: line.snapshot().done == 2)
+    finish()
+    assert (repo / note_for("two")).is_file() and len(line.outbox_pending()) == 2

@@ -284,3 +284,11 @@ def test_estimate_left_never_negative():
 def test_estimate_left_none_for_download_or_unknown_length():
     assert estimate_left(Progress("download", 0, 600), now=5) is None
     assert estimate_left(Progress("transcribe", 0, None), now=5) is None
+
+
+def test_the_backup_notice_is_one_line_above_the_messages_and_nothing_without_it(snapshot_with_one_of_each):
+    plain = render(snapshot_with_one_of_each, None, ["Filed x"], "", now=0, width=100)
+    noted = render(snapshot_with_one_of_each, None, ["Filed x"], "", now=0, width=100,
+                   notice="backup pending: 2 commits")
+    assert "backup pending" not in plain
+    assert noted.splitlines() == [*plain.splitlines()[:-2], "backup pending: 2 commits", "Filed x", "> "]
