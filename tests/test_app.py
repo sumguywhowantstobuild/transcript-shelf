@@ -297,3 +297,30 @@ def test_main_hands_the_worker_ways_to_tell_the_window_about_the_backup(start, m
     ctx.say("commit: refused")
     ctx.backup(4)
     assert start.box.take_messages() == ["commit: refused"] and start.box.backup_notice() == "backup pending: 4 commits"
+
+
+# -- the byte count of a download ----------------------------------------------------------------
+
+
+def test_the_box_keeps_the_byte_count_only_while_a_download_is_the_step():
+    box = ProgressBox()
+    box.set_bytes(5)  # nothing in progress: nothing to attach it to
+    assert box.get() is None
+    box.set(Progress("download", 7.0, 84))
+    box.set_bytes(1200)
+    assert box.get() == Progress("download", 7.0, 84, 1200)
+    box.set_bytes(3400000)
+    assert box.get() == Progress("download", 7.0, 84, 3400000)
+    box.set(Progress("transcribe", 9.0, 84))
+    box.set_bytes(5)  # a late count from a finished download is not shown against the next step
+    assert box.get() == Progress("transcribe", 9.0, 84)
+    step_reporter(box, FakeClock())("download", None)
+    assert box.get().downloaded_bytes is None  # a new download starts without the last one's count
+
+
+def test_main_hands_the_worker_the_box_for_the_byte_count(start, monkeypatch):
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
+    assert main([]) == 0 and start.worker_started.wait(2) is True
+    start.box.set(Progress("download", 0.0, None))
+    start.context.on_bytes(2500000)
+    assert start.box.get().downloaded_bytes == 2500000

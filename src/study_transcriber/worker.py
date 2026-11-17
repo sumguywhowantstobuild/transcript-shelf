@@ -54,6 +54,7 @@ class Context:
     say: Callable[[str], None] = _ignore  # a message for the window, shown once
     backup: Callable[[int], None] = _ignore  # commits GitHub does not have yet, after each push attempt
     git: Callable[..., Result] = run  # replaced in tests
+    on_bytes: Callable[[int], None] = _ignore  # bytes the download has fetched so far, each time it grows
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,7 @@ def _audio(item: Item, ctx: Context, info: VideoInfo) -> tuple[Path, Path]:
     ctx.line.set_run_dir(item.id, str(run_dir))
     if item.run_dir:
         _remove_unfinished(ctx.settings.home, item.run_dir)
-    audio = download_audio(ctx.tools, item.url, run_dir, info)
+    audio = download_audio(ctx.tools, item.url, run_dir, info, on_bytes=ctx.on_bytes)
     ctx.line.set_audio(item.id, str(audio))
     return audio, run_dir
 

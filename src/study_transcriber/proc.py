@@ -1,15 +1,24 @@
-"""Running outside programs: the job object that ends them with the tool, and ``run``.
+"""Running outside programs: the job object that ends them with the tool, ``run`` and ``run_watched``.
 
-Every program is started from an argument list, never through a shell. ``contain_self``
-puts the tool's own process in a job object that kills everything in it when the tool's
-last handle to it closes (the tool ending, however it ends), so a child or grandchild never
-outlives the tool: children inherit the job when they are created, so there is no moment
-before they are inside it.
+Every program is started from an argument list, never through a shell, with no console window of its
+own (``CREATE_NO_WINDOW``) and standard handles given explicitly, so the windowed app flashes nothing and
+never hands a child an invalid handle. ``contain_self`` puts the tool's own process in a job object that
+kills everything in it when the tool's last handle to it closes (the tool ending, however it ends), so a
+child or grandchild never outlives the tool: children inherit the job when they are created, so there is
+no moment before they are inside it.
+
+``run`` is for short calls under a time limit. ``run_watched`` is for the long ones (a download, a
+transcription): it has no time limit, it stops the program only when it has shown no progress for as long
+as the caller allows.
 """
 
 import ctypes
 import os
+import queue
 import subprocess
+import threading
+import time
+from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +27,10 @@ _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9  # the information class for SetInfor
 _KILL_ON_JOB_CLOSE = 0x2000
 _DRAIN_SECONDS = 5  # how long to wait for the output after a timed-out program was killed
 _KILL_SECONDS = 10
+_MAX_LINE = 65536  # a line longer than this reaches the caller in pieces, so a program that never ends a line cannot fill memory
+_QUEUE_LINES = 1000  # lines waiting between the reader thread and the watcher; past this the reader waits
+_MAX_BATCH = 100  # lines the watcher hands on before it looks at the clock again, so a flood cannot hide the limit
+_PUT_SECONDS = 0.05  # how long the reader waits on a full queue before it looks at whether the runner has stopped
 
 
 class _BasicLimits(ctypes.Structure):
@@ -101,7 +114,7 @@ def run(cmd: list[str], env: dict | None = None, cwd: Path | None = None, input_
     process = subprocess.Popen(
         cmd, env=env, cwd=cwd, shell=False,
         stdin=subprocess.DEVNULL if input_text is None else subprocess.PIPE,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
     data = None if input_text is None else input_text.encode("utf-8")
     timed_out = False
     try:
@@ -121,6 +134,135 @@ def _text(raw: bytes | None) -> str:
     return (raw or b"").decode("utf-8", errors="replace")
 
 
+@dataclass(frozen=True)
+class WatchedResult:
+    code: int | None  # the exit code; None when the program had not exited when the runner returned
+    stalled: bool  # stopped at the limit
+    unstoppable: bool  # killed, but its exit or the end of its output did not come within ``kill_wait``
+
+
+def run_watched(cmd: list[str], env: dict | None, cwd: Path | None, stderr_path: Path,
+                on_line: Callable[[str], bool], stall_seconds: float,
+                clock: Callable[[], float] = time.monotonic, tick: float = 1.0, kill_wait: float = 60.0,
+                alive: Callable[[], bool] | None = None) -> WatchedResult:
+    """Run a long program and stop it only when it has shown no progress for ``stall_seconds``.
+
+    Its stdout is read line by line on a thread and handed to ``on_line`` on the calling thread (which is
+    also the watcher), so the caller needs no locks; its stderr goes to the file ``stderr_path``, which a
+    program can fill without ever blocking on it. Progress is an ``on_line`` that answers True, or an
+    ``alive`` (asked once a wake-up when no line made progress) that answers True; anything else counts
+    silence. Silence is counted in whole ticks of ``clock``: at most one tick for each wake-up however long
+    the gap since the last (a laptop that slept, a clock that jumped), so sleep never adds up to a stall.
+    Memory and the limit hold against a flood: the queue between the reader and the watcher is bounded (the
+    reader waits when it is full, and the program's pipe then fills and holds it back), and the watcher
+    hands on at most ``_MAX_BATCH`` lines before it checks the clock.
+
+    At the limit the program and everything it started are killed, and then up to ``kill_wait`` seconds in
+    all are given for its exit and for its output to end. If either does not come in time the result says
+    ``unstoppable`` and returns at once (the reader thread is a daemon and is left behind). An ``OSError``
+    from starting the program is raised, as ``run`` does. If ``on_line`` or ``alive`` raises, the program is
+    killed before the error goes on."""
+    with open(stderr_path, "wb") as stderr_file:
+        process = subprocess.Popen(
+            cmd, env=env, cwd=cwd, shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=stderr_file, creationflags=subprocess.CREATE_NO_WINDOW)
+    lines: queue.Queue[str | None] = queue.Queue(maxsize=_QUEUE_LINES)
+    stop = threading.Event()  # set when the runner is done with the queue, so a reader waiting on it gives up
+    reader = threading.Thread(target=_read_lines, args=(process.stdout, lines, stop), daemon=True)
+    reader.start()
+    try:
+        try:
+            stalled = _watch(process, lines, on_line, stall_seconds, clock, tick, alive)
+        except BaseException:
+            _kill_tree(process)
+            raise
+        if not stalled:
+            reader.join()
+            process.stdout.close()
+            return WatchedResult(process.poll(), False, False)
+        _kill_tree(process)
+        # The reader may be waiting on a full queue, so the lines still coming are drained and thrown away
+        # while the program's exit and the end of its output are awaited.
+        deadline = time.monotonic() + kill_wait
+        while (process.poll() is None or reader.is_alive()) and time.monotonic() < deadline:
+            try:
+                lines.get(timeout=_PUT_SECONDS)
+            except queue.Empty:
+                pass
+        code = process.poll()
+        unstoppable = code is None or reader.is_alive()
+        if not unstoppable:
+            process.stdout.close()
+        return WatchedResult(code, True, unstoppable)
+    finally:
+        stop.set()
+
+
+def _put(lines: "queue.Queue[str | None]", item: str | None, stop: threading.Event) -> bool:
+    """Put ``item`` on the queue, waiting while it is full. False when ``stop`` is set before there is room."""
+    while not stop.is_set():
+        try:
+            lines.put(item, timeout=_PUT_SECONDS)
+            return True
+        except queue.Full:
+            pass
+    return False
+
+
+def _read_lines(stream, lines: "queue.Queue[str | None]", stop: threading.Event) -> None:
+    """The reader thread: each line of ``stream`` goes into the queue as text; None marks the end. When the
+    queue is full it waits, and it gives up for good once ``stop`` is set."""
+    try:
+        for raw in iter(lambda: stream.readline(_MAX_LINE), b""):
+            if not _put(lines, raw.decode("utf-8", errors="replace").rstrip("\r\n"), stop):
+                return
+    except (OSError, ValueError):
+        pass
+    _put(lines, None, stop)
+
+
+def _watch(process: subprocess.Popen, lines: "queue.Queue[str | None]", on_line: Callable[[str], bool],
+           stall_seconds: float, clock: Callable[[], float], tick: float,
+           alive: Callable[[], bool] | None) -> bool:
+    """Hand the lines to ``on_line`` and count silent ticks. True: the limit came; False: the program ended
+    (its output came to an end and it exited) before that."""
+    now = last_tick = clock()
+    silent_ticks = 0
+    output_ended = False
+    while True:
+        wait = min(tick, max(0.0, last_tick + tick - now))  # until the next tick is due, never longer than one
+        batch: list[str | None] = []
+        if output_ended:  # nothing more can come on the queue: wait on the program instead
+            try:
+                process.wait(timeout=wait)
+            except subprocess.TimeoutExpired:
+                pass
+        else:
+            try:
+                batch.append(lines.get(timeout=wait))
+                while len(batch) < _MAX_BATCH:  # the rest waits for the next wake-up, after the clock is read
+                    batch.append(lines.get_nowait())
+            except queue.Empty:
+                pass
+        now = clock()
+        progress = False
+        for line in batch:
+            if line is None:
+                output_ended = True
+            elif on_line(line):
+                progress = True
+        if not progress and alive is not None and alive():
+            progress = True
+        if progress:
+            silent_ticks, last_tick = 0, now
+        elif now - last_tick >= tick:
+            silent_ticks, last_tick = silent_ticks + 1, now  # one tick, however long the gap
+        if output_ended and process.poll() is not None:
+            return False
+        if silent_ticks * tick >= stall_seconds:
+            return True
+
+
 def _kill_tree(process: subprocess.Popen) -> None:
     """End the program and everything it started. ``taskkill /T`` follows the parent links down the
     tree; the program itself is also killed directly in case taskkill could not run."""
@@ -128,7 +270,7 @@ def _kill_tree(process: subprocess.Popen) -> None:
     try:
         subprocess.run([str(taskkill), "/T", "/F", "/PID", str(process.pid)], shell=False,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=_KILL_SECONDS, check=False)
+                       timeout=_KILL_SECONDS, check=False, creationflags=subprocess.CREATE_NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         pass
     try:

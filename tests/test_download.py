@@ -5,16 +5,23 @@ readers wrong shapes and the downloader paths that point outside the run folder.
 """
 
 import json
+import random
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
+from study_transcriber import download as download_module
+from study_transcriber import proc
+from study_transcriber.app import ProgressBox
+from study_transcriber.console import Progress, render
 from study_transcriber.download import (
     StepFailed, VideoInfo, download, download_command, fetch_info, inside_run_dir, metadata_command,
     parse_metadata, platform_for, probe_duration, update_command, update_ytdlp,
 )
+from study_transcriber.line import MemoryLine
 from study_transcriber.startup import Tools
 
 FAKES = Path(__file__).parent / "fakes"
@@ -27,7 +34,12 @@ GLOBAL_FLAGS = [
     ["--no-remote-components"], ["--no-playlist"], ["--playlist-items", "1"], ["--impersonate", "chrome"],
     ["--match-filters", "!is_live"],
 ]
-DOWNLOAD_FLAGS = [["-f", "ba/b"], ["-x"], ["--audio-format", "mp3"], ["--restrict-filenames"], ["--no-progress"]]
+STALL = "No new data for 5 minutes, so the download was stopped."
+UNSTOPPABLE = ("The stuck download could not be stopped. Close this window and open it again; "
+               "if links still fail, restart the laptop.")
+DOWNLOAD_FLAGS = [["-f", "ba/b"], ["-x"], ["--audio-format", "mp3"], ["--restrict-filenames"],
+                  ["--progress"], ["--newline"],
+                  ["--progress-template", "download:[st-bytes] %(progress.downloaded_bytes)s"]]
 INFO = VideoInfo("youtube", "abc123", "A talk", "A speaker", 84, URL, False)
 
 
@@ -86,6 +98,21 @@ def test_download_command_name_and_format(tools, tmp_path):
     assert has_flag(command, ["--print", "after_move:filepath"])
     template = command[command.index("-o") + 1]
     assert template == str(tmp_path / "youtube-abc123") + ".%(ext)s"
+
+
+def test_download_commands_keep_every_flag(tools, tmp_path):
+    command = download_command(tools, URL, tmp_path, INFO)
+    for flag in GLOBAL_FLAGS + DOWNLOAD_FLAGS:
+        assert has_flag(command, flag), flag
+    assert "--no-progress" not in command  # it would hide the progress lines the limit depends on
+    assert command[-2:] == ["--", URL] and command.count(URL) == 1
+    assert download_module.PROGRESS_PREFIX == "[st-bytes] "
+
+
+def test_the_limit_and_the_messages_are_the_agreed_ones():
+    assert download_module.DOWNLOAD_STALL_SECONDS == 300
+    assert download_module.STALL_MESSAGE == STALL
+    assert download_module.UNSTOPPABLE_MESSAGE == UNSTOPPABLE
 
 
 def test_download_command_cleans_the_id_and_escapes_percent_signs(tools, tmp_path):
@@ -267,6 +294,206 @@ def test_download_takes_the_last_printed_line(tools, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_YTDLP_MODE", "path")
     monkeypatch.setenv("FAKE_YTDLP_PATH", "a stray line\n" + str(good))
     assert download(tools, URL, tmp_path, INFO) == good
+
+
+# -- the limit: progress, stalls, and a long conversion -----------------------------------------------
+
+
+def test_download_progress_reaches_the_box(tools, tmp_path, monkeypatch):
+    # Only a whole number bigger than the last one is progress; the rest is dropped before it gets anywhere.
+    monkeypatch.setenv("FAKE_YTDLP_PROGRESS", "1024,NA,1024,500,rubbish,3400000")
+    ln = MemoryLine()
+    ln.add(URL, "")
+    ln.next()
+    box = ProgressBox()
+    box.set(Progress("download", 0.0, None))
+    counts: list[int] = []
+
+    def on_bytes(count: int) -> None:
+        counts.append(count)
+        box.set_bytes(count)
+
+    path = download(tools, URL, tmp_path, INFO, on_bytes=on_bytes)
+    assert path == tmp_path / "youtube-abc123.mp3"
+    assert counts == [1024, 3400000]
+    assert box.get() == Progress("download", 0.0, None, 3400000)
+    assert "  download, 0:12, 3.4 MB so far" in render(ln.snapshot(), box.get(), [], "", now=12, width=80)
+
+
+def test_download_stall_fails_with_message(tools, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "stall")
+    monkeypatch.setenv("FAKE_YTDLP_PROGRESS", "1024,2048")
+    counts: list[int] = []
+    started = time.monotonic()
+    assert failure(lambda: download(tools, URL, tmp_path, INFO, on_bytes=counts.append, stall_seconds=0.5,
+                                    tick=0.05, kill_wait=5)) == ("download", STALL)
+    assert time.monotonic() - started < 15
+    assert counts == [1024, 2048]
+    assert (tmp_path / "ytdlp-download.err").is_file()  # what yt-dlp said on stderr is kept for diagnosis
+
+
+def test_long_conversion_after_download_not_stopped(tools, tmp_path, monkeypatch):
+    # No byte lines after the download is done, and the file grows for much longer than the limit.
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "convert")
+    monkeypatch.setenv("FAKE_YTDLP_PROGRESS", "1000,2000")
+    counts: list[int] = []
+    started = time.monotonic()
+    path = download(tools, URL, tmp_path, INFO, on_bytes=counts.append, stall_seconds=0.8, tick=0.05, kill_wait=5)
+    assert time.monotonic() - started > 0.8  # it ran past the limit, so the growth really held it off
+    assert path == tmp_path / "youtube-abc123.mp3" and path.stat().st_size > len(b"audio")
+    assert counts == [1000, 2000]
+
+
+def scripted(monkeypatch, script=None, result=None, error=None):
+    """Replace the watched runner in ``download`` with one that runs ``script(on_line, alive)`` and answers
+    ``result`` (or raises ``error``); returns what it was called with."""
+    called: dict = {}
+
+    def fake(cmd, env, cwd, stderr_path, on_line, stall_seconds, **kwargs):
+        called.update(cmd=cmd, env=env, cwd=cwd, stderr_path=stderr_path, stall_seconds=stall_seconds, kwargs=kwargs)
+        if script:
+            script(on_line, kwargs.get("alive"))
+        if error:
+            raise error
+        return result or proc.WatchedResult(0, False, False)
+
+    monkeypatch.setattr(download_module, "run_watched", fake)
+    return called
+
+
+def test_download_runs_the_watched_runner_with_its_defaults_and_passes_the_watch_settings_on(
+        tools, tmp_path, monkeypatch):
+    def script(on_line, alive):
+        on_line(str(tmp_path / "a.mp3"))
+
+    (tmp_path / "a.mp3").write_text("x")
+    called = scripted(monkeypatch, script)
+    assert download(tools, URL, tmp_path, INFO) == tmp_path / "a.mp3"
+    assert called["cmd"] == download_command(tools, URL, tmp_path, INFO)
+    assert called["env"] is None and called["cwd"] is None and called["stall_seconds"] == 300
+    assert called["stderr_path"] == tmp_path / "ytdlp-download.err"
+    assert set(called["kwargs"]) == {"alive"}
+    clock = lambda: 1.0  # noqa: E731
+    called = scripted(monkeypatch, script)
+    download(tools, URL, tmp_path, INFO, stall_seconds=9, clock=clock, tick=0.5, kill_wait=7)
+    assert called["stall_seconds"] == 9
+    assert called["kwargs"]["clock"] is clock and called["kwargs"]["tick"] == 0.5 and called["kwargs"]["kill_wait"] == 7
+
+
+def test_download_makes_the_run_folder_for_the_error_file(tools, tmp_path, monkeypatch):
+    called = scripted(monkeypatch, lambda on_line, alive: on_line("nothing useful"))
+    run_dir = tmp_path / "not" / "yet"
+    assert failure(download, tools, URL, run_dir, INFO) == ("download", FAILED)
+    assert called["stderr_path"].parent.is_dir()
+
+
+def test_download_counts_only_whole_growing_byte_numbers_as_progress(tools, tmp_path, monkeypatch):
+    good = tmp_path / "a.mp3"
+    good.write_text("x")
+    answers: list[bool] = []
+    counts: list[int] = []
+
+    def script(on_line, alive):
+        for line in ["[st-bytes] 0", "[st-bytes] 1024", "[st-bytes] 1024", "[st-bytes] 512", "[st-bytes] NA",
+                     "[st-bytes] ", "[st-bytes] 12x", "[st-bytes] -5", "[st-bytes] 1.5", "[st-bytes]  2048",
+                     "[st-bytes] ٣٠", "[st-bytes] " + "9" * 5000, "[st-bytes] 2048", "[st-bytes]2049",
+                     "a stray line", "", str(good), "[st-bytes] 9999"]:
+            answers.append(on_line(line))
+
+    scripted(monkeypatch, script)
+    assert download(tools, URL, tmp_path, INFO, on_bytes=counts.append) == good  # the last real line, not progress
+    assert counts == [0, 1024, 2048, 9999]
+    # Progress: the first number, and each bigger one. Not progress: repeats, smaller numbers, NA, anything that is
+    # not plain digits (a sign, a dot, a space, other scripts' digits, thousands of digits), and every other line.
+    assert answers == [True, True] + [False] * 10 + [True] + [False] * 4 + [True]
+
+
+def test_progress_lines_fuzz_only_plain_growing_numbers_pass_and_none_is_slow(tools, tmp_path, monkeypatch):
+    rng = random.Random(11)
+    alphabet = "0123456789" * 3 + "abcXYZ .,-+_\t٣²٠１NA%\x00\x1b"
+    lines = [download_module.PROGRESS_PREFIX + "".join(rng.choice(alphabet) for _ in range(rng.choice([0, 1, 3, 8, 16, 40, 5000])))
+             for _ in range(5000)]
+    lines += [f"[st-bytes] {n}" for n in (1, 2, 2, 3, 10**15, 10**14)]
+    heard: list[int] = []
+    slowest = 0.0
+    wrong: list[str] = []
+
+    def script(on_line, alive):
+        nonlocal slowest
+        best = -1
+        for line in lines:
+            started = time.perf_counter()
+            answer = on_line(line)
+            slowest = max(slowest, time.perf_counter() - started)
+            rest = line[len(download_module.PROGRESS_PREFIX):]
+            plain = rest.isascii() and rest.isdigit() and len(rest) <= 15
+            expected = plain and int(rest) > best
+            best = int(rest) if expected else best
+            if answer is not expected:
+                wrong.append(line[:40])
+
+    scripted(monkeypatch, script)
+    failure(download, tools, URL, tmp_path, INFO, heard.append)  # no path printed: a failed download
+    assert wrong == [] and slowest < 0.05
+    assert heard == sorted(heard) and len(set(heard)) == len(heard)  # only growing numbers were passed on
+
+
+def test_download_alive_follows_the_run_folder_after_the_first_progress_line(tools, tmp_path, monkeypatch):
+    (tmp_path / "first.part").write_bytes(b"x" * 100)
+    steps: list[bool] = []
+
+    def script(on_line, alive):
+        steps.append(alive())  # before any progress line: never alive, however big the folder is
+        on_line("[st-bytes] 1")
+        steps.append(alive())  # the first look: more than anything seen so far
+        steps.append(alive())  # the same total
+        (tmp_path / "out.mp3").write_bytes(b"y" * 10)
+        steps.append(alive())  # a file started: bigger
+        (tmp_path / "ytdlp-download.err").write_bytes(b"e" * 500)
+        steps.append(alive())  # yt-dlp's own error file growing is not data
+        (tmp_path / "first.part").unlink()
+        steps.append(alive())  # the source file removed after conversion: smaller
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "deep.bin").write_bytes(b"z" * 1000)
+        steps.append(alive())  # only files directly in the folder count
+        (tmp_path / "out.mp3").write_bytes(b"y" * 90)
+        steps.append(alive())  # smaller than the biggest total seen
+        (tmp_path / "out.mp3").write_bytes(b"y" * 150)
+        steps.append(alive())  # bigger than the biggest total seen
+
+    scripted(monkeypatch, script)
+    failure(download, tools, URL, tmp_path, INFO)  # no path was printed: a failed download, and not the point
+    assert steps == [False, True, False, True, False, False, False, False, True]
+
+
+def test_download_alive_is_false_when_the_folder_cannot_be_read(tools, tmp_path, monkeypatch):
+    run_dir = tmp_path / "run"
+    steps: list[bool] = []
+
+    def script(on_line, alive):
+        on_line("[st-bytes] 1")
+        run_dir.rmdir()
+        steps.append(alive())
+
+    scripted(monkeypatch, script)
+    failure(download, tools, URL, run_dir, INFO)
+    assert steps == [False]
+
+
+@pytest.mark.parametrize("answer, error, expected", [
+    ((None, True, True), None, UNSTOPPABLE),
+    ((0, True, True), None, UNSTOPPABLE),  # unstoppable is checked before stalled and before the code
+    ((1, True, False), None, STALL),
+    ((0, True, False), None, STALL),  # a stall is a failure even when the program exited 0 after the kill
+    ((1, False, False), None, FAILED),
+    (None, FileNotFoundError("no yt-dlp"), FAILED),
+])
+def test_download_result_messages_in_order(tools, tmp_path, monkeypatch, answer, error, expected):
+    good = tmp_path / "a.mp3"
+    good.write_text("x")
+    result = proc.WatchedResult(*answer) if answer else None
+    scripted(monkeypatch, lambda on_line, alive: on_line(str(good)), result=result, error=error)
+    assert failure(download, tools, URL, tmp_path, INFO) == ("download", expected)
 
 
 def test_probe_duration(tools, tmp_path, monkeypatch):

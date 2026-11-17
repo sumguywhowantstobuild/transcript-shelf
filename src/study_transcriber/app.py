@@ -15,6 +15,7 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
 
 from study_transcriber.console import LineEditor, Progress, Terminal, render
@@ -61,6 +62,13 @@ class ProgressBox:
     def get(self) -> Progress | None:
         with self._lock:
             return self._progress
+
+    def set_bytes(self, count: int) -> None:
+        """How many bytes the download has fetched. Kept only while a download is the step on show, so a late
+        count never lands on the next step."""
+        with self._lock:
+            if self._progress is not None and self._progress.step == "download":
+                self._progress = replace(self._progress, downloaded_bytes=count)
 
     def say(self, message: str) -> None:
         with self._lock:
@@ -176,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if not blocking:  # links already in the line stay saved and wait for a start that works
                 ctx = Context(settings, tools, line, date.today, step_reporter(box), say=box.say,
-                              backup=box.set_backup)
+                              backup=box.set_backup, on_bytes=box.set_bytes)
                 threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()
             window_loop(term, line, box, start_messages=start_messages, blocked=bool(blocking))
         except KeyboardInterrupt:

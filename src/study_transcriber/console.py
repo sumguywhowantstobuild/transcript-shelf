@@ -90,6 +90,7 @@ class Progress:
     step: str
     started: float
     duration_seconds: int | None
+    downloaded_bytes: int | None = None  # how much a download has fetched so far, once it has said
 
 
 def estimate_left(progress: Progress, now: float) -> float | None:
@@ -151,6 +152,8 @@ def render(snap: Snapshot, progress: Progress | None, messages: list[str],
         detail = f"  {step}" if step else "  starting"
         if progress:
             detail += f", {_clock(now - progress.started)}"
+            if progress.step == "download" and progress.downloaded_bytes is not None:
+                detail += f", {progress.downloaded_bytes / 1_000_000:.1f} MB so far"
             left = estimate_left(progress, now)
             if left is not None:
                 detail += f", {_left_text(left)}"

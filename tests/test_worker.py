@@ -258,6 +258,18 @@ def test_steps_reported_in_order(ctx, line, steps):
     assert dict(steps)["transcribe"] == 84  # the estimate shown for the transcribe step comes from the duration
 
 
+def test_the_download_byte_count_goes_to_the_context(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_PROGRESS", "1024,2048000")
+    counts = []
+    process(start(line), replace(ctx, on_bytes=counts.append))
+    assert counts == [1024, 2048000]
+
+
+def test_a_context_without_a_byte_listener_still_downloads(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_PROGRESS", "1024")
+    assert process(start(line), ctx).kind == "filed"
+
+
 def test_each_step_is_saved_on_the_item(ctx, line, steps, monkeypatch):
     seen = []
     ctx = replace(ctx, on_step=lambda step, seconds: seen.append((step, current(line).step)))

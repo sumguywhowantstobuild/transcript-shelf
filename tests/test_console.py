@@ -218,6 +218,21 @@ def test_render_download_has_no_estimate(snapshot_with_one_of_each):
     assert "download" in out and "0:05" in out and "left" not in out and "almost done" not in out
 
 
+def test_render_download_shows_the_megabytes_so_far(snapshot_with_one_of_each):
+    out = render(snapshot_with_one_of_each, Progress("download", 0, None, 3_400_000), [], "", now=12, width=100)
+    assert "  download, 0:12, 3.4 MB so far" in out and "left" not in out
+    for count, shown in [(0, "0.0 MB so far"), (49_999, "0.0 MB so far"), (1_260_000, "1.3 MB so far"),
+                         (2_000_000_000, "2000.0 MB so far")]:
+        out = render(snapshot_with_one_of_each, Progress("download", 0, 600, count), [], "", now=5, width=100)
+        assert f"  download, 0:05, {shown}" in out, count
+
+
+def test_render_shows_no_megabytes_without_a_count_or_outside_a_download(snapshot_with_one_of_each):
+    for progress in (Progress("download", 0, 600), Progress("download", 0, 600, None),
+                     Progress("transcribe", 0, 600, 3_400_000)):
+        assert "MB" not in render(snapshot_with_one_of_each, progress, [], "", now=5, width=100)
+
+
 def test_render_says_almost_done_when_the_estimate_has_passed(snapshot_with_one_of_each):
     out = render(snapshot_with_one_of_each, Progress("transcribe", 0, 28), [], "", now=500, width=100)
     assert "almost done" in out
