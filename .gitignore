@@ -13,6 +13,7 @@ dist/
 
 # Logs and local data
 *.log
+.check-logs/
 
 # OS files
 Thumbs.db
