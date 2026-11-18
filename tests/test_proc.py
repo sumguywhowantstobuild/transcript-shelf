@@ -3,15 +3,21 @@
 import ctypes
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+
+import pytest
 
 from study_transcriber import proc
 from study_transcriber.proc import run
 
 SPAWN_CHILD = Path(__file__).parent / "helpers" / "spawn_child.py"
+FAKE_STALL = Path(__file__).parent / "fakes" / "fake_stall.py"
+BASE_PYTHON = Path(sys.base_prefix) / "python.exe"  # no launcher between the test and the program
 ECHO_ARGS = "import json, sys; print(json.dumps(sys.argv[1:]))"
 # Starts a grandchild that holds the same output pipes and writes its pid to the file named by the
 # first argument; a test then adds time.sleep(30) to keep the child alive, or nothing to let it exit.
@@ -105,6 +111,256 @@ def test_run_timeout_gives_up_on_a_grandchild_that_outlives_its_parent(monkeypat
     elapsed = time.monotonic() - started
     stop_and_close(open_process(int(pid_file.read_text())))
     assert result.timed_out is True and elapsed < 6
+
+
+# -- run_watched: a program that is stopped when it goes quiet ---------------------------------------
+
+
+def watch(tmp_path, *args, on_line=None, stall=1.0, tick=0.05, kill_wait=5.0, python=None, **extra):
+    """Run fake_stall.py through ``run_watched``; returns the result, every line seen and the seconds taken."""
+    seen: list[str] = []
+
+    def record(line: str) -> bool:
+        seen.append(line)
+        return on_line(line) if on_line else False
+
+    started = time.monotonic()
+    result = proc.run_watched([python or sys.executable, str(FAKE_STALL), *args], None, None, tmp_path / "stderr.txt",
+                              record, stall, tick=tick, kill_wait=kill_wait, **extra)
+    return result, seen, time.monotonic() - started
+
+
+class JumpClock:
+    """A clock the test drives: ``alive`` (called once per wake-up) moves it on by one tick, and the first call
+    also jumps it ahead by a long time, as a laptop that slept would. Dyadic numbers keep the sums exact."""
+
+    def __init__(self, tick: float) -> None:
+        self.now = 0.0
+        self.tick = tick
+        self.alive_calls = 0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def alive(self) -> bool:
+        self.alive_calls += 1
+        if self.alive_calls == 1:
+            self.now += 2 ** 20
+        self.now += self.tick
+        return False
+
+
+def test_watched_progress_resets_the_limit(tmp_path):
+    result, seen, elapsed = watch(tmp_path, "steady", "10", "0.2", on_line=lambda line: True, stall=1.5)
+    assert result == proc.WatchedResult(0, False, False)
+    assert seen == [f"line {n}" for n in range(1, 11)]
+    assert elapsed > 1.5  # it ran for longer than the limit, so the limit really was reset
+
+
+def test_watched_silent_child_stopped(tmp_path):
+    result, seen, elapsed = watch(tmp_path, "silent", "2", on_line=lambda line: True, stall=0.5)
+    assert seen == ["line 1", "line 2"]
+    assert result.stalled is True and result.unstoppable is False and result.code is not None
+    assert elapsed < 8
+
+
+def test_watched_rubbish_lines_do_not_count(tmp_path):
+    result, seen, elapsed = watch(tmp_path, "rubbish", on_line=lambda line: False, stall=0.5)
+    assert result.stalled is True and result.unstoppable is False
+    assert len(seen) > 20 and elapsed < 8  # many lines came, and none of them held the limit off
+
+
+def test_watched_repeated_value_does_not_count(tmp_path):
+    best = [-1]
+
+    def only_a_bigger_value(line: str) -> bool:
+        value = int(line.split()[1])
+        if value > best[0]:
+            best[0] = value
+            return True
+        return False
+
+    result, seen, elapsed = watch(tmp_path, "repeat", "7", on_line=only_a_bigger_value, stall=0.5)
+    assert result.stalled is True and result.unstoppable is False
+    assert len(seen) > 20 and elapsed < 8  # the same value again and again is not progress
+
+
+def test_watched_a_flood_faster_than_the_callback_is_stopped_with_bounded_buffering(tmp_path, monkeypatch):
+    bound = 50
+    monkeypatch.setattr(proc, "_QUEUE_LINES", bound, raising=False)
+    monkeypatch.setattr(proc, "_MAX_BATCH", 10, raising=False)
+    biggest = [0]
+    real_queue = queue.Queue
+
+    class Recording(real_queue):
+        def put(self, item, block=True, timeout=None):
+            super().put(item, block, timeout)
+            biggest[0] = max(biggest[0], self.qsize())
+
+    monkeypatch.setattr(proc.queue, "Queue", Recording)
+
+    def slow(line: str) -> bool:
+        time.sleep(0.001)  # slower than the program prints, so the lines pile up
+        return False
+
+    result, seen, elapsed = watch(tmp_path, "flood", on_line=slow, stall=0.5, kill_wait=10)
+    assert result.stalled is True and result.unstoppable is False and result.code is not None
+    assert elapsed < 10  # stopped at the limit although it never stopped printing
+    assert 0 < biggest[0] <= bound  # nothing past the bound was ever held
+    assert len(seen) > bound
+
+
+def test_the_reader_gives_up_a_put_once_the_runner_is_stopping():
+    full: queue.Queue = queue.Queue(maxsize=1)
+    stop = threading.Event()
+    assert proc._put(full, "a", stop) is True
+    stop.set()
+    started = time.monotonic()
+    assert proc._put(full, "b", stop) is False  # the queue is full and nobody is draining it
+    assert time.monotonic() - started < 1
+
+
+def test_watched_kills_children_too(tmp_path):
+    pid_file = tmp_path / "pid"
+    # The base interpreter has no launcher, so the grandchild's pid is that of the program itself.
+    result, seen, _ = watch(tmp_path, "tree", str(pid_file), on_line=lambda line: True, stall=0.5, python=str(BASE_PYTHON))
+    grandchild = open_process(int(pid_file.read_text()))
+    try:
+        assert result.stalled is True and result.unstoppable is False and result.code is not None
+        assert grandchild is None or wait_until_gone(grandchild, 3)
+    finally:
+        stop_and_close(grandchild)
+
+
+def test_watched_clock_jump_counts_one_tick(tmp_path):
+    tick = 0.0625
+    clock = JumpClock(tick)
+    result, _, _ = watch(tmp_path, "silent", "0", stall=3 * tick, tick=tick, clock=clock, alive=clock.alive)
+    assert result.stalled is True and result.unstoppable is False
+    # The jump counted as one tick: the limit of three came on the fourth wake-up, not the second.
+    assert clock.alive_calls == 4
+
+
+def test_watched_unstoppable_when_child_holds_stdout(tmp_path):
+    pid_file = tmp_path / "pid"
+    result, _, elapsed = watch(tmp_path, "orphan", str(pid_file), stall=0.3, kill_wait=0.5, python=str(BASE_PYTHON))
+    stop_and_close(open_process(int(pid_file.read_text())))
+    assert result == proc.WatchedResult(0, True, True)  # the program had exited; its child kept stdout open
+    assert elapsed < 6  # and the runner still came back, within the kill bound plus the limit
+
+
+def test_watched_stderr_goes_to_file_and_never_blocks(tmp_path):
+    result, seen, _ = watch(tmp_path, "stderr", stall=10)
+    assert result == proc.WatchedResult(0, False, False) and seen == ["done"]
+    assert (tmp_path / "stderr.txt").stat().st_size == 1_000_000  # a pipe nobody read would have stopped it at 64 KB
+
+
+def test_watched_lines_reach_on_line_on_the_calling_thread(tmp_path):
+    threads = set()
+
+    def note(line: str) -> bool:
+        threads.add(threading.get_ident())
+        return True
+
+    watch(tmp_path, "steady", "3", "0.01", on_line=note)
+    assert threads == {threading.get_ident()}
+
+
+def test_watched_a_program_that_cannot_start_raises_os_error(tmp_path):
+    with pytest.raises(OSError):
+        proc.run_watched([str(tmp_path / "nope.exe")], None, None, tmp_path / "stderr.txt", lambda line: True, 1.0)
+
+
+def test_watched_decodes_utf8_and_replaces_bad_bytes(tmp_path):
+    seen: list[str] = []
+    code = "import sys; sys.stdout.buffer.write('caf\\u00e9 \\u65e5\\r\\n'.encode() + b'\\xff bad\\n' + b'no newline at the end')"
+    result = proc.run_watched([sys.executable, "-c", code], None, None, tmp_path / "stderr.txt",
+                              lambda line: seen.append(line) is None, 5.0, tick=0.05)
+    assert result.code == 0 and seen == ["café 日", "� bad", "no newline at the end"]
+
+
+def test_watched_passes_env_and_cwd_and_returns_the_exit_code(tmp_path):
+    seen: list[str] = []
+    code = "import os, sys; print(os.getcwd()); print(os.environ['FAKE_VALUE']); sys.exit(3)"
+    result = proc.run_watched([sys.executable, "-c", code], {**os.environ, "FAKE_VALUE": "v"}, tmp_path,
+                              tmp_path / "stderr.txt", lambda line: seen.append(line) is None, 5.0, tick=0.05)
+    assert result == proc.WatchedResult(3, False, False)
+    assert seen == [str(tmp_path.resolve()), "v"]
+
+
+def test_watched_a_program_that_closes_stdout_but_keeps_running_is_still_watched(tmp_path):
+    code = "import os, time; os.close(1); time.sleep(60)"
+    started = time.monotonic()
+    result = proc.run_watched([sys.executable, "-c", code], None, None, tmp_path / "stderr.txt", lambda line: True, 0.5,
+                              tick=0.05, kill_wait=5.0)
+    assert result.stalled is True and result.unstoppable is False and time.monotonic() - started < 8
+
+
+def test_watched_a_failing_on_line_stops_the_program(tmp_path):
+    pid_file = tmp_path / "pid"
+
+    def explode(line: str) -> bool:
+        raise RuntimeError("bug")
+
+    with pytest.raises(RuntimeError):
+        watch(tmp_path, "tree", str(pid_file), on_line=explode, python=str(BASE_PYTHON))
+    grandchild = open_process(int(pid_file.read_text()))
+    try:
+        assert grandchild is None or wait_until_gone(grandchild, 3)  # nothing is left running
+    finally:
+        stop_and_close(grandchild)
+
+
+class RecordedPopen:
+    """Records what every ``subprocess.Popen`` is given (the program still starts)."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.calls: list[dict] = []
+        recorder = self
+        real = subprocess.Popen
+
+        class Recording(real):
+            def __init__(self, *args, **kwargs):
+                recorder.calls.append({"args": args, "kwargs": kwargs})
+                super().__init__(*args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "Popen", Recording)
+
+
+def test_children_get_no_window_and_explicit_handles(monkeypatch, tmp_path):
+    recorded = RecordedPopen(monkeypatch)
+    run([sys.executable, "-c", "pass"])
+    run([sys.executable, "-c", "pass"], input_text="x")
+    proc.run_watched([sys.executable, "-c", "pass"], None, None, tmp_path / "stderr.txt", lambda line: True, 5.0)
+    plain, with_input, watched = (call["kwargs"] for call in recorded.calls)
+    for kwargs in (plain, with_input, watched):
+        assert kwargs["creationflags"] == subprocess.CREATE_NO_WINDOW
+        assert kwargs["shell"] is False and kwargs["stdout"] == subprocess.PIPE
+    assert plain["stdin"] == subprocess.DEVNULL and plain["stderr"] == subprocess.PIPE
+    assert with_input["stdin"] == subprocess.PIPE and with_input["stderr"] == subprocess.PIPE
+    assert watched["stdin"] == subprocess.DEVNULL
+    assert hasattr(watched["stderr"], "write")  # the file the runner opened, not a pipe nobody reads
+    assert watched["stderr"].closed  # and the runner closed it again
+
+
+def test_children_stdin_is_not_a_console(tmp_path):
+    assert run([sys.executable, str(FAKE_STALL), "stdin"]).out.strip() == "False"
+    seen: list[str] = []
+    proc.run_watched([sys.executable, str(FAKE_STALL), "stdin"], None, None, tmp_path / "stderr.txt",
+                     lambda line: seen.append(line) is None, 5.0, tick=0.05)
+    assert seen == ["False"]
+
+
+def test_the_tree_kill_has_no_window_either(monkeypatch):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    recorded = RecordedPopen(monkeypatch)
+    try:
+        proc._kill_tree(child)
+        child.wait(timeout=10)
+    finally:
+        child.kill()
+    (taskkill,) = [c["kwargs"] for c in recorded.calls if str(c["args"][0][0]).lower().endswith("taskkill.exe")]
+    assert taskkill["creationflags"] == subprocess.CREATE_NO_WINDOW
 
 
 def test_job_limit_structure_has_the_windows_size():

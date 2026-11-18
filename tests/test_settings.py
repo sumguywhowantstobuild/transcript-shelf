@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from study_transcriber.app import main
-from study_transcriber.settings import DEFAULT_WORD_LIST, Settings, SettingsError, home_dir, load_settings
+from study_transcriber.settings import NAMES, DEFAULT_WORD_LIST, Settings, SettingsError, home_dir, load_settings
 
 LAPTOP = {"USERPROFILE": r"C:\Users\Ariel", "LOCALAPPDATA": r"C:\Users\Ariel\AppData\Local"}
 
@@ -28,9 +28,8 @@ def test_defaults_match_laptop(tmp_path):
         hub_python=Path(r"C:\Users\Ariel\projects\notes\.venv\Scripts\python.exe"),
         transcripts=Path(r"C:\Users\Ariel\projects\transcripts"),
         transcripts_remote="",
-        buzz=Path(r"C:\Users\Ariel\AppData\Local\Programs\Buzz\Buzz.exe"),
+        engine=tmp_path / "engine",
         ytdlp=tmp_path / "yt-dlp.exe",
-        model_size="small",
         word_list="Claude Code, Claude, Anthropic, n8n, Make, Zapier, GitHub, Python.",
         home=tmp_path,
     )
@@ -38,11 +37,50 @@ def test_defaults_match_laptop(tmp_path):
 
 
 def test_file_overrides_default(tmp_path):
-    write_settings(tmp_path, "# my laptop\n\nHUB_PATH = D:\\hub\nBUZZ_MODEL_SIZE=medium\n")
+    write_settings(tmp_path, "# my laptop\n\nHUB_PATH = D:\\hub\nENGINE_PATH=D:\\speech\\engine\n")
     s = load_settings(tmp_path, LAPTOP)
-    assert (s.hub, s.model_size) == (Path(r"D:\hub"), "medium")
+    assert (s.hub, s.engine) == (Path(r"D:\hub"), Path(r"D:\speech\engine"))
     assert s.hub_python == Path(r"D:\hub\.venv\Scripts\python.exe")  # follows the hub unless set
-    assert s.buzz == Path(r"C:\Users\Ariel\AppData\Local\Programs\Buzz\Buzz.exe")
+
+
+def test_the_engine_folder_defaults_to_engine_in_the_working_folder(tmp_path):
+    assert load_settings(tmp_path, LAPTOP).engine == tmp_path / "engine"
+    assert load_settings(tmp_path, {}).engine == tmp_path / "engine"  # it does not depend on the environment
+
+
+def test_the_names_hold_the_engine_and_not_buzz():
+    assert "ENGINE_PATH" in NAMES
+    assert not [name for name in NAMES if "BUZZ" in name]
+
+
+def test_env_example_lists_exactly_the_names_the_tool_reads_and_names_the_engine_setup():
+    text = (Path(__file__).parent.parent / ".env.example").read_text(encoding="utf-8")
+    listed = [line.partition("=")[0] for line in text.splitlines() if line and not line.startswith("#")]
+    assert sorted(listed) == sorted(NAMES)
+    assert ("# The speech engine folder the engine setup builds (default engine in the working folder). "
+            "Set up with: python -m study_transcriber.engine_setup\nENGINE_PATH=\n") in text
+    assert "Buzz" not in text
+
+
+@pytest.mark.parametrize("name", ["BUZZ_PATH", "BUZZ_MODEL_SIZE"])
+def test_old_buzz_settings_name_the_line(tmp_path, name):
+    write_settings(tmp_path, f"# first\nWORD_LIST=Python.\n{name}=whatever\nENGINE_PATH=D:\\e\n")
+    with pytest.raises(SettingsError) as raised:
+        load_settings(tmp_path, LAPTOP)
+    assert str(raised.value) == (f"settings.env line 3 has {name}, which is no longer used: "
+                                 "the tool no longer uses Buzz. Remove that line.")
+
+
+def test_an_old_buzz_name_stops_the_tool_even_with_an_empty_value(tmp_path):
+    write_settings(tmp_path, "BUZZ_MODEL_SIZE=\n")
+    with pytest.raises(SettingsError, match="line 1 has BUZZ_MODEL_SIZE, which is no longer used"):
+        load_settings(tmp_path, LAPTOP)
+
+
+def test_a_near_miss_of_an_old_name_is_still_just_unknown(tmp_path):
+    write_settings(tmp_path, "BUZZ_PATHS=x\n")
+    with pytest.raises(SettingsError, match=r"line 1 has an unknown name BUZZ_PATHS"):
+        load_settings(tmp_path, LAPTOP)
 
 
 def test_hub_python_can_point_elsewhere(tmp_path):
@@ -83,9 +121,9 @@ def test_value_with_equals_sign_kept(tmp_path):
 
 
 def test_empty_value_keeps_the_default(tmp_path):
-    write_settings(tmp_path, "HUB_PATH=\nBUZZ_MODEL_SIZE=\n")
+    write_settings(tmp_path, "HUB_PATH=\nENGINE_PATH=\n")
     s = load_settings(tmp_path, LAPTOP)
-    assert (s.hub, s.model_size) == (Path(r"C:\Users\Ariel\projects\notes"), "small")
+    assert (s.hub, s.engine) == (Path(r"C:\Users\Ariel\projects\notes"), tmp_path / "engine")
 
 
 def test_file_saved_by_notepad_with_a_bom_is_read(tmp_path):

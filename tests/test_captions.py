@@ -1,10 +1,12 @@
-"""Buzz and its captions: the command, the environment, the transcribe step, and reading ``.srt`` text.
+"""The transcriber and its captions: the command, the environment, the transcribe step, and reading ``.srt`` text.
 
 The captions are made from strangers' audio, so ``parse_srt`` is tested with lines that look like cue
 numbers and times, with text that must survive whole, and with a fuzz run that measures the slowest input.
+The transcribe step runs ``tests/fakes/fake_engine.py`` through the real watched runner.
 """
 
 import json
+import math
 import os
 import random
 import sys
@@ -13,37 +15,44 @@ from pathlib import Path
 
 import pytest
 
+from study_transcriber import captions as captions_module
+from study_transcriber import proc
 from study_transcriber.captions import (
-    Cue, DamagedCaptions, NoSpeech, buzz_command, buzz_env, parse_srt, transcribe,
+    Cue, DamagedCaptions, NoSpeech, engine_command, engine_env, parse_srt, progress_value, transcribe,
 )
 from study_transcriber.download import StepFailed
 from study_transcriber.settings import Settings
-from study_transcriber.startup import Tools
+from study_transcriber.startup import Tools, tools_from
 
 FAKES = Path(__file__).parent / "fakes"
+BASE_PYTHON = Path(sys.base_prefix) / "python.exe"  # no launcher between the test and the program
 NO_SPEECH = "No speech was found in that audio."
-DAMAGED = "The captions Buzz wrote are damaged, so part of the text would be missing."
+DAMAGED = "The captions the transcriber wrote are damaged, so part of the text would be missing."
+STALL = "No new text for 10 minutes, so the run was stopped."
+UNSTOPPABLE = ("The stuck run could not be stopped. Close this window and open it again; "
+               "if links still fail, restart the laptop.")
+WATCH = {"tick": 0.05, "kill_wait": 5}  # a short tick and kill wait, so a stalled fake is stopped in under a second
 
 
 @pytest.fixture
-def tools():
-    return Tools(ytdlp=["yt-dlp"], buzz=[sys.executable, str(FAKES / "fake_buzz.py")],
-                 ffprobe=["ffprobe"], hub_python=["python"])
+def tools(tmp_path):
+    (tmp_path / "engine").mkdir()
+    return Tools(ytdlp=["yt-dlp"], engine=[sys.executable, str(FAKES / "fake_engine.py")],
+                 engine_dir=tmp_path / "engine", ffprobe=["ffprobe"], hub_python=["python"])
 
 
 @pytest.fixture
 def settings(tmp_path):
     return Settings(hub=tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe",
-                    transcripts=tmp_path / "transcripts", transcripts_remote="", buzz=tmp_path / "Buzz.exe",
-                    ytdlp=tmp_path / "yt-dlp.exe", model_size="small", word_list="Claude Code, Claude.",
-                    home=tmp_path)
+                    transcripts=tmp_path / "transcripts", transcripts_remote="", engine=tmp_path / "engine",
+                    ytdlp=tmp_path / "yt-dlp.exe", word_list="Claude Code, Claude.", home=tmp_path)
 
 
 @pytest.fixture
 def calls(tmp_path, monkeypatch):
-    """The fake Buzz logs each call here; returns a function that reads them."""
-    log = tmp_path / "buzz.log"
-    monkeypatch.setenv("FAKE_BUZZ_LOG", str(log))
+    """The fake engine logs each call here; returns a function that reads them."""
+    log = tmp_path / "engine.log"
+    monkeypatch.setenv("FAKE_ENGINE_RECORD", str(log))
     return lambda: [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
 
@@ -63,29 +72,47 @@ def failure(call, *args) -> tuple[str, str]:
 # The command and the environment
 
 
-def test_buzz_command_exact(tools, tmp_path):
-    cmd = buzz_command(tools, tmp_path / "a.mp3", tmp_path, "small", "Claude Code, Claude.")
-    assert cmd[:len(tools.buzz)] == tools.buzz
-    assert cmd[len(tools.buzz):] == ["add", "--task", "transcribe", "--model-type", "fasterwhisper", "--model-size",
-        "small", "--srt", "--prompt", "Claude Code, Claude.", "-d", str(tmp_path), "--hide-gui", str(tmp_path / "a.mp3")]
+def test_engine_command_holds_isolated_flag_and_paths(tmp_path):
+    settings = Settings(hub=tmp_path, hub_python=tmp_path, transcripts=tmp_path, transcripts_remote="",
+                        engine=tmp_path / "eng", ytdlp=tmp_path, word_list="Claude Code, Claude.", home=tmp_path)
+    real_tools = tools_from(settings)
+    cmd = engine_command(real_tools, tmp_path / "a b.mp3", tmp_path / "out dir", "Claude Code, Claude.")
+    assert cmd[0] == str(tmp_path / "eng" / "python" / "python.exe")  # the engine's own Python, not the tool's
+    assert cmd[1] == "-I"  # isolated: no PYTHON* variables, no user packages, no current folder
+    assert Path(cmd[2]).name == "engine_helper.py" and Path(cmd[2]).is_file()
+    assert cmd[3:] == [str(tmp_path / "a b.mp3"), str(tmp_path / "out dir"), "Claude Code, Claude."]
+    assert real_tools.engine_dir == tmp_path / "eng"
 
 
-def test_buzz_env_turns_telemetry_off():
-    assert buzz_env({"PATH": "x"})["BUZZ_DISABLE_TELEMETRY"] == "true"
+def test_engine_command_is_the_prefix_then_the_three_arguments(tools, tmp_path):
+    cmd = engine_command(tools, tmp_path / "a.mp3", tmp_path, "")
+    assert cmd[:len(tools.engine)] == tools.engine and cmd[len(tools.engine):] == [
+        str(tmp_path / "a.mp3"), str(tmp_path), ""]
 
 
-def test_buzz_env_keeps_the_rest_and_overrides_a_set_value():
-    base = {"PATH": "x", "BUZZ_DISABLE_TELEMETRY": "false"}
-    assert buzz_env(base) == {"PATH": "x", "BUZZ_DISABLE_TELEMETRY": "true"}
-    assert base["BUZZ_DISABLE_TELEMETRY"] == "false"  # the mapping it was given is not changed
+def test_engine_env_sets_offline_and_telemetry_and_libs_first():
+    base = {"PATH": r"C:\a;C:\b", "KEEP": "me"}
+    env = engine_env(base, Path(r"C:\eng"))
+    assert env == {"PATH": r"C:\eng\libs;C:\a;C:\b", "KEEP": "me", "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1"}
+    assert env["PATH"].split(os.pathsep)[0] == str(Path(r"C:\eng") / "libs")
+    assert base == {"PATH": r"C:\a;C:\b", "KEEP": "me"}  # the mapping it was given is not changed
+    assert "BUZZ_DISABLE_TELEMETRY" not in env
 
 
-def test_buzz_env_does_not_touch_os_environ(monkeypatch):
-    monkeypatch.delenv("BUZZ_DISABLE_TELEMETRY", raising=False)
+def test_engine_env_keeps_one_path_whatever_its_spelling_and_overrides_set_values():
+    env = engine_env({"Path": r"C:\a", "HF_HUB_OFFLINE": "0", "ORT_DISABLE_TELEMETRY": "0"}, Path(r"C:\eng"))
+    assert [key for key in env if key.upper() == "PATH"] == ["Path"]
+    assert env["Path"] == r"C:\eng\libs;C:\a" and env["HF_HUB_OFFLINE"] == "1" and env["ORT_DISABLE_TELEMETRY"] == "1"
+    assert engine_env({}, Path(r"C:\eng")) == {
+        "PATH": r"C:\eng\libs", "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1"}
+
+
+def test_engine_env_does_not_touch_os_environ(monkeypatch):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     before = dict(os.environ)
-    env = buzz_env(os.environ)
-    assert env["BUZZ_DISABLE_TELEMETRY"] == "true"
-    assert dict(os.environ) == before and "BUZZ_DISABLE_TELEMETRY" not in os.environ
+    env = engine_env(os.environ, Path(r"C:\eng"))
+    assert env["HF_HUB_OFFLINE"] == "1"
+    assert dict(os.environ) == before and "HF_HUB_OFFLINE" not in os.environ
 
 
 # Reading captions
@@ -167,8 +194,8 @@ def test_a_healthy_file_with_trailing_blank_lines_and_no_final_newline_parses():
 
 
 def test_transcribe_fails_on_damaged_captions_and_names_the_kept_audio(tools, settings, audio, tmp_path, monkeypatch):
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "text")
-    monkeypatch.setenv("FAKE_BUZZ_SRT", GOOD + "stray words\n\n2\n00:00:02,000 --> 00:00:03,000\ntwo\n")
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "text")
+    monkeypatch.setenv("FAKE_ENGINE_SRT", GOOD + "stray words\n\n2\n00:00:02,000 --> 00:00:03,000\ntwo\n")
     with pytest.raises(DamagedCaptions) as raised:
         transcribe(tools, settings, audio, tmp_path / "b")
     assert (raised.value.step, raised.value.message) == ("transcribe", f"{DAMAGED} The audio is kept at: {audio}")
@@ -297,82 +324,368 @@ def test_pathological_shapes_are_quick_and_raise_only_no_speech(make):
 # The transcribe step
 
 
-def test_transcribe_runs_buzz_and_reads_the_one_srt(tools, settings, audio, tmp_path, calls, monkeypatch):
-    monkeypatch.delenv("BUZZ_DISABLE_TELEMETRY", raising=False)
-    out_dir = tmp_path / "run" / "buzz-1"
+def kept(audio) -> str:
+    return f"The audio is kept at: {audio}"
+
+
+def test_transcribe_runs_the_helper_and_reads_its_captions_file(tools, settings, audio, tmp_path, calls, monkeypatch):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    out_dir = tmp_path / "run" / "engine-1"
     cues = transcribe(tools, settings, audio, out_dir)
     assert cues == [Cue(0.0, 4.0, "Hello and welcome."), Cue(4.0, 9.5, "Today we use Claude Code to build a small tool.")]
     [call] = calls()
-    assert call["argv"] == buzz_command(tools, audio, out_dir, "small", "Claude Code, Claude.")[len(tools.buzz):]
-    assert call["telemetry"] == "true"  # Buzz sees it ...
-    assert "BUZZ_DISABLE_TELEMETRY" not in os.environ  # ... and this process does not
+    assert call["argv"] == engine_command(tools, audio, out_dir, "Claude Code, Claude.")[len(tools.engine):]
+    assert Path(call["cwd"]) == tools.engine_dir  # the helper's working folder is the engine folder
+    assert call["HF_HUB_OFFLINE"] == "1" and call["ORT_DISABLE_TELEMETRY"] == "1"  # the helper sees them ...
+    assert call["BUZZ_DISABLE_TELEMETRY"] is None
+    assert call["path_first"] == str(tools.engine_dir / "libs")  # ... and the engine's libraries come first
+    assert "HF_HUB_OFFLINE" not in os.environ  # ... and this process does not
+
+
+def test_transcribe_keeps_the_helpers_error_text_in_the_run_folder_only(tools, settings, audio, tmp_path):
+    out_dir = tmp_path / "run" / "engine-1"
+    transcribe(tools, settings, audio, out_dir)
+    assert (out_dir / "engine.err").is_file()
 
 
 def test_transcribe_accepts_an_existing_empty_folder(tools, settings, audio, tmp_path):
-    out_dir = tmp_path / "buzz-1"
+    out_dir = tmp_path / "engine-1"
     out_dir.mkdir()
     assert len(transcribe(tools, settings, audio, out_dir)) == 2
 
 
-def test_buzz_nonzero_exit(tools, settings, audio, tmp_path, monkeypatch):
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "fail")
+def test_progress_reaches_the_caller_in_order(tools, settings, audio, tmp_path):
+    heard: list[tuple[float, float]] = []
+    transcribe(tools, settings, audio, tmp_path / "b", on_progress=lambda at, of: heard.append((at, of)))
+    assert heard == [(4.0, 9.5), (9.5, 9.5)]
+
+
+@pytest.mark.parametrize("value, expected", [
+    ('{"at": 1, "of": 5}', (1.0, 5.0)), ('{"at": 0, "of": 0}', (0.0, 0.0)), ('{"of": 5.5, "at": 2.25}', (2.25, 5.5)),
+    (' {"at": 1.5, "of": 3} ', (1.5, 3.0)), ('{"at": 1e2, "of": 1E3}', (100.0, 1000.0)),
+    ('{"at": 1, "at": 2, "of": 3}', (2.0, 3.0)),
+])
+def test_progress_value_reads_the_one_shape(value, expected):
+    assert progress_value(value) == expected
+
+
+@pytest.mark.parametrize("line", [
+    "", "   ", "not json", "rubbish 12 ####", "7", "[1, 2]", '"at"', "null", "true", '{"at": 1}', '{"of": 1}',
+    '{"at": 1, "of": 2, "extra": 3}', '{"at": 1, "of": 2, "ok": true}', '{"at": "1", "of": 2}', '{"at": 1, "of": "2"}',
+    '{"at": true, "of": 2}', '{"at": 1, "of": false}', '{"at": null, "of": 2}', '{"at": [1], "of": 2}',
+    '{"at": {"x": 1}, "of": 2}', '{"at": NaN, "of": 2}', '{"at": 1, "of": NaN}', '{"at": Infinity, "of": 2}',
+    '{"at": 1, "of": -Infinity}', '{"at": 1e999, "of": 2}', '{"at": -1, "of": 2}', '{"at": 1, "of": -0.5}',
+    '{"At": 1, "of": 2}', '{"at ": 1, "of": 2}', '{"at": 1, "of": 2} x', '{"at": 1, "of": 2}{"at": 3, "of": 4}',
+    "{'at': 1, 'of': 2}", '{"at": 1,, "of": 2}', "[" * 150, '{"at": 1, "of": ' + "9" * 400 + "}",
+    '{"at": 1, "of": 2' + " " * 200 + "}", "\x00", '{"at": 1, "of": 2}\x00',
+])
+def test_progress_value_refuses_every_other_shape(line):
+    assert progress_value(line) is None
+
+
+def test_progress_value_refuses_a_line_over_200_characters_even_when_it_is_the_shape():
+    def padded(length: int) -> str:
+        return '{"at": 1,' + " " * (length - len('{"at": 1,"of": 2}')) + '"of": 2}'
+
+    assert len(padded(200)) == 200 and progress_value(padded(200)) == (1.0, 2.0)
+    assert len(padded(201)) == 201 and progress_value(padded(201)) is None
+
+
+def test_fuzz_progress_value_passes_only_the_shape_and_none_is_slow():
+    rng = random.Random(3)
+    junk_pieces = ['{"at": ', '"of": ', "1", "2.5", "-3", "NaN", "Infinity", "null", "true", '"x"', ",", "{", "}", "[", "]",
+                   "9" * 30, "1e999", " ", "\x00", "é", ":", '"at"', '"of"', "1" * 190]
+    slowest = 0.0
+    for _ in range(3000):
+        if rng.random() < 0.5:
+            at, of = rng.choice([0, 1, 2.5, 7, 1e6, 3600.123]), rng.choice([0, 1, 14.0, 3600, 15000.5])
+            line = json.dumps({"at": at, "of": of})
+            expected = (float(at), float(of))
+        else:
+            line = "".join(rng.choice(junk_pieces) for _ in range(rng.randint(0, 12)))
+            expected = None
+        began = time.perf_counter()
+        result = progress_value(line)
+        slowest = max(slowest, time.perf_counter() - began)
+        if expected is not None:
+            assert result == expected, line
+        elif result is not None:  # junk that happened to be the shape: it must then really be the shape
+            at, of = result
+            assert math.isfinite(at) and math.isfinite(of) and at >= 0 and of >= 0 and len(line) <= 200
+    print(f"slowest progress line: {slowest:.5f} s")
+    assert slowest < 0.05
+
+
+def scripted(monkeypatch, script=None, result=None, error=None):
+    """Replace the watched runner in ``captions`` with one that runs ``script(on_line)`` and answers ``result``
+    (or raises ``error``); returns what it was called with."""
+    called: dict = {}
+
+    def fake(cmd, env, cwd, stderr_path, on_line, stall_seconds, **kwargs):
+        called.update(cmd=cmd, env=env, cwd=cwd, stderr_path=stderr_path, stall_seconds=stall_seconds, kwargs=kwargs)
+        if script:
+            script(on_line)
+        if error:
+            raise error
+        return result or proc.WatchedResult(0, False, False)
+
+    monkeypatch.setattr(captions_module, "run_watched", fake)
+    return called
+
+
+def test_only_increasing_finite_at_counts(tools, settings, audio, tmp_path, monkeypatch):
+    answers: list[bool] = []
+    heard: list[tuple[float, float]] = []
+
+    def script(on_line):
+        for line in ['{"at": 0, "of": 10}', '{"at": 0, "of": 10}', '{"at": 3.5, "of": 10}', '{"at": 3.5, "of": 10}',
+                     '{"at": 2, "of": 10}', '{"at": NaN, "of": 10}', '{"at": Infinity, "of": 10}',
+                     '{"at": "9", "of": 10}', "rubbish", "", '{"at": 3.6, "of": 10}', '{"at": -1, "of": 10}',
+                     '{"at": 3.6, "of": 12}', '{"at": 4, "of": 1e999}', '{"at": 4, "of": 10, "x": 1}',
+                     '{"at": 9, "of": 10}']:
+            answers.append(on_line(line))
+        (tmp_path / "b" / "captions.srt").write_text(GOOD, encoding="utf-8")
+
+    scripted(monkeypatch, script)
+    transcribe(tools, settings, audio, tmp_path / "b", on_progress=lambda at, of: heard.append((at, of)))
+    assert answers == [True, False, True, False, False, False, False, False, False, False, True, False, False,
+                       False, False, True]
+    assert heard == [(0.0, 10.0), (3.5, 10.0), (3.6, 10.0), (9.0, 10.0)]
+
+
+def test_a_progress_that_does_not_count_does_not_reach_the_caller_even_when_it_is_the_shape(tools, settings, audio, tmp_path,
+                                                                                         monkeypatch):
+    heard: list = []
+    scripted(monkeypatch, lambda on_line: [on_line('{"at": 5, "of": 9}'), on_line('{"at": 5, "of": 9}'),
+                                           (tmp_path / "b" / "captions.srt").write_text(GOOD, encoding="utf-8")])
+    transcribe(tools, settings, audio, tmp_path / "b", on_progress=lambda at, of: heard.append(at))
+    assert heard == [5.0]
+
+
+def test_a_run_of_progress_lines_repeating_the_same_at_is_stopped(tools, settings, audio, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "repeat")
+    heard: list = []
+    started = time.monotonic()
+    assert failure(lambda: transcribe(tools, settings, audio, tmp_path / "b", on_progress=lambda at, of: heard.append(at),
+                                      stall_seconds=0.6, **WATCH)) == (
+        "transcribe", f"No new text for 0 minutes, so the run was stopped. {kept(audio)}")
+    assert heard == [5.0] and time.monotonic() - started < 15
+
+
+def test_stall_fails_with_audio_kept(tools, settings, audio, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "stall")
+    out_dir = tmp_path / "b"
+    heard: list = []
+    started = time.monotonic()
+    assert failure(lambda: transcribe(tools, settings, audio, out_dir, on_progress=lambda at, of: heard.append(at),
+                                      stall_seconds=0.6, **WATCH)) == (
+        "transcribe", f"No new text for 0 minutes, so the run was stopped. {kept(audio)}")
+    assert time.monotonic() - started < 15 and heard == [1.0]
+    assert audio.is_file()  # the audio is left where it was
+    assert (out_dir / "engine.err").is_file()
+
+
+@pytest.mark.parametrize("mode", ["silent", "rubbish"])
+def test_a_helper_that_prints_nothing_or_only_rubbish_is_stopped_at_the_limit(tools, settings, audio, tmp_path, monkeypatch,
+                                                                                mode):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", mode)
+    heard: list = []
+    started = time.monotonic()
+    assert failure(lambda: transcribe(tools, settings, audio, tmp_path / "b", on_progress=lambda at, of: heard.append(at),
+                                      stall_seconds=0.6, **WATCH)) == (
+        "transcribe", f"No new text for 0 minutes, so the run was stopped. {kept(audio)}")
+    assert heard == [] and time.monotonic() - started < 15
+
+
+def test_the_stall_message_gives_the_minutes_of_the_limit(tools, settings, audio, tmp_path, monkeypatch):
+    for seconds, words in [(600, "10 minutes"), (60, "1 minute"), (900, "15 minutes"), (0.5, "0 minutes")]:
+        scripted(monkeypatch, result=proc.WatchedResult(1, True, False))
+        assert failure(transcribe, tools, settings, audio, tmp_path / f"b{seconds}", lambda at, of: None, seconds) == (
+            "transcribe", f"No new text for {words}, so the run was stopped. {kept(audio)}")
+    scripted(monkeypatch, result=proc.WatchedResult(1, True, False))
+    assert failure(transcribe, tools, settings, audio, tmp_path / "default") == ("transcribe", f"{STALL} {kept(audio)}")
+
+
+def test_the_default_limit_is_ten_minutes():
+    assert captions_module.ENGINE_STALL_SECONDS == 600
+
+
+def test_unstoppable_message(tools, settings, audio, tmp_path, monkeypatch):
+    # A program that exits at once but leaves a child holding its output: nothing for a tree kill to follow.
+    pid_file = tmp_path / "pid"
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "orphan")
+    monkeypatch.setenv("FAKE_ENGINE_PIDFILE", str(pid_file))
+    started = time.monotonic()
+    try:
+        assert failure(lambda: transcribe(replace_engine(tools, [str(BASE_PYTHON), str(FAKES / "fake_engine.py")]),
+                                          settings, audio, tmp_path / "b", stall_seconds=0.3, tick=0.05,
+                                          kill_wait=0.5)) == ("transcribe", f"{UNSTOPPABLE} {kept(audio)}")
+    finally:
+        stop_process(int(pid_file.read_text()))
+    assert time.monotonic() - started < 10
+
+
+def replace_engine(tools, engine):
+    return Tools(ytdlp=tools.ytdlp, engine=engine, engine_dir=tools.engine_dir, ffprobe=tools.ffprobe,
+                 hub_python=tools.hub_python)
+
+
+def stop_process(pid: int) -> None:
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel32.OpenProcess(0x0001, 0, pid)
+    if handle:
+        kernel32.TerminateProcess(handle, 1)
+        kernel32.CloseHandle(handle)
+
+
+@pytest.mark.parametrize("code, message", [
+    (30, "The graphics card could not be used."), (31, "That audio could not be read."),
+    (7, "The transcriber did not finish (exit code 7)."), (1, "The transcriber did not finish (exit code 1)."),
+    (2, "The transcriber did not finish (exit code 2)."), (3221225477, "The transcriber did not finish (exit code 3221225477)."),
+])
+def test_exit_codes_each_give_their_own_message_with_the_audio_kept(tools, settings, audio, tmp_path, monkeypatch, code, message):
+    scripted(monkeypatch, result=proc.WatchedResult(code, False, False))
+    assert failure(transcribe, tools, settings, audio, tmp_path / "b") == ("transcribe", f"{message} {kept(audio)}")
+
+
+def test_exit_30_graphics_card_message(tools, settings, audio, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit30")
     assert failure(transcribe, tools, settings, audio, tmp_path / "b") == (
-        "transcribe", f"Buzz did not finish (exit code 3). The audio is kept at: {audio}")
+        "transcribe", f"The graphics card could not be used. {kept(audio)}")
 
 
-def test_no_srt_and_two_srt_fail(tools, settings, audio, tmp_path, monkeypatch):
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "none")
-    step, message = failure(transcribe, tools, settings, audio, tmp_path / "none")
-    assert step == "transcribe" and message == f"Buzz wrote 0 caption files, not 1. The audio is kept at: {audio}"
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "two")
-    step, message = failure(transcribe, tools, settings, audio, tmp_path / "two")
-    assert step == "transcribe" and message == f"Buzz wrote 2 caption files, not 1. The audio is kept at: {audio}"
+def test_exit_31_audio_message(tools, settings, audio, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit31")
+    assert failure(transcribe, tools, settings, audio, tmp_path / "b") == (
+        "transcribe", f"That audio could not be read. {kept(audio)}")
+
+
+def test_other_exit_message(tools, settings, audio, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")
+    assert failure(transcribe, tools, settings, audio, tmp_path / "b") == (
+        "transcribe", f"The transcriber did not finish (exit code 7). {kept(audio)}")
+
+
+def test_a_non_zero_exit_wins_over_captions_it_left_behind(tools, settings, audio, tmp_path, monkeypatch):
+    def script(on_line):
+        (tmp_path / "b" / "captions.srt").write_text(GOOD, encoding="utf-8")
+
+    scripted(monkeypatch, script, proc.WatchedResult(7, False, False))
+    assert failure(transcribe, tools, settings, audio, tmp_path / "b")[1].startswith("The transcriber did not finish (exit code 7).")
+
+
+@pytest.mark.parametrize("result, expected", [
+    (proc.WatchedResult(None, True, True), UNSTOPPABLE),
+    (proc.WatchedResult(0, True, True), UNSTOPPABLE),
+    (proc.WatchedResult(30, True, False), STALL),
+    (proc.WatchedResult(None, False, True), UNSTOPPABLE),
+    (proc.WatchedResult(31, False, False), "That audio could not be read."),
+])
+def test_the_checks_after_a_run_go_in_order_unstoppable_stalled_exit_code_then_the_file(
+        tools, settings, audio, tmp_path, monkeypatch, result, expected):
+    scripted(monkeypatch, result=result)
+    assert failure(transcribe, tools, settings, audio, tmp_path / "b") == ("transcribe", f"{expected} {kept(audio)}")
+
+
+def test_no_speech_still_no_speech(tools, settings, audio, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "silence")
+    with pytest.raises(NoSpeech) as raised:
+        transcribe(tools, settings, audio, tmp_path / "b")
+    assert raised.value.step == "transcribe"
+    assert raised.value.message == f"{NO_SPEECH} {kept(audio)}"
+
+
+def test_exit_0_without_a_captions_file_is_a_failure(tools, settings, audio, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "nocaptions")
+    assert failure(transcribe, tools, settings, audio, tmp_path / "b") == (
+        "transcribe", f"The transcriber finished without readable captions. {kept(audio)}")
+
+
+def test_captions_that_are_not_utf8_fail_clearly(tools, settings, audio, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "badbytes")
+    assert failure(transcribe, tools, settings, audio, tmp_path / "b") == (
+        "transcribe", f"The transcriber finished without readable captions. {kept(audio)}")
+
+
+def test_a_caption_file_that_is_a_folder_is_not_readable(tools, settings, audio, tmp_path, monkeypatch):
+    scripted(monkeypatch, lambda on_line: (tmp_path / "b" / "captions.srt").mkdir())
+    assert failure(transcribe, tools, settings, audio, tmp_path / "b") == (
+        "transcribe", f"The transcriber finished without readable captions. {kept(audio)}")
+
+
+def test_only_captions_srt_is_read_whatever_else_is_in_the_folder(tools, settings, audio, tmp_path, monkeypatch):
+    def script(on_line):
+        folder = tmp_path / "b"
+        (folder / "captions.srt").write_text(GOOD, encoding="utf-8")
+        (folder / "captions.srt.part").write_text("1\n00:00:00,000 --> 00:00:01,000\npart\n", encoding="utf-8")
+        (folder / "other (transcribed).srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nstray\n", encoding="utf-8")
+
+    scripted(monkeypatch, script)
+    assert transcribe(tools, settings, audio, tmp_path / "b") == [Cue(0.0, 1.0, "one")]
+
+
+def test_captions_with_a_bom_and_crlf_are_read(tools, settings, audio, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "text")
+    monkeypatch.setenv("FAKE_ENGINE_SRT", "﻿1\r\n00:00:01,000 --> 00:00:02,500\r\nhéllo\r\n")
+    assert transcribe(tools, settings, audio, tmp_path / "b") == [Cue(1.0, 2.5, "héllo")]
 
 
 def test_out_dir_must_be_empty(tools, settings, audio, tmp_path, calls):
-    out_dir = tmp_path / "buzz-1"
+    out_dir = tmp_path / "engine-1"
     out_dir.mkdir()
-    (out_dir / "old (transcribed on 01-Nov-2026 09-00-00).srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nold\n")
+    (out_dir / "captions.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nold\n")
     step, message = failure(transcribe, tools, settings, audio, out_dir)
-    assert step == "transcribe" and message == f"The folder for Buzz's captions is not empty. The audio is kept at: {audio}"
-    assert not (tmp_path / "buzz.log").exists()  # Buzz never ran
-    assert len(list(out_dir.iterdir())) == 1  # and the old file is as it was
+    assert step == "transcribe"
+    assert message == f"The folder for the transcriber's captions is not empty. {kept(audio)}"
+    assert not (tmp_path / "engine.log").exists()  # the helper never ran
+    assert [path.name for path in out_dir.iterdir()] == ["captions.srt"]  # and the old file is as it was
 
 
 def test_out_dir_with_a_folder_inside_is_not_empty(tools, settings, audio, tmp_path):
-    out_dir = tmp_path / "buzz-1"
+    out_dir = tmp_path / "engine-1"
     (out_dir / "sub").mkdir(parents=True)
-    assert failure(transcribe, tools, settings, audio, out_dir)[0] == "transcribe"
+    assert failure(transcribe, tools, settings, audio, out_dir) == (
+        "transcribe", f"The folder for the transcriber's captions is not empty. {kept(audio)}")
 
 
 def test_out_dir_that_cannot_be_made_is_a_failure(tools, settings, audio, tmp_path):
     blocker = tmp_path / "file"
     blocker.write_text("x")
-    step, message = failure(transcribe, tools, settings, audio, blocker / "buzz-1")
-    assert step == "transcribe" and message == f"The folder for Buzz's captions could not be used. The audio is kept at: {audio}"
+    assert failure(transcribe, tools, settings, audio, blocker / "engine-1") == (
+        "transcribe", f"The folder for the transcriber's captions could not be used. {kept(audio)}")
 
 
-def test_empty_captions_are_no_speech_with_the_audio_kept(tools, settings, audio, tmp_path, monkeypatch):
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "empty")
-    with pytest.raises(NoSpeech) as raised:
-        transcribe(tools, settings, audio, tmp_path / "b")
-    assert raised.value.step == "transcribe"
-    assert raised.value.message == f"{NO_SPEECH} The audio is kept at: {audio}"
-
-
-def test_captions_that_are_not_utf8_fail_clearly(tools, settings, audio, tmp_path, monkeypatch):
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "badbytes")
-    assert failure(transcribe, tools, settings, audio, tmp_path / "b") == (
-        "transcribe", f"Buzz wrote captions that could not be read. The audio is kept at: {audio}")
-
-
-def test_captions_with_a_bom_and_crlf_from_buzz_are_read(tools, settings, audio, tmp_path, monkeypatch):
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "text")
-    monkeypatch.setenv("FAKE_BUZZ_SRT", "﻿1\r\n00:00:01,000 --> 00:00:02,500\r\nhéllo\r\n")
-    assert transcribe(tools, settings, audio, tmp_path / "b") == [Cue(1.0, 2.5, "héllo")]
-
-
-def test_a_missing_buzz_is_a_transcribe_failure(settings, audio, tmp_path):
-    gone = Tools(ytdlp=[], buzz=[str(tmp_path / "nope.exe")], ffprobe=[], hub_python=[])
+def test_a_missing_engine_is_a_transcribe_failure(settings, audio, tmp_path):
+    (tmp_path / "engine").mkdir()
+    gone = Tools(ytdlp=[], engine=[str(tmp_path / "nope.exe")], engine_dir=tmp_path / "engine", ffprobe=[], hub_python=[])
     assert failure(transcribe, gone, settings, audio, tmp_path / "b") == (
-        "transcribe", f"Buzz could not be started. The audio is kept at: {audio}")
+        "transcribe", f"The transcriber could not be started. {kept(audio)}")
+
+
+def test_a_missing_engine_folder_is_a_start_failure_too(tools, settings, audio, tmp_path):
+    gone = Tools(ytdlp=[], engine=tools.engine, engine_dir=tmp_path / "no-engine-folder", ffprobe=[], hub_python=[])
+    assert failure(transcribe, gone, settings, audio, tmp_path / "b") == (
+        "transcribe", f"The transcriber could not be started. {kept(audio)}")
+
+
+def test_transcribe_gives_the_runner_its_command_environment_folder_and_error_file(tools, settings, audio, tmp_path, monkeypatch):
+    called = scripted(monkeypatch, lambda on_line: (tmp_path / "b" / "captions.srt").write_text(GOOD, encoding="utf-8"))
+    transcribe(tools, settings, audio, tmp_path / "b")
+    assert called["cmd"] == engine_command(tools, audio, tmp_path / "b", settings.word_list)
+    assert called["env"] == engine_env(os.environ, tools.engine_dir)
+    assert called["cwd"] == tools.engine_dir and called["stderr_path"] == tmp_path / "b" / "engine.err"
+    assert called["stall_seconds"] == 600 and called["kwargs"] == {}
+
+
+def test_transcribe_passes_the_watch_settings_on(tools, settings, audio, tmp_path, monkeypatch):
+    called = scripted(monkeypatch, lambda on_line: (tmp_path / "b" / "captions.srt").write_text(GOOD, encoding="utf-8"))
+    clock = lambda: 1.0  # noqa: E731
+    transcribe(tools, settings, audio, tmp_path / "b", stall_seconds=9, clock=clock, tick=0.5, kill_wait=7)
+    assert called["stall_seconds"] == 9
+    assert called["kwargs"]["clock"] is clock and called["kwargs"]["tick"] == 0.5 and called["kwargs"]["kill_wait"] == 7

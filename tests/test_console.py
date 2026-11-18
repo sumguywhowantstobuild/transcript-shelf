@@ -3,7 +3,7 @@ import unicodedata
 
 import pytest
 
-from study_transcriber.console import LineEditor, Progress, estimate_left, render
+from study_transcriber.console import LineEditor, Progress, render
 from study_transcriber.line import Item, Snapshot
 
 
@@ -204,7 +204,7 @@ def test_editor_buffer_is_always_printable_for_random_input():
 
 def test_render_lists_states(snapshot_with_one_of_each):
     out = render(snapshot_with_one_of_each, Progress("transcribe", 0, 600), [], "https://x", now=10, width=100)
-    assert "Done: 1" in out and "transcribe" in out and "0:10" in out and "about 11 s left" in out
+    assert "Done: 1" in out and "  transcribe, 0:10, getting ready" in out
     assert "Waiting: 1" in out and "Failed" in out and out.rstrip().endswith("> https://x")
 
 
@@ -218,9 +218,60 @@ def test_render_download_has_no_estimate(snapshot_with_one_of_each):
     assert "download" in out and "0:05" in out and "left" not in out and "almost done" not in out
 
 
-def test_render_says_almost_done_when_the_estimate_has_passed(snapshot_with_one_of_each):
-    out = render(snapshot_with_one_of_each, Progress("transcribe", 0, 28), [], "", now=500, width=100)
-    assert "almost done" in out
+def test_render_download_shows_the_megabytes_so_far(snapshot_with_one_of_each):
+    out = render(snapshot_with_one_of_each, Progress("download", 0, None, 3_400_000), [], "", now=12, width=100)
+    assert "  download, 0:12, 3.4 MB so far" in out and "left" not in out
+    for count, shown in [(0, "0.0 MB so far"), (49_999, "0.0 MB so far"), (1_260_000, "1.3 MB so far"),
+                         (2_000_000_000, "2000.0 MB so far")]:
+        out = render(snapshot_with_one_of_each, Progress("download", 0, 600, count), [], "", now=5, width=100)
+        assert f"  download, 0:05, {shown}" in out, count
+
+
+def test_render_shows_no_megabytes_without_a_count_or_outside_a_download(snapshot_with_one_of_each):
+    for progress in (Progress("download", 0, 600), Progress("download", 0, 600, None),
+                     Progress("transcribe", 0, 600, 3_400_000)):
+        assert "MB" not in render(snapshot_with_one_of_each, progress, [], "", now=5, width=100)
+
+
+def test_render_shows_how_far_through_the_video_the_engine_says_it_is(snapshot_with_one_of_each):
+    out = render(snapshot_with_one_of_each, Progress("transcribe", 0, 886, None, 563.4, 886.9), [], "", now=43, width=100)
+    assert "  transcribe, 0:43, at 9:23 of 14:46" in out
+
+
+def test_render_says_getting_ready_until_the_first_line_has_come(snapshot_with_one_of_each):
+    for progress in (Progress("transcribe", 0, 886), Progress("transcribe", 0, None), Progress("transcribe", 0, 886, None)):
+        out = render(snapshot_with_one_of_each, progress, [], "", now=8, width=100)
+        assert "  transcribe, 0:08, getting ready" in out and " at " not in out
+
+
+def test_render_shows_a_first_position_of_zero_as_a_position(snapshot_with_one_of_each):
+    out = render(snapshot_with_one_of_each, Progress("transcribe", 0, None, None, 0.0, 120.0), [], "", now=8, width=100)
+    assert "  transcribe, 0:08, at 0:00 of 2:00" in out and "getting ready" not in out
+
+
+@pytest.mark.parametrize("at, of, shown", [
+    (3723, 14400, "at 1:02:03 of 4:00:00"), (59.99, 60, "at 0:59 of 1:00"), (10, 0, "at 0:10"), (10, 0.0, "at 0:10"),
+    (14400, 15000.5, "at 4:00:00 of 4:10:00"),
+])
+def test_render_formats_the_position_like_the_clock(snapshot_with_one_of_each, at, of, shown):
+    out = render(snapshot_with_one_of_each, Progress("transcribe", 0, None, None, at, of), [], "", now=5, width=100)
+    assert f"  transcribe, 0:05, {shown}" in out  # an unknown length shows the position alone
+
+
+def test_render_shows_no_position_outside_a_transcription(snapshot_with_one_of_each):
+    for step in ("download", "check", "write"):
+        out = render(snapshot_with_one_of_each, Progress(step, 0, None, None, 5.0, 10.0), [], "", now=5, width=100)
+        assert " at 0:05" not in out and "getting ready" not in out
+
+
+def test_the_estimate_and_its_wording_are_gone(snapshot_with_one_of_each):
+    import study_transcriber.console as console
+
+    assert not hasattr(console, "estimate_left") and not hasattr(console, "_left_text")
+    assert not hasattr(console, "_ESTIMATE_SPEED")
+    for now in (0, 5, 500, 5000):
+        out = render(snapshot_with_one_of_each, Progress("transcribe", 0, 600), [], "", now=now, width=100)
+        assert "left" not in out and "almost done" not in out and "about" not in out
 
 
 def test_render_with_nothing_in_progress():
@@ -271,19 +322,6 @@ def test_render_never_echoes_control_characters_for_random_text():
         snap = Snapshot(0, None, [make_item(1, junk, topic=junk)], [])
         out = render(snap, None, [junk], junk, now=0, width=rng.randrange(1, 120))
         assert [c for c in out if unicodedata.category(c) == "Cc" and c != "\n"] == []
-
-
-def test_estimate_left_for_transcribe():
-    assert estimate_left(Progress("transcribe", 0, 560), now=5) == pytest.approx(15)
-
-
-def test_estimate_left_never_negative():
-    assert estimate_left(Progress("transcribe", 0, 28), now=100) == 0
-
-
-def test_estimate_left_none_for_download_or_unknown_length():
-    assert estimate_left(Progress("download", 0, 600), now=5) is None
-    assert estimate_left(Progress("transcribe", 0, None), now=5) is None
 
 
 def test_the_backup_notice_is_one_line_above_the_messages_and_nothing_without_it(snapshot_with_one_of_each):

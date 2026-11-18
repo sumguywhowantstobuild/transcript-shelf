@@ -25,7 +25,7 @@ class Item:
     message: str
     run_dir: str | None
     audio: str | None  # set only after a download finished successfully
-    attempts: int  # only ever grows; names the Buzz folder
+    attempts: int  # only ever grows; names the engine's folder (engine-<attempts>)
     interrupted: int  # restarts that found it in progress; reset by a requeue or retry_failed
 
 

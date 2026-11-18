@@ -8,16 +8,30 @@ The pasted link is never put in a shell and never looks like an option: it comes
 
 import json
 import math
+import os
+import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from study_transcriber.names import safe_id
-from study_transcriber.proc import Result, run
+from study_transcriber.proc import Result, run, run_watched
 from study_transcriber.startup import Tools
 
 LIVE_MESSAGE = "This is a live stream; paste it again once it has ended."
-FAILED_MESSAGE = ("Could not download that video. It may be private, removed, or the site changed. "
-                  "Save the video and open it in Buzz instead.")
+FAILED_MESSAGE = "Could not download that video. It may be private, removed, or the site changed."
+REMOVED_MESSAGE = "Could not download that video: it was removed or is private."
+LOGIN_MESSAGE = "Could not download that video: it needs a login."
+SITE_CHANGED_MESSAGE = "Could not download that video: the site changed; try again tomorrow."
+RETRY_WAIT_SECONDS = 5  # TikTok passes a 503 now and then; one more try after this wait is enough
+DOWNLOAD_STALL_SECONDS = 300  # a download that shows no progress for this long is stopped
+STALL_MESSAGE = "No new data for 5 minutes, so the download was stopped."
+UNSTOPPABLE_MESSAGE = ("The stuck download could not be stopped. Close this window and open it again; "
+                       "if links still fail, restart the laptop.")
+PROGRESS_PREFIX = "[st-bytes] "  # starts each progress line yt-dlp prints, so it cannot be taken for the path
+_STDERR_NAME = "ytdlp-download.err"  # yt-dlp's stderr, kept in the run folder for diagnosis
+_MAX_BYTE_DIGITS = 15  # a count with more digits than this (a thousand terabytes) is rubbish, not progress
 _UPDATE_SECONDS = 120  # a stuck update must not hold up the line for ever
 
 # Controlled settings on every call: no outside configuration or plugins, only Deno as a
@@ -27,7 +41,10 @@ _GLOBAL_FLAGS = [
     "--no-remote-components", "--no-playlist", "--playlist-items", "1", "--impersonate", "chrome",
     "--match-filters", "!is_live",
 ]
-_DOWNLOAD_FLAGS = ["-f", "ba/b", "-x", "--audio-format", "mp3", "--restrict-filenames", "--no-progress"]
+# --progress is needed because --print makes yt-dlp quiet; --newline gives each report its own line on stdout.
+_DOWNLOAD_FLAGS = ["-f", "ba/b", "-x", "--audio-format", "mp3", "--restrict-filenames",
+                   "--progress", "--newline", "--progress-template",
+                   "download:" + PROGRESS_PREFIX + "%(progress.downloaded_bytes)s"]
 
 
 class StepFailed(Exception):
@@ -137,10 +154,123 @@ def probe_duration(tools: Tools, audio: Path) -> int | None:
         return None
 
 
-def fetch_info(tools: Tools, url: str) -> VideoInfo:
-    """Ask yt-dlp about the video without downloading it. A live stream is refused: yt-dlp's match
-    filter skips it, so it prints nothing and exits 0."""
-    result = _run_ytdlp(metadata_command(tools, url))
+# What yt-dlp says when a download fails, matched to a reason the person can act on. The text is matched, never
+# shown: it comes from a program reading strangers' pages, and the pasted link is inside it. Each phrase is
+# lower case (the text is lowered first) and comes from yt-dlp 2026.10.26's own source:
+#
+# REMOVED (removed or private)
+#   youtube/_video.py   "Private video" and "Video unavailable" (what YouTube sends, shown in the extractor's
+#                       tests), "This video has been removed ...", "This video does not exist.", "This video is
+#                       not available." and "no longer available ... account ... terminated"
+#   tiktok.py           "You do not have permission to view this post", "Video not available, status code",
+#                       "This user's account is private"
+#   instagram.py        "This content is only available for registered users who follow this account"
+#   facebook.py         "The video is not available, Facebook said"
+#   twitter.py          "You are not authorized to view this protected tweet", "Requested tweet is unavailable",
+#                       "Account suspended", "Broadcast no longer exists", "Twitter Space not found"
+#   an "HTTP Error 404" or "410" on the video's own page also means it is gone
+# LOGIN (needs a login)
+#   extractor/common.py raise_login_required: "This video is only available for registered users" and the hint
+#                       it adds, "Use --cookies-from-browser or --cookies for the authentication"
+#   youtube/_video.py   "Sign in to confirm ..." (age, "not a bot"), "age-restricted"; youtube/_base.py "Login
+#                       details are needed to download this content"
+#   tiktok.py           "TikTok is requiring login for access to this content", "Log in for access"
+#   instagram.py        "You need to log in to access this content", "... without being logged-in"
+#   twitter.py          "NSFW tweet requires authentication"
+# SITE CHANGED (an extractor that no longer fits the site)
+#   utils/_utils.py     bug_reports_message(): "please report this issue" (added to every error yt-dlp did not
+#                       expect, so any broken extractor carries it)
+#   extractor/common.py "Unable to extract <thing>"; tiktok.py "Unable to extract aweme detail info",
+#                       "Unexpected response from webpage request", "Unable to solve JS challenge";
+#                       facebook.py "Cannot parse data"; twitter.py "Could not retrieve guest token";
+#                       instagram.py "There is no video in this post"; YoutubeDL.py "Requested format is not
+#                       available" and "No video formats found"
+# NETWORK (the connection failed: the general message, never "the site changed")
+#   extractor/common.py _request_webpage: "Unable to download webpage: <the network error>", and the same shape
+#                       for its other notes ("Unable to download XML", "Unable to download JSON metadata", ...);
+#                       tiktok.py and youtube/_base.py "Unable to download API page: ...". The colon is the sign: an
+#                       answer that arrived but would not parse has no colon after the note, and is a site change
+#   networking/_urllib.py  a failed connection is wrapped unchanged as "<urlopen error [Errno 11001] getaddrinfo
+#                       failed>", "<urlopen error timed out>", "The read operation timed out"; a proxy refusing the
+#                       tunnel is "Tunnel connection failed" (ProxyError); networking/exceptions.py gives "HTTP Error
+#                       503: Service Unavailable" for an HTTP answer and the SSLError/CertificateVerifyError family
+#   Python and Windows wording that comes through those wrappers: "getaddrinfo failed", "timed out", "Connection
+#                       refused / reset / aborted", "actively refused it", "forcibly closed by the remote host",
+#                       "did not properly respond" (WinError 10060), "unreachable", "name or service not known"
+#   yt-dlp marks a network error as expected, so its text has no "please report this issue" -- except the SSL,
+#   proxy and incomplete-read subclasses, which do carry it, hence this group is checked before site changed.
+# Order matters: YouTube's private message says "Sign in if you've been granted access", so removed or private
+# is checked before login (and both before network text, so "HTTP Error 404" stays a removed video); every
+# extractor's break carries "please report this issue", so site changed is last.
+_REASONS = [
+    (re.compile(
+        r"private video|account is (?:either )?private|is now private|protected tweet|permission to view"
+        r"|who follow this account|video unavailable|(?:this|the) video is (?:not available|unavailable)"
+        r"(?! from your location)|video not available|no longer (?:available|exists)"
+        r"|has been (?:removed|deleted|terminated)|does not exist|account suspended|tweet is unavailable"
+        r"|space not found|http error (?:404|410)"), REMOVED_MESSAGE),
+    (re.compile(
+        r"sign in|log in|log into|login|logged[ -]in|logging in|authentication|--cookies|registered users"
+        r"|age-restricted|confirm your age|not authorized"), LOGIN_MESSAGE),
+    (re.compile(
+        r"unable to download [^:\n(]{1,40}:|urlopen error|getaddrinfo failed|timed out|connection (?:refused|reset|aborted)"
+        r"|actively refused|forcibly closed|did not properly respond|unreachable|name or service not known"
+        r"|name resolution|certificate verify failed|tunnel connection failed|proxy error"), FAILED_MESSAGE),
+    (re.compile(
+        r"unable to extract|please report this issue|cannot parse data|unexpected response|unsupported format"
+        r"|requested format is not available|no video formats found|unable to solve|guest token"
+        r"|no video in this post"), SITE_CHANGED_MESSAGE),
+]
+_LINK_IN_TEXT = re.compile(r"https?://\S+", re.IGNORECASE)
+_HTTP_5XX = re.compile(r"http error 5\d\d", re.IGNORECASE)
+# What yt-dlp puts before its message on a line: "ERROR: " or "WARNING: ", the extractor in brackets ("[youtube]",
+# "[youtube:tab]") and the video id ("abc123:"). The id is part of a stranger's link, so it is never read.
+_LINE_PREFIX = re.compile(r"\s*(?:(?:error|warning):\s*)?\[[^\]\n]*\]\s*(?:[^\s:]+:(?=\s|$))?", re.IGNORECASE)
+_STDERR_TAIL_BYTES = 64 * 1024  # the end of yt-dlp's error file is where its reason is
+
+
+def download_reason(stderr: str) -> str:
+    """The plain-words reason a download failed, from yt-dlp's error text. Only its ``ERROR:`` lines are read
+    (a warning's words, such as a login hint on a call that still worked out, do not count); when it prints
+    none, the whole text is read. On each line the ``ERROR: [extractor] <id>:`` prefix and any link are
+    blanked first, so neither a video id nor a pasted link can choose the reason. Anything not recognised,
+    empty text included, gets the general message."""
+    errors = [line for line in stderr.splitlines() if line.lstrip().lower().startswith("error:")]
+    lines = errors if errors else stderr.splitlines()
+    text = _LINK_IN_TEXT.sub(" ", "\n".join(_without_prefix(line) for line in lines)).lower()
+    for pattern, message in _REASONS:
+        if pattern.search(text):
+            return message
+    return FAILED_MESSAGE
+
+
+def _without_prefix(line: str) -> str:
+    prefix = _LINE_PREFIX.match(line)
+    return line[prefix.end():] if prefix else line
+
+
+def _stderr_tail(path: Path) -> str:
+    """The last 64 KiB of yt-dlp's error file as text (bytes that are not UTF-8 become replacement characters); an
+    empty string when the file is missing or cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - _STDERR_TAIL_BYTES))
+            return handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def fetch_info(tools: Tools, url: str, sleep: Callable[[float], None] = time.sleep) -> VideoInfo:
+    """Ask yt-dlp about the video without downloading it. An HTTP 5xx answer (a site's passing trouble) is
+    tried once more after ``RETRY_WAIT_SECONDS``; the second answer is final. A live stream is refused:
+    yt-dlp's match filter skips it, so it prints nothing and exits 0."""
+    command = metadata_command(tools, url)
+    result = _start_ytdlp(command)
+    if result.code != 0 and _HTTP_5XX.search(result.err):
+        sleep(RETRY_WAIT_SECONDS)
+        result = _start_ytdlp(command)
+    result = _checked(result)
     if not result.out.strip():
         raise StepFailed("download", LIVE_MESSAGE)
     info = parse_metadata(result.out)
@@ -149,11 +279,76 @@ def fetch_info(tools: Tools, url: str) -> VideoInfo:
     return info
 
 
-def download(tools: Tools, url: str, run_dir: Path, info: VideoInfo) -> Path:
-    """Download the audio into ``run_dir``. The path yt-dlp prints is used only after it is checked."""
-    result = _run_ytdlp(download_command(tools, url, run_dir, info))
-    printed = next((line for line in reversed(result.out.splitlines()) if line.strip()), "")
-    path = inside_run_dir(run_dir, printed)
+def _ignore_bytes(count: int) -> None:
+    pass
+
+
+class _DownloadWatch:
+    """What the watched runner asks while yt-dlp runs: which of its lines are progress, and whether the run
+    folder is still growing. It also keeps the last line that is not a progress line: the printed path."""
+
+    def __init__(self, run_dir: Path, on_bytes: Callable[[int], None]) -> None:
+        self._run_dir = run_dir
+        self._on_bytes = on_bytes
+        self._bytes = -1  # the last accepted count; -1 so that a first count of 0 is still new
+        self._largest = -1  # the biggest folder total seen, so that the first look counts as growth
+        self.printed = ""
+
+    def on_line(self, line: str) -> bool:
+        if not line.startswith(PROGRESS_PREFIX):
+            if line.strip():
+                self.printed = line
+            return False
+        count = line[len(PROGRESS_PREFIX):]
+        # Plain digits only: str.isdigit() also accepts other scripts' digits and superscripts.
+        if not (count.isascii() and count.isdigit() and len(count) <= _MAX_BYTE_DIGITS):
+            return False
+        if int(count) <= self._bytes:  # a repeat, or a smaller number
+            return False
+        self._bytes = int(count)
+        self._on_bytes(self._bytes)
+        return True
+
+    def alive(self) -> bool:
+        """Once yt-dlp has reported bytes: True when the files in the run folder are bigger in total than ever
+        before, which is FFmpeg writing the mp3 after the last byte came in. yt-dlp's own error file does not
+        count: warnings it prints while it retries are not data."""
+        if self._bytes < 0:
+            return False
+        try:
+            # os.stat(path), not DirEntry.stat(): on Windows the directory listing keeps the size a file had when
+            # it was opened until it is closed, so a file FFmpeg is still writing would look as if it never grew.
+            with os.scandir(self._run_dir) as entries:
+                total = sum(os.stat(entry.path).st_size for entry in entries
+                            if entry.name != _STDERR_NAME and entry.is_file())
+        except OSError:
+            return False
+        if total > self._largest:
+            self._largest = total
+            return True
+        return False
+
+
+def download(tools: Tools, url: str, run_dir: Path, info: VideoInfo,
+             on_bytes: Callable[[int], None] = _ignore_bytes,
+             stall_seconds: float = DOWNLOAD_STALL_SECONDS, **watch) -> Path:
+    """Download the audio into ``run_dir``. A download that shows no new data for ``stall_seconds`` is stopped,
+    children included (``watch`` passes ``clock``, ``tick`` and ``kill_wait`` on to the runner; tests use it).
+    ``on_bytes`` hears each growing byte count. The path yt-dlp prints is used only after it is checked."""
+    watcher = _DownloadWatch(run_dir, on_bytes)
+    try:
+        run_dir.mkdir(parents=True, exist_ok=True)  # yt-dlp makes it for itself, but the error file goes in first
+        result = run_watched(download_command(tools, url, run_dir, info), None, None, run_dir / _STDERR_NAME,
+                             watcher.on_line, stall_seconds, alive=watcher.alive, **watch)
+    except OSError:
+        raise StepFailed("download", FAILED_MESSAGE) from None
+    if result.unstoppable:
+        raise StepFailed("download", UNSTOPPABLE_MESSAGE)
+    if result.stalled:
+        raise StepFailed("download", STALL_MESSAGE)
+    if result.code != 0:
+        raise StepFailed("download", download_reason(_stderr_tail(run_dir / _STDERR_NAME)))
+    path = inside_run_dir(run_dir, watcher.printed)
     if path is None:
         raise StepFailed("download", FAILED_MESSAGE)
     return path
@@ -176,12 +371,22 @@ def inside_run_dir(run_dir: Path, printed: str) -> Path | None:
     return None
 
 
-def _run_ytdlp(command: list[str]) -> Result:
-    """Run a yt-dlp command; a program that cannot start or exits non-zero is a failed download."""
+def _start_ytdlp(command: list[str]) -> Result:
+    """Run a yt-dlp command and give back its answer, whatever the exit code; a program that cannot start
+    is a failed download."""
     try:
-        result = run(command)
+        return run(command)
     except OSError:
         raise StepFailed("download", FAILED_MESSAGE) from None
+
+
+def _checked(result: Result) -> Result:
+    """The answer when yt-dlp exited 0; otherwise the download failed, for the reason its error text gives."""
     if result.code != 0:
-        raise StepFailed("download", FAILED_MESSAGE)
+        raise StepFailed("download", download_reason(result.err))
     return result
+
+
+def _run_ytdlp(command: list[str]) -> Result:
+    """Run a yt-dlp command; a program that cannot start or exits non-zero is a failed download."""
+    return _checked(_start_ytdlp(command))

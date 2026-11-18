@@ -11,8 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_WORD_LIST = "Claude Code, Claude, Anthropic, n8n, Make, Zapier, GitHub, Python."
-NAMES = ("HUB_PATH", "HUB_PYTHON", "TRANSCRIPTS_PATH", "TRANSCRIPTS_REMOTE", "BUZZ_PATH", "YTDLP_PATH",
-         "BUZZ_MODEL_SIZE", "WORD_LIST")
+NAMES = ("HUB_PATH", "HUB_PYTHON", "TRANSCRIPTS_PATH", "TRANSCRIPTS_REMOTE", "ENGINE_PATH", "YTDLP_PATH", "WORD_LIST")
+# Names an earlier version read. A settings file that still holds one gets its own message, not the unknown-name one.
+REMOVED_NAMES = ("BUZZ_PATH", "BUZZ_MODEL_SIZE")
 
 
 class SettingsError(Exception):
@@ -25,9 +26,8 @@ class Settings:
     hub_python: Path
     transcripts: Path  # the transcripts repo, where notes are written
     transcripts_remote: str  # its GitHub copy; empty means the tool never pushes
-    buzz: Path
+    engine: Path  # the speech engine folder the engine setup builds (python\, libs\, model\, engine.json)
     ytdlp: Path
-    model_size: str
     word_list: str
     home: Path
 
@@ -42,16 +42,14 @@ def home_dir(env: Mapping[str, str]) -> Path:
 def load_settings(home: Path, env: Mapping[str, str]) -> Settings:
     values = _read(home / "settings.env")
     profile = Path(env.get("USERPROFILE") or Path.home())
-    local = Path(env.get("LOCALAPPDATA") or profile / "AppData" / "Local")
-    hub = Path(values.get("HUB_PATH") or profile / "projects" / "notes")
+    hub =Path(values.get("HUB_PATH") or profile / "projects" / "notes")
     return Settings(
         hub=hub,
         hub_python=Path(values.get("HUB_PYTHON") or hub / ".venv" / "Scripts" / "python.exe"),
         transcripts=Path(values.get("TRANSCRIPTS_PATH") or profile / "projects" / "transcripts"),
         transcripts_remote=values.get("TRANSCRIPTS_REMOTE", ""),
-        buzz=Path(values.get("BUZZ_PATH") or local / "Programs" / "Buzz" / "Buzz.exe"),
+        engine=Path(values.get("ENGINE_PATH") or home / "engine"),
         ytdlp=Path(values.get("YTDLP_PATH") or home / "yt-dlp.exe"),
-        model_size=values.get("BUZZ_MODEL_SIZE") or "small",
         word_list=values.get("WORD_LIST") or DEFAULT_WORD_LIST,
         home=home,
     )
@@ -75,6 +73,9 @@ def _read(path: Path) -> dict[str, str]:
         name = name.strip()
         if not sep:
             raise SettingsError(f"settings.env line {number} is not NAME=value")
+        if name in REMOVED_NAMES:
+            raise SettingsError(f"settings.env line {number} has {name}, which is no longer used: "
+                                "the tool no longer uses Buzz. Remove that line.")
         if name not in NAMES:
             raise SettingsError(f"settings.env line {number} has an unknown name {name}; "
                                 f"the names are {', '.join(NAMES)}")
