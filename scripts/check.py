@@ -46,7 +46,10 @@ def default_checks(root: Path, python: str, workers: str | None) -> list[Check]:
     tests += ["-p", "no:xdist"] if workers is None else ["-n", workers]
     secrets = ["gitleaks", "git", str(root), "--no-banner", "--redact"]
     deps = ["osv-scanner", "scan", "source"]
-    for pins in sorted(root.glob("requirements*.txt")):
+    # The engine's pins sit inside the package, so the installed app carries them; they are audited like the rest.
+    pin_files = sorted(root.glob("requirements*.txt")) + sorted(
+        (root / "src" / "study_transcriber" / "engine").glob("requirements*.txt"))
+    for pins in pin_files:
         deps += ["-L", str(pins)]
     return [
         Check("tests", tests),

@@ -71,6 +71,25 @@ jobs:
       - name: Run the tests (one process per core, pytest-xdist)
         run: python -m pytest -q -n auto
 
+  engine-pins:
+    name: Engine requirements install
+    # Proves only that the pinned engine packages install on the Python the engine setup uses (3.14, Windows x64, wheels
+    # only, every hash checked). The runner has no graphics card, so nothing here runs the engine.
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install the pinned engine packages into a fresh virtual environment
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/engine-venv"
+          "$RUNNER_TEMP/engine-venv/Scripts/python.exe" -m pip install --require-hashes --only-binary=:all: --no-cache-dir --disable-pip-version-check -r src/study_transcriber/engine/requirements-engine.txt
+
   deps:
     name: Dependency audit
     # Linux again: the audit only reads the pinned file, and Windows minutes count 2x.
@@ -91,3 +110,5 @@ jobs:
       # all, so a silent skip cannot pass. --require-hashes makes it audit exactly the hashed files in the pin file.
       - name: Audit the pinned dev dependencies
         run: pip-audit -r requirements-dev.txt --require-hashes --strict
+      - name: Audit the pinned engine dependencies
+        run: pip-audit -r src/study_transcriber/engine/requirements-engine.txt --require-hashes --strict

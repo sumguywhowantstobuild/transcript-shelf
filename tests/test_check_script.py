@@ -109,7 +109,7 @@ def test_output_goes_to_the_log_not_the_screen(tmp_path, capsys):
 
 
 def test_default_checks_cover_tests_secrets_and_deps(tmp_path):
-    for name in ("requirements-dev.txt", "requirements-engine.txt"):
+    for name in ("requirements-dev.txt", "requirements-build.txt"):
         (tmp_path / name).write_text("", encoding="utf-8")
     checks = check.default_checks(tmp_path, python="py.exe", workers="auto")
     by_name = {c.name: c.cmd for c in checks}
@@ -119,6 +119,25 @@ def test_default_checks_cover_tests_secrets_and_deps(tmp_path):
     deps = by_name["deps"]
     assert deps[:3] == ["osv-scanner", "scan", "source"]
     assert deps.count("-L") == 2 and str(tmp_path / "requirements-dev.txt") in deps
+
+
+def test_deps_audit_includes_the_engine_requirements_inside_the_package(tmp_path):
+    """The engine's pins live in the package (src/study_transcriber/engine), not at the repo root, so a root-only
+    search would miss them."""
+    engine = tmp_path / "src" / "study_transcriber" / "engine"
+    engine.mkdir(parents=True)
+    (engine / "requirements-engine.txt").write_text("", encoding="utf-8")
+    (engine / "requirements-engine.in").write_text("", encoding="utf-8")  # the input list is not a pin file
+    (tmp_path / "requirements-dev.txt").write_text("", encoding="utf-8")
+    deps = next(c.cmd for c in check.default_checks(tmp_path, python="py.exe", workers="auto") if c.name == "deps")
+    assert str(engine / "requirements-engine.txt") in deps
+    assert str(tmp_path / "requirements-dev.txt") in deps
+    assert deps.count("-L") == 2 and not any(part.endswith(".in") for part in deps)
+
+
+def test_the_real_repo_audit_covers_the_engine_requirements():
+    deps = next(c.cmd for c in check.default_checks(ROOT, python="py.exe", workers="auto") if c.name == "deps")
+    assert str(ROOT / "src" / "study_transcriber" / "engine" / "requirements-engine.txt") in deps
 
 
 def test_serial_runs_tests_without_workers(tmp_path):
