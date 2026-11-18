@@ -67,7 +67,8 @@ jobs:
         with:
           python-version: "3.14" # the same minor version as the laptop (design, builder-level calls)
       - name: Install the pinned runtime and dev packages (hashes required, wheels only)
-        run: python -m pip install --require-hashes --only-binary=:all: -r requirements.txt -r requirements-dev.txt
+        run: | # a block, as in the engine job: ":all: " on a plain line would read as a YAML key
+          python -m pip install --require-hashes --only-binary=:all: -r requirements.txt -r requirements-dev.txt
       - name: Install the package (no dependencies, they are installed above)
         run: python -m pip install -e . --no-deps
       - name: Run the tests (one process per core, pytest-xdist)
