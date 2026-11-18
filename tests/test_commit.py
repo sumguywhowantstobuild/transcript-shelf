@@ -66,7 +66,7 @@ def remote(tmp_path, repo):
 
 @pytest.fixture
 def settings(tmp_path, repo):
-    return Settings(hub=tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe", transcripts=repo,
+    return Settings(transcripts=repo,
                     transcripts_remote="", engine=tmp_path / "engine", ytdlp=tmp_path / "yt-dlp.exe",
                     word_list="x.", home=tmp_path / "home")
 
@@ -363,7 +363,7 @@ def test_a_repo_with_no_commits_and_no_origin_main_has_nothing_to_push(tmp_path)
     empty.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(empty)], check=True, capture_output=True)
     git(empty, "remote", "add", "origin", str(bare))
-    settings = Settings(hub=tmp_path, hub_python=tmp_path, transcripts=empty, transcripts_remote=str(bare),
+    settings = Settings(transcripts=empty, transcripts_remote=str(bare),
                         engine=tmp_path, ytdlp=tmp_path, word_list="x.", home=tmp_path)
     assert push_backup(settings) == PushResult("nothing", 0, "")
 

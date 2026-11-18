@@ -1,9 +1,7 @@
-"""A copy of the hub's transcript rules, for CI (the hub is not available there).
+"""The transcript rules: what a note's front matter must hold. This is the one home of these rules.
 
-Mirrors ``_validate_transcript``, ``_obsidian_tag`` and the common-field checks of ``validate`` in the hub file
-``_meta/scripts/brain/schema.py`` (rules written in ``_meta/schema.md``, section "transcript"). The hub's
-``check_note.py --root <transcripts repo>`` stays the one home of these rules: when it changes, change this copy.
-It takes a parsed front matter (``yaml.safe_load``) and returns the problems, without the note path.
+``check`` takes a parsed front matter (a ``dict``) and returns the problems, one text each and without the note's
+path. ``checker.check_note`` reads the note and calls it before anything is written; nothing else holds a copy.
 """
 
 import datetime
@@ -17,7 +15,7 @@ _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def as_date(value) -> datetime.date | None:
-    """A ``date`` from a YAML date, or from a ``YYYY-MM-DD`` string; else None (the hub's ``as_date``)."""
+    """A ``date`` from a YAML date, or from a ``YYYY-MM-DD`` string; else None."""
     if isinstance(value, datetime.datetime):
         return value.date()
     if isinstance(value, datetime.date):
@@ -68,7 +66,7 @@ def _enum(meta: dict, name: str, allowed, errors: list[str]) -> bool:
 
 
 def check(meta: dict) -> list[str]:
-    """The problems the hub would report for a transcript note with this front matter; empty when valid."""
+    """The problems with a transcript note's front matter; empty when it is valid."""
     errors: list[str] = []
     if meta.get("type") != "transcript":
         errors.append("type must be transcript")

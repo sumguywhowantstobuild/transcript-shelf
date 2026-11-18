@@ -19,12 +19,12 @@ from dataclasses import replace
 from datetime import date
 
 from study_transcriber.console import LineEditor, Progress, Terminal, render
-from study_transcriber.hub import repo_problem
 from study_transcriber.line import Line
 from study_transcriber.linestore import open_line
 from study_transcriber.linkline import Command, Entry, Refusal, parse_line
 from study_transcriber.lock import acquire
 from study_transcriber.proc import contain_self
+from study_transcriber.repo import repo_problem
 from study_transcriber.settings import SettingsError, home_dir, load_settings
 from study_transcriber.startup import check_tools, tools_from
 from study_transcriber.worker import Context, Outcome, worker_loop

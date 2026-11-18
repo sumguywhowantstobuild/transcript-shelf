@@ -24,8 +24,6 @@ def test_home_dir_defaults_to_local_app_data():
 
 def test_defaults_match_laptop(tmp_path):
     assert load_settings(tmp_path, LAPTOP) == Settings(
-        hub=Path(r"C:\Users\Ariel\projects\notes"),
-        hub_python=Path(r"C:\Users\Ariel\projects\notes\.venv\Scripts\python.exe"),
         transcripts=Path(r"C:\Users\Ariel\projects\transcripts"),
         transcripts_remote="",
         engine=tmp_path / "engine",
@@ -37,10 +35,9 @@ def test_defaults_match_laptop(tmp_path):
 
 
 def test_file_overrides_default(tmp_path):
-    write_settings(tmp_path, "# my laptop\n\nHUB_PATH = D:\\hub\nENGINE_PATH=D:\\speech\\engine\n")
+    write_settings(tmp_path, "# my laptop\n\nTRANSCRIPTS_PATH = D:\\notes\nENGINE_PATH=D:\\speech\\engine\n")
     s = load_settings(tmp_path, LAPTOP)
-    assert (s.hub, s.engine) == (Path(r"D:\hub"), Path(r"D:\speech\engine"))
-    assert s.hub_python == Path(r"D:\hub\.venv\Scripts\python.exe")  # follows the hub unless set
+    assert (s.transcripts, s.engine) == (Path(r"D:\notes"), Path(r"D:\speech\engine"))
 
 
 def test_the_engine_folder_defaults_to_engine_in_the_working_folder(tmp_path):
@@ -50,7 +47,8 @@ def test_the_engine_folder_defaults_to_engine_in_the_working_folder(tmp_path):
 
 def test_the_names_hold_the_engine_and_not_buzz():
     assert "ENGINE_PATH" in NAMES
-    assert not [name for name in NAMES if "BUZZ" in name]
+    assert not [name for name in NAMES if "BUZZ" in name or "HUB" in name]
+    assert not {"hub", "hub_python"} & set(Settings.__dataclass_fields__)
 
 
 def test_env_example_lists_exactly_the_names_the_tool_reads_and_names_the_engine_setup():
@@ -59,7 +57,7 @@ def test_env_example_lists_exactly_the_names_the_tool_reads_and_names_the_engine
     assert sorted(listed) == sorted(NAMES)
     assert ("# The speech engine folder the engine setup builds (default engine in the working folder). "
             "Set up with: python -m study_transcriber.engine_setup\nENGINE_PATH=\n") in text
-    assert "Buzz" not in text
+    assert "Buzz" not in text and "HUB_" not in text and "notes hub" not in text.lower()
 
 
 @pytest.mark.parametrize("name", ["BUZZ_PATH", "BUZZ_MODEL_SIZE"])
@@ -69,6 +67,22 @@ def test_old_buzz_settings_name_the_line(tmp_path, name):
         load_settings(tmp_path, LAPTOP)
     assert str(raised.value) == (f"settings.env line 3 has {name}, which is no longer used: "
                                  "the tool no longer uses Buzz. Remove that line.")
+
+
+@pytest.mark.parametrize("name", ["HUB_PATH", "HUB_PYTHON"])
+def test_hub_settings_names_refused(tmp_path, name):
+    write_settings(tmp_path, f"# first\nWORD_LIST=Python.\n{name}=D:\\notes\nENGINE_PATH=D:\\e\n")
+    with pytest.raises(SettingsError) as raised:
+        load_settings(tmp_path, LAPTOP)
+    assert str(raised.value) == (f"settings.env line 3 has {name}, which is no longer used: "
+                                 "the tool checks notes itself now. Remove that line.")
+
+
+@pytest.mark.parametrize("name", ["HUB_PATH", "HUB_PYTHON"])
+def test_a_hub_name_stops_the_tool_even_with_an_empty_value(tmp_path, name):
+    write_settings(tmp_path, f"{name}=\n")
+    with pytest.raises(SettingsError, match=f"line 1 has {name}, which is no longer used"):
+        load_settings(tmp_path, LAPTOP)
 
 
 def test_an_old_buzz_name_stops_the_tool_even_with_an_empty_value(tmp_path):
@@ -83,18 +97,11 @@ def test_a_near_miss_of_an_old_name_is_still_just_unknown(tmp_path):
         load_settings(tmp_path, LAPTOP)
 
 
-def test_hub_python_can_point_elsewhere(tmp_path):
-    write_settings(tmp_path, "HUB_PATH=D:\\clone\nHUB_PYTHON=C:\\Users\\Ariel\\projects\\notes\\.venv\\Scripts\\python.exe\n")
-    s = load_settings(tmp_path, LAPTOP)
-    assert s.hub_python == Path(r"C:\Users\Ariel\projects\notes\.venv\Scripts\python.exe")
-
-
 def test_transcripts_names_override_the_defaults(tmp_path):
     write_settings(tmp_path, "TRANSCRIPTS_PATH=D:\\scratch\\transcripts\nTRANSCRIPTS_REMOTE=https://example.invalid/t.git\n")
     s = load_settings(tmp_path, LAPTOP)
     assert s.transcripts == Path(r"D:\scratch\transcripts")
     assert s.transcripts_remote == "https://example.invalid/t.git"
-    assert s.hub == Path(r"C:\Users\Ariel\projects\notes")  # the hub does not follow the transcripts repo
 
 
 def test_empty_transcripts_values_keep_the_defaults(tmp_path):
@@ -104,13 +111,19 @@ def test_empty_transcripts_values_keep_the_defaults(tmp_path):
 
 
 def test_unknown_name_refused(tmp_path):
-    write_settings(tmp_path, "HUB_PATH=D:\\hub\nHUB_PATHS=D:\\typo\n")
-    with pytest.raises(SettingsError, match=r"line 2.*HUB_PATHS"):
+    write_settings(tmp_path, "ENGINE_PATH=D:\\e\nENGINE_PATHS=D:\\typo\n")
+    with pytest.raises(SettingsError, match=r"line 2.*ENGINE_PATHS"):
+        load_settings(tmp_path, LAPTOP)
+
+
+def test_a_near_miss_of_a_hub_name_is_still_just_unknown(tmp_path):
+    write_settings(tmp_path, "HUB_PATHS=x\n")
+    with pytest.raises(SettingsError, match=r"line 1 has an unknown name HUB_PATHS"):
         load_settings(tmp_path, LAPTOP)
 
 
 def test_line_without_equals_refused(tmp_path):
-    write_settings(tmp_path, "HUB_PATH D:\\hub\n")
+    write_settings(tmp_path, "ENGINE_PATH D:\\e\n")
     with pytest.raises(SettingsError, match="line 1"):
         load_settings(tmp_path, LAPTOP)
 
@@ -121,18 +134,18 @@ def test_value_with_equals_sign_kept(tmp_path):
 
 
 def test_empty_value_keeps_the_default(tmp_path):
-    write_settings(tmp_path, "HUB_PATH=\nENGINE_PATH=\n")
+    write_settings(tmp_path, "YTDLP_PATH=\nENGINE_PATH=\n")
     s = load_settings(tmp_path, LAPTOP)
-    assert (s.hub, s.engine) == (Path(r"C:\Users\Ariel\projects\notes"), tmp_path / "engine")
+    assert (s.ytdlp, s.engine) == (tmp_path / "yt-dlp.exe", tmp_path / "engine")
 
 
 def test_file_saved_by_notepad_with_a_bom_is_read(tmp_path):
-    write_settings(tmp_path, "HUB_PATH=D:\\hub\n", encoding="utf-8-sig")
-    assert load_settings(tmp_path, LAPTOP).hub == Path(r"D:\hub")
+    write_settings(tmp_path, "ENGINE_PATH=D:\\e\n", encoding="utf-8-sig")
+    assert load_settings(tmp_path, LAPTOP).engine == Path(r"D:\e")
 
 
 def test_file_saved_by_powershell_redirect_gives_a_message(tmp_path):
-    write_settings(tmp_path, "HUB_PATH=D:\\hub\n", encoding="utf-16")  # what PowerShell 5.1's > writes
+    write_settings(tmp_path, "ENGINE_PATH=D:\\e\n", encoding="utf-16")  # what PowerShell 5.1's > writes
     with pytest.raises(SettingsError, match="could not be read"):
         load_settings(tmp_path, LAPTOP)
 
@@ -143,19 +156,19 @@ def test_a_folder_named_settings_env_gives_a_message(tmp_path):
         load_settings(tmp_path, LAPTOP)
 
 
-@pytest.mark.parametrize("quoted", ['"D:\\my hub"', "'D:\\my hub'"])
+@pytest.mark.parametrize("quoted", ['"D:\\my notes"', "'D:\\my notes'"])
 def test_value_copied_as_path_loses_its_quotes(tmp_path, quoted):
-    write_settings(tmp_path, f"HUB_PATH={quoted}\nWORD_LIST=say \"hi\", n8n\n")
+    write_settings(tmp_path, f"TRANSCRIPTS_PATH={quoted}\nWORD_LIST=say \"hi\", n8n\n")
     s = load_settings(tmp_path, LAPTOP)
-    assert s.hub == Path(r"D:\my hub")
+    assert s.transcripts == Path(r"D:\my notes")
     assert s.word_list == 'say "hi", n8n'  # only a pair around the whole value is removed
 
 
 def test_main_stops_on_a_bad_settings_file(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(tmp_path))
-    write_settings(tmp_path, "HUB_PATHS=D:\\typo\n")
+    write_settings(tmp_path, "ENGINE_PATHS=D:\\typo\n")
     assert main([]) == 1
-    assert "HUB_PATHS" in capsys.readouterr().out
+    assert "ENGINE_PATHS" in capsys.readouterr().out
 
 
 def test_main_creates_the_home_folder_before_taking_the_lock(tmp_path, monkeypatch, capsys):

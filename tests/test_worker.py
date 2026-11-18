@@ -1,5 +1,6 @@
-"""The worker: one link from the line to a checked note in the transcripts repo, with fake yt-dlp, engine helper,
-FFprobe and checker. The failure tests also prove what a failure leaves behind: the audio kept, the repo untouched."""
+"""The worker: one link from the line to a checked note in the transcripts repo, with fake yt-dlp, engine helper
+and FFprobe, and the real note check. The failure tests also prove what a failure leaves behind: the audio kept,
+the repo untouched."""
 
 import hashlib
 import json
@@ -15,13 +16,13 @@ from pathlib import Path
 import pytest
 import yaml
 
-import transcript_rules
-from study_transcriber import commit, worker
+from study_transcriber import commit, rules, worker
 from study_transcriber.download import StepFailed
 from study_transcriber.line import FAILED
 from study_transcriber.linestore import LineStore
 from study_transcriber.note import note_rel
 from study_transcriber.proc import Result, run
+from study_transcriber.repo import MARKER
 from study_transcriber.settings import Settings
 from study_transcriber.startup import Tools
 from study_transcriber.worker import Context, Outcome, process, work_one, worker_loop
@@ -55,23 +56,23 @@ def repo(tmp_path):
                         ("commit.gpgsign", "false"), ("core.autocrlf", "false"),
                         ("core.hooksPath", str(path.parent / "no-hooks"))):
         git(path, "config", name, value)
-    git(path, "commit", "-q", "--allow-empty", "-m", "first")  # the real repo has its scaffolding commit
+    (path / MARKER).write_bytes(b"")  # the real repo has its marker and its scaffolding commit
+    git(path, "add", "--", MARKER)
+    git(path, "commit", "-q", "-m", "first")
     return path
 
 
 @pytest.fixture
 def settings(tmp_path, home, repo):
-    return Settings(hub=tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe", transcripts=repo,
-                    transcripts_remote="", engine=tmp_path / "engine", ytdlp=tmp_path / "yt-dlp.exe",
-                    word_list="Claude Code.", home=home)
+    return Settings(transcripts=repo, transcripts_remote="", engine=tmp_path / "engine",
+                    ytdlp=tmp_path / "yt-dlp.exe", word_list="Claude Code.", home=home)
 
 
 @pytest.fixture
 def tools(tmp_path):
     return Tools(ytdlp=[sys.executable, str(FAKES / "fake_ytdlp.py")],
                  engine=[sys.executable, str(FAKES / "fake_engine.py")], engine_dir=tmp_path,
-                 ffprobe=[sys.executable, str(FAKES / "fake_ffprobe.py")],
-                 hub_python=[sys.executable, str(FAKES / "fake_checker.py")])
+                 ffprobe=[sys.executable, str(FAKES / "fake_ffprobe.py")])
 
 
 @pytest.fixture
@@ -142,9 +143,9 @@ def failure(call, *args) -> tuple[str, str]:
 
 
 def repo_files(repo: Path) -> list[str]:
-    """Everything in the repo outside .git, as relative paths."""
+    """Everything in the repo outside .git (and the marker every transcripts repo has), as relative paths."""
     return sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*") if ".git" not in p.relative_to(repo).parts
-                  and p.is_file())
+                  and p.is_file() and p.name != MARKER)
 
 
 def front_matter(path: Path) -> dict:
@@ -160,7 +161,7 @@ def test_success_writes_one_note(ctx, line, repo, home):
     assert outcome == Outcome("filed", repo / NOTE, f"Filed {NOTE}")
     assert repo_files(repo) == [NOTE]
     meta = front_matter(repo / NOTE)
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
     assert meta["video_id"] == "abc123" and meta["tags"] == ["python", "n8n"] and meta["duration_seconds"] == 84
     text = (repo / NOTE).read_text(encoding="utf-8")
     assert "Hello and welcome." in text and "to build a small tool." in text
@@ -170,13 +171,12 @@ def test_success_writes_one_note(ctx, line, repo, home):
     assert Path(saved.audio).is_file()
 
 
-def test_the_note_is_checked_as_it_will_be_filed(ctx, line, repo, tools, tmp_path, monkeypatch):
-    log = tmp_path / "checker.log"
-    monkeypatch.setenv("FAKE_CHECKER_LOG", str(log))
+def test_the_note_is_checked_as_it_will_be_filed(ctx, line, repo, monkeypatch):
+    calls = []
+    real = worker.check_note
+    monkeypatch.setattr(worker, "check_note", lambda rel, text: calls.append((rel, text)) or real(rel, text))
     process(start(line), ctx)
-    (call,) = [json.loads(row) for row in log.read_text(encoding="utf-8").splitlines()]
-    assert call["argv"][1:] == ["--root", str(repo), NOTE]
-    assert call["text"] == (repo / NOTE).read_text(encoding="utf-8")
+    assert calls == [(NOTE, (repo / NOTE).read_text(encoding="utf-8"))]
 
 
 def test_duplicate_skips_download(ctx, line, repo, ytdlp_calls, engine_calls):
@@ -191,7 +191,7 @@ def test_duplicate_skips_download(ctx, line, repo, ytdlp_calls, engine_calls):
     assert len(engine_calls()) == 1 and (repo / NOTE).read_bytes() == before and repo_files(repo) == [NOTE]
 
 
-def test_download_failure_leaves_hub_untouched(ctx, line, repo, monkeypatch):
+def test_download_failure_leaves_the_repo_untouched(ctx, line, repo, monkeypatch):
     monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
     step, message = failure(process, start(line), ctx)
     assert step == "download" and "Could not download" in message
@@ -228,18 +228,43 @@ def test_progress_is_ignored_when_nobody_listens(ctx, line, repo):
     assert repo_files(repo) == [NOTE]
 
 
-def test_checker_rejection_not_written(ctx, line, repo, monkeypatch):
-    monkeypatch.setenv("FAKE_CHECKER_MODE", "problems")
-    monkeypatch.setenv("FAKE_CHECKER_LINES", f"{NOTE}: summary is required|{NOTE}: url must start with http")
+def test_worker_check_failure_writes_nothing(ctx, line, repo, monkeypatch):
+    """A note the rules refuse (here: one with no summary, so the real check finds it) fails at step ``check``
+    with the first problem, writes nothing, and keeps the audio."""
+    real = worker.render_note
+    monkeypatch.setattr(worker, "render_note", lambda *args: "\n".join(
+        row for row in real(*args).split("\n") if not row.startswith("summary:")))
     step, message = failure(process, start(line), ctx)
     assert (step, message) == ("check", f"{NOTE}: summary is required")
     assert Path(current(line).audio).is_file() and repo_files(repo) == []
+    assert not (repo / "youtube").exists()
 
 
-def test_checker_that_cannot_run_blocks_the_note(ctx, line, repo, monkeypatch):
-    monkeypatch.setenv("FAKE_CHECKER_MODE", "usage")
+def make_junction(link: Path, target: Path) -> None:
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+    if made.returncode != 0:
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except OSError:
+            pytest.skip("neither a junction nor a symbolic link could be made here")
+
+
+def test_a_platform_folder_that_leads_outside_the_repo_is_never_written_to(ctx, line, repo, tmp_path):
+    outside = tmp_path / "shared"
+    outside.mkdir()
+    make_junction(repo / "youtube", outside)  # the repo is marked and its own top folder: only a folder leads out
     step, message = failure(process, start(line), ctx)
-    assert step == "check" and "could not run" in message and repo_files(repo) == []
+    assert (step, message) == ("write", f"{NOTE} would be written outside the transcripts repo, so nothing was written.")
+    assert list(outside.iterdir()) == []  # nothing, not even a temporary file
+    assert Path(current(line).audio).is_file() and repo_files(repo) == []
+
+
+def test_a_platform_folder_inside_the_repo_by_a_link_is_still_written(ctx, line, repo):
+    real = repo / "kept"
+    real.mkdir()
+    make_junction(repo / "youtube", real)
+    assert process(start(line), ctx).kind == "filed"
+    assert (real / Path(NOTE).name).is_file()
 
 
 def test_taken_name_never_replaced(ctx, line, repo):
@@ -252,7 +277,7 @@ def test_taken_name_never_replaced(ctx, line, repo):
     assert repo_files(repo) == [NOTE]  # no temporary file left behind
 
 
-def test_hub_missing_fails_before_download(ctx, line, settings, ytdlp_calls, tmp_path):
+def test_repo_missing_fails_before_download(ctx, line, settings, ytdlp_calls, tmp_path):
     gone = tmp_path / "no-such-repo"
     ctx = replace(ctx, settings=replace(settings, transcripts=gone))
     step, message = failure(process, start(line), ctx)
@@ -260,7 +285,7 @@ def test_hub_missing_fails_before_download(ctx, line, settings, ytdlp_calls, tmp
     assert ytdlp_calls() == []
 
 
-def test_unwritable_hub_fails_before_download(ctx, line, repo, ytdlp_calls):
+def test_unwritable_repo_fails_before_download(ctx, line, repo, ytdlp_calls):
     (repo / f".write-probe-{os.getpid()}").mkdir()  # the probe file cannot be created over a folder
     step, message = failure(process, start(line), ctx)
     assert step == "download" and "transcripts folder" in message and "cannot be written to" in message

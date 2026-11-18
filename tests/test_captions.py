@@ -38,13 +38,12 @@ WATCH = {"tick": 0.05, "kill_wait": 5}  # a short tick and kill wait, so a stall
 def tools(tmp_path):
     (tmp_path / "engine").mkdir()
     return Tools(ytdlp=["yt-dlp"], engine=[sys.executable, str(FAKES / "fake_engine.py")],
-                 engine_dir=tmp_path / "engine", ffprobe=["ffprobe"], hub_python=["python"])
+                 engine_dir=tmp_path / "engine", ffprobe=["ffprobe"])
 
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(hub=tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe",
-                    transcripts=tmp_path / "transcripts", transcripts_remote="", engine=tmp_path / "engine",
+    return Settings(transcripts=tmp_path / "transcripts", transcripts_remote="", engine=tmp_path / "engine",
                     ytdlp=tmp_path / "yt-dlp.exe", word_list="Claude Code, Claude.", home=tmp_path)
 
 
@@ -73,7 +72,7 @@ def failure(call, *args) -> tuple[str, str]:
 
 
 def test_engine_command_holds_isolated_flag_and_paths(tmp_path):
-    settings = Settings(hub=tmp_path, hub_python=tmp_path, transcripts=tmp_path, transcripts_remote="",
+    settings = Settings(transcripts=tmp_path, transcripts_remote="",
                         engine=tmp_path / "eng", ytdlp=tmp_path, word_list="Claude Code, Claude.", home=tmp_path)
     real_tools = tools_from(settings)
     cmd = engine_command(real_tools, tmp_path / "a b.mp3", tmp_path / "out dir", "Claude Code, Claude.")
@@ -526,8 +525,7 @@ def test_unstoppable_message(tools, settings, audio, tmp_path, monkeypatch):
 
 
 def replace_engine(tools, engine):
-    return Tools(ytdlp=tools.ytdlp, engine=engine, engine_dir=tools.engine_dir, ffprobe=tools.ffprobe,
-                 hub_python=tools.hub_python)
+    return Tools(ytdlp=tools.ytdlp, engine=engine, engine_dir=tools.engine_dir, ffprobe=tools.ffprobe)
 
 
 def stop_process(pid: int) -> None:
@@ -663,13 +661,13 @@ def test_out_dir_that_cannot_be_made_is_a_failure(tools, settings, audio, tmp_pa
 
 def test_a_missing_engine_is_a_transcribe_failure(settings, audio, tmp_path):
     (tmp_path / "engine").mkdir()
-    gone = Tools(ytdlp=[], engine=[str(tmp_path / "nope.exe")], engine_dir=tmp_path / "engine", ffprobe=[], hub_python=[])
+    gone = Tools(ytdlp=[], engine=[str(tmp_path / "nope.exe")], engine_dir=tmp_path / "engine", ffprobe=[])
     assert failure(transcribe, gone, settings, audio, tmp_path / "b") == (
         "transcribe", f"The transcriber could not be started. {kept(audio)}")
 
 
 def test_a_missing_engine_folder_is_a_start_failure_too(tools, settings, audio, tmp_path):
-    gone = Tools(ytdlp=[], engine=tools.engine, engine_dir=tmp_path / "no-engine-folder", ffprobe=[], hub_python=[])
+    gone = Tools(ytdlp=[], engine=tools.engine, engine_dir=tmp_path / "no-engine-folder", ffprobe=[])
     assert failure(transcribe, gone, settings, audio, tmp_path / "b") == (
         "transcribe", f"The transcriber could not be started. {kept(audio)}")
 

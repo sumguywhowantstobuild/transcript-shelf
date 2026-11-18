@@ -20,7 +20,6 @@ class Tools:
     engine: list[str]  # the helper's command prefix: [<engine>\python\python.exe, "-I", <helper path>]
     engine_dir: Path  # the engine folder: the helper's working folder, and where libs\ is for PATH
     ffprobe: list[str]
-    hub_python: list[str]
 
 
 @dataclass(frozen=True)
@@ -35,7 +34,6 @@ def tools_from(settings: Settings, which: Which = shutil.which) -> Tools:
         engine=[str(settings.engine / "python" / "python.exe"), "-I", str(resources.path("engine_helper.py"))],
         engine_dir=settings.engine,
         ffprobe=[which("ffprobe") or "ffprobe"],
-        hub_python=[str(settings.hub_python)],
     )
 
 

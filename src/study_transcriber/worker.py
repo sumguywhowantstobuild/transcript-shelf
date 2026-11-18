@@ -3,7 +3,7 @@
 ``process`` takes one item through download, transcribe, check and write. Each step may raise
 ``StepFailed``; the worker turns that into a failed item and moves on to the next link. What a failure leaves
 behind is deliberate: a download that finished is recorded on the item (``run_dir`` and ``audio``), so a retry
-skips the download, and nothing reaches the repo before the hub's check has passed.
+skips the download, and nothing reaches the repo before the note check has passed.
 
 The repo is checked (``repo_problem``) before every download, so a folder that went missing, was swapped for
 another repo, or became unwritable stops the link before any audio is fetched. An older run folder is deleted
@@ -23,17 +23,18 @@ from datetime import date, datetime
 from pathlib import Path
 
 from study_transcriber.captions import transcribe
+from study_transcriber.checker import check_note, inside
 from study_transcriber.commit import flush_outbox, push_backup
 from study_transcriber.download import (
     StepFailed, VideoInfo, fetch_info, probe_duration, update_ytdlp,
 )
 from study_transcriber.download import download as download_audio
-from study_transcriber.hub import check_with_hub, find_existing, repo_problem, write_new
 from study_transcriber.line import Item, Line
 from study_transcriber.linkline import tags_from_text
 from study_transcriber.note import note_rel, render_note
 from study_transcriber.paragraphs import group
 from study_transcriber.proc import Result, run
+from study_transcriber.repo import find_existing, repo_problem, write_new
 from study_transcriber.settings import Settings
 from study_transcriber.startup import Tools
 
@@ -105,11 +106,13 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     text = render_note(info, tags_from_text(item.topic), paragraphs, today, item.url)
 
     step("check")
-    problems = check_with_hub(tools, settings.hub, repo, rel, text)
+    problems = check_note(rel, text)
     if problems:
-        raise StepFailed("check", problems[0])
+        raise StepFailed("check", f"{rel}: {problems[0]}")
 
     step("write")
+    if inside(repo, rel) is None:  # the text check cannot see a folder that is a junction or link out of the repo
+        raise StepFailed("write", f"{rel} would be written outside the transcripts repo, so nothing was written.")
     try:
         write_new(repo / rel, text)
     except FileExistsError:

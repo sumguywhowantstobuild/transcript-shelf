@@ -9,7 +9,7 @@ from urllib.parse import unquote
 import pytest
 import yaml
 
-import transcript_rules
+from study_transcriber import rules
 from study_transcriber.download import VideoInfo
 from study_transcriber.linkline import tags_from_text
 from study_transcriber.note import escape_body, note_rel, render_note, safe_url, slug, yaml_text
@@ -115,14 +115,14 @@ def test_front_matter_parses_back():
     ]  # fmt: skip
     assert "topic" not in meta
     assert isinstance(meta["video_id"], str)  # an all-digit id stays text
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
 
 
 @pytest.mark.parametrize("title", HOSTILE_TITLES)
 def test_hostile_titles(title):
     note = render(make_info(title=title))
     meta, head, body = split_note(note)
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
     expected = cleaned(title) or "(untitled)"
     assert meta["title"] == expected
     assert meta["summary"] == expected
@@ -136,13 +136,13 @@ def test_hostile_titles(title):
 def test_missing_creator_and_duration():
     meta, _, _ = split_note(render(make_info(creator="", duration_seconds=None)))
     assert (meta["creator"], meta["duration_seconds"]) == ("(unknown)", 0)
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
 
 
 def test_missing_video_id_text_gets_a_placeholder():
     meta, _, _ = split_note(render(make_info(video_id="\x00")))
     assert meta["video_id"] == "(unknown)"
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
 
 
 def test_tags_hold_subjects_only():
@@ -156,7 +156,7 @@ def test_no_tags_written_as_empty_list():
     meta, head, _ = split_note(render(tags=[]))
     assert "tags: []" in head.splitlines()
     assert meta["tags"] == []
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
 
 
 def test_url_is_page_link_from_ytdlp():
@@ -175,7 +175,7 @@ def test_note_url_is_clean():
     assert meta["url"] == "https://www.instagram.com/reel/DRk3xYzAbCd/"
     assert "Source: <https://www.instagram.com/reel/DRk3xYzAbCd/>" in body.splitlines()
     assert "rpxt" not in note
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
 
 
 def test_note_url_keeps_what_addresses_the_video():
@@ -218,7 +218,7 @@ def test_pasted_link_cannot_add_an_image():
     assert source == ["Source: <https://x/a%29%21%5Bp%5D%28https://t.example/p.png%29>"]
     assert "![" not in note and "](" not in note
     assert meta["url"] == source[0][len("Source: <") : -1]
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
 
 
 def test_a_page_link_cannot_add_an_image_either():
@@ -438,7 +438,7 @@ def test_yaml_text_empty_and_blank_stay_empty_strings():
     assert yaml_value("") == "" and yaml_value("  \n ") == ""
 
 
-# --- the rules copy catches what the hub catches ------------------------------------------------------------------
+# --- the transcript rules catch what the note check must refuse ---------------------------------------------------
 
 
 def good_meta():
@@ -463,9 +463,9 @@ def good_meta():
         ({"type": "doc"}, "type"),
     ],
 )  # fmt: skip
-def test_rules_copy_rejects_bad_notes(change, fragment):
+def test_rules_reject_bad_notes(change, fragment):
     meta = {**good_meta(), **change}
-    assert any(fragment in problem for problem in transcript_rules.check(meta))
+    assert any(fragment in problem for problem in rules.check(meta))
 
 
 # --- fuzz -------------------------------------------------------------------------------------------------------
@@ -505,7 +505,7 @@ def test_fuzz_escaping_yaml_urls_slugs_and_tags_are_safe_and_fast():
         assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) and len(name) <= 50
 
         tags = timed("tags_from_text", tags_from_text, text)
-        assert len(tags) == len(set(tags)) and all(transcript_rules.obsidian_tag(tag) for tag in tags)
+        assert len(tags) == len(set(tags)) and all(rules.obsidian_tag(tag) for tag in tags)
 
     # Far longer than any title or paragraph (a paragraph is at most 90 s of speech).
     big = ["a" * 200_000, "[" * 100_000, "\n- " * 50_000, "\ud800" * 50_000, "é" * 100_000, "&<>" * 50_000,

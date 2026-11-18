@@ -100,8 +100,9 @@ def test_comma_parts_are_accepted_and_the_line_keeps_the_raw_text():
     assert parse_line("https://x/1 a, b-c, d --e") == Entry("https://x/1", "a, b-c, d --e")
 
 
-def test_every_tag_has_the_hub_shape_and_is_never_all_digits():
-    """The hub refuses a tag outside ``[A-Za-z0-9_/-]`` or made only of digits; whatever is typed, none is made."""
+def test_every_tag_has_the_obsidian_shape_and_is_never_all_digits():
+    """The note check refuses a tag outside ``[A-Za-z0-9_/-]`` or made only of digits; whatever is typed, none is
+    made."""
     import random
     import re
 

@@ -75,7 +75,7 @@ def parse_line(text: str) -> Entry | Refusal | Command | None:
 def tags_from_text(text: str) -> list[str]:
     """The subject tags in the text after a link: split on commas, each part trimmed and lowercased, empty
     parts dropped, ``topic_tag`` per part, repeats dropped, order kept. Every tag is made only of
-    ``a-z 0-9 _ / -`` and is never all digits, which is what the hub's check accepts."""
+    ``a-z 0-9 _ / -`` and is never all digits, which is what the note check accepts."""
     tags: dict[str, None] = {}  # a dict keeps the order and drops repeats in one pass
     for part in text.split(","):
         part = normalise_topic(part)
