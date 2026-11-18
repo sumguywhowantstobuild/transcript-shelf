@@ -168,6 +168,41 @@ def test_url_is_page_link_from_ytdlp():
     assert "youtu.be" not in note
 
 
+def test_note_url_is_clean():
+    info = make_info(platform="instagram", video_id="DRk3xYzAbCd", page_url="https://www.instagram.com/reel/DRk3xYzAbCd/?rpxt=7a3f9c#x")
+    note = render(info, pasted="https://www.instagram.com/reel/DRk3xYzAbCd/?rpxt=7a3f9c")
+    meta, _, body = split_note(note)
+    assert meta["url"] == "https://www.instagram.com/reel/DRk3xYzAbCd/"
+    assert "Source: <https://www.instagram.com/reel/DRk3xYzAbCd/>" in body.splitlines()
+    assert "rpxt" not in note
+    assert transcript_rules.check(meta) == []
+
+
+def test_note_url_keeps_what_addresses_the_video():
+    info = make_info(platform="youtube", video_id="abc", page_url="https://www.youtube.com/watch?v=abc&si=zz&t=5")
+    meta, _, body = split_note(render(info))
+    assert meta["url"] == "https://www.youtube.com/watch?v=abc"
+    other = make_info(platform="other", page_url="https://v.example/play?id=3&utm=x#frag")
+    meta, _, body = split_note(render(other))
+    assert meta["url"] == "https://v.example/play?id=3&utm=x"  # an unknown site: only the fragment goes
+
+
+def test_the_pasted_link_that_stands_in_is_cleaned_too():
+    info = make_info(page_url="", platform="tiktok")
+    meta, _, body = split_note(render(info, pasted="https://www.tiktok.com/@c/video/1?is_from_webapp=1&sender_device=pc"))
+    assert meta["url"] == "https://www.tiktok.com/@c/video/1"
+    assert "Source: <https://www.tiktok.com/@c/video/1>" in body.splitlines()
+
+
+def test_cleaning_happens_before_the_address_is_made_safe():
+    # the kept parameter's own percent-encoding survives, and what safe_url must encode is still encoded
+    info = make_info(platform="youtube", video_id="a", page_url="https://www.youtube.com/watch?x=1&v=a%20b)(c")
+    note = render(info)
+    meta, _, body = split_note(note)
+    assert meta["url"] == "https://www.youtube.com/watch?v=a%20b%29%28c"
+    assert "Source: <https://www.youtube.com/watch?v=a%20b%29%28c>" in body.splitlines()
+
+
 def test_pasted_link_is_used_when_page_url_is_not_http():
     info = make_info(page_url="ftp://elsewhere/x")
     meta, _, body = split_note(render(info, pasted="https://vm.tiktok.com/abc/"))

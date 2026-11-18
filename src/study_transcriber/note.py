@@ -16,6 +16,7 @@ import unicodedata
 from datetime import date
 
 from study_transcriber.download import VideoInfo
+from study_transcriber.links import clean_page_url
 from study_transcriber.names import safe_id
 from study_transcriber.paragraphs import Paragraph, format_time, youtube_time_link
 
@@ -84,7 +85,9 @@ def render_note(info: VideoInfo, tags: list[str], paragraphs: list[Paragraph], t
     summary = title[:_SUMMARY_MAX].rstrip()
     # The heading is cut before escaping, so an escape is never split.
     heading = title if len(title) <= _HEADING_MAX else title[:_HEADING_MAX].rstrip() + "…"
-    url = safe_url(info.page_url if info.page_url.startswith("http") else pasted_url)
+    # The address stored is cleaned of share tracking codes before it is made safe; the line keeps the pasted
+    # link as it was, because that is what gets downloaded.
+    url = safe_url(clean_page_url(info.page_url if info.page_url.startswith("http") else pasted_url, info.platform))
     duration = info.duration_seconds if info.duration_seconds is not None else 0
     day = today.isoformat()
 

@@ -18,8 +18,9 @@ from study_transcriber import proc
 from study_transcriber.app import ProgressBox
 from study_transcriber.console import Progress, render
 from study_transcriber.download import (
-    StepFailed, VideoInfo, download, download_command, fetch_info, inside_run_dir, metadata_command,
-    parse_metadata, platform_for, probe_duration, update_command, update_ytdlp,
+    FAILED_MESSAGE, LOGIN_MESSAGE, REMOVED_MESSAGE, RETRY_WAIT_SECONDS, SITE_CHANGED_MESSAGE,
+    StepFailed, VideoInfo, download, download_command, download_reason, fetch_info, inside_run_dir,
+    metadata_command, parse_metadata, platform_for, probe_duration, update_command, update_ytdlp,
 )
 from study_transcriber.line import MemoryLine
 from study_transcriber.startup import Tools
@@ -27,8 +28,10 @@ from study_transcriber.startup import Tools
 FAKES = Path(__file__).parent / "fakes"
 URL = "https://www.youtube.com/watch?v=abc123"
 LIVE = "This is a live stream; paste it again once it has ended."
-FAILED = ("Could not download that video. It may be private, removed, or the site changed. "
-          "Save the video and open it in Buzz instead.")
+FAILED = "Could not download that video. It may be private, removed, or the site changed."
+REMOVED = "Could not download that video: it was removed or is private."
+LOGIN = "Could not download that video: it needs a login."
+SITE_CHANGED = "Could not download that video: the site changed; try again tomorrow."
 GLOBAL_FLAGS = [
     ["--ignore-config"], ["--no-plugin-dirs"], ["--no-js-runtimes"], ["--js-runtimes", "deno"],
     ["--no-remote-components"], ["--no-playlist"], ["--playlist-items", "1"], ["--impersonate", "chrome"],
@@ -510,3 +513,365 @@ def test_probe_duration(tools, tmp_path, monkeypatch):
 def test_probe_duration_with_a_missing_program(tmp_path):
     gone = Tools(ytdlp=[], buzz=[], ffprobe=[str(tmp_path / "nope.exe")], hub_python=[])
     assert probe_duration(gone, tmp_path / "a.mp3") is None
+
+
+# --- Task 4: clearer failures and the one retry --------------------------------------------------
+# The sample texts below are yt-dlp 2026.10.26's own wording (its source files are named beside each phrase
+# table in download.py); the five-hundreds one is the shape a real "Unable to download webpage" error has.
+
+BUG_REPORT = ("; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the "
+              "appropriate issue template. Confirm you are on the latest version using  yt-dlp -U")
+COOKIES_HINT = ("Use --cookies-from-browser or --cookies for the authentication. See  "
+                "https://github.com/yt-dlp/yt-dlp/wiki/FAQ#how-do-i-pass-cookies-to-yt-dlp  for how to manually pass "
+                "cookies. Also see  https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies  "
+                "for tips on effectively exporting YouTube cookies")
+# A network error is "expected" in yt-dlp (utils/_utils.py ExtractorError), so it carries no bug-report sentence.
+HTTP_503 = ("ERROR: [TikTok] 7696244076152229151: Unable to download webpage: HTTP Error 503: Service Unavailable "
+            "(caused by <HTTPError 503: Service Unavailable>)")
+HTTP_403 = ("ERROR: [Instagram] DRk3xYzAbCd: Unable to download webpage: HTTP Error 403: Forbidden "
+            "(caused by <HTTPError 403: Forbidden>)")
+OFFLINE = ("ERROR: [youtube] abc123: Unable to download webpage: <urlopen error [Errno 11001] getaddrinfo failed> "
+           "(caused by TransportError('<urlopen error [Errno 11001] getaddrinfo failed>'))")
+TIMED_OUT = ("ERROR: [TikTok] 7696244076152229151: Unable to download API page: The read operation timed out "
+             "(caused by TransportError('The read operation timed out'))")
+
+
+def test_the_message_constants():
+    assert (FAILED_MESSAGE, REMOVED_MESSAGE, LOGIN_MESSAGE, SITE_CHANGED_MESSAGE) == (
+        FAILED, REMOVED, LOGIN, SITE_CHANGED)
+    assert RETRY_WAIT_SECONDS == 5
+    assert "Buzz" not in FAILED_MESSAGE
+
+
+@pytest.mark.parametrize("stderr", [
+    "ERROR: [youtube] abc123: Private video. Sign in if you've been granted access to this video. " + COOKIES_HINT,
+    "ERROR: [youtube] abc123: Video unavailable. This video has been removed by the uploader",
+    "ERROR: [youtube] abc123: Video unavailable",
+    "ERROR: [youtube] abc123: This video has been removed for violating YouTube's policy on hate speech.",
+    "ERROR: [youtube] abc123: This video is no longer available because the YouTube account associated with "
+    "this video has been terminated.",
+    "ERROR: [youtube] abc123: This video does not exist.",
+    "ERROR: [TikTok] 7696244076152229151: You do not have permission to view this post. "
+    "Log into an account that has access. " + COOKIES_HINT,
+    "ERROR: [TikTok] 7696244076152229151: Video not available, status code 10000",
+    "ERROR: [Instagram] DRk3xYzAbCd: This content is only available for registered users who follow this "
+    "account. " + COOKIES_HINT,
+    "ERROR: [facebook] 123: The video is not available, Facebook said: \"This video isn't available any more\"",
+    "ERROR: [twitter] 1990000000000000000: Requested tweet is unavailable",
+    "ERROR: [twitter] 1990000000000000000: You are not authorized to view this protected tweet. " + COOKIES_HINT,
+    "ERROR: [twitter] 1990000000000000000: Twitter API says: Account suspended",
+    "ERROR: [twitter] 1: Broadcast no longer exists",
+    "ERROR: [TikTok] 7696244076152229151: Unable to download webpage: HTTP Error 404: Not Found "
+    "(caused by <HTTPError 404: Not Found>)" + BUG_REPORT,
+    "error: [YOUTUBE] ABC: PRIVATE VIDEO. SIGN IN IF YOU'VE BEEN GRANTED ACCESS",
+    "Private video. Sign in if you've been granted access to this video.",
+])
+def test_download_reason_private(stderr):
+    assert download_reason(stderr) == REMOVED_MESSAGE
+
+
+@pytest.mark.parametrize("stderr", [
+    "ERROR: [Instagram] DRk3xYzAbCd: You need to log in to access this content. " + COOKIES_HINT,
+    "ERROR: [TikTok] 7696244076152229151: TikTok is requiring login for access to this content. " + COOKIES_HINT,
+    "ERROR: [TikTok] 7696244076152229151: This post may not be comfortable for some audiences. Log in for "
+    "access. " + COOKIES_HINT,
+    "ERROR: [youtube] abc123: Sign in to confirm you’re not a bot. " + COOKIES_HINT,
+    "ERROR: [youtube] abc123: Sign in to confirm your age. " + COOKIES_HINT,
+    "ERROR: [twitter] 1990000000000000000: NSFW tweet requires authentication. " + COOKIES_HINT,
+    "ERROR: [facebook] 123: This video is only available for registered users. " + COOKIES_HINT,
+    "ERROR: [facebook] 123: Login details are needed to download this content",
+    "ERROR: [Instagram] DRk3xYzAbCd: Instagram sent an empty media response. Check if this post is accessible in "
+    "your browser without being logged-in. If it is not, then use --cookies-from-browser or --cookies for the "
+    "authentication." + BUG_REPORT,
+])
+def test_download_reason_login(stderr):
+    assert download_reason(stderr) == LOGIN_MESSAGE
+
+
+@pytest.mark.parametrize("stderr", [
+    "ERROR: [TikTok] 7696244076152229151: Unable to extract aweme detail info" + BUG_REPORT,
+    "ERROR: [facebook] 123: Cannot parse data" + BUG_REPORT,
+    "ERROR: [TikTok] 7696244076152229151: Unexpected response from webpage request" + BUG_REPORT,
+    "ERROR: [youtube] abc123: Requested format is not available. Use --list-formats for a list of available formats",
+    "ERROR: [twitter] 1: Could not retrieve guest token",
+    "ERROR: [TikTok] 7696244076152229151: Unable to solve JS challenge",
+    "ERROR: [Instagram] DRk3xYzAbCd: There is no video in this post",
+    "ERROR: [generic] Something nobody has seen before" + BUG_REPORT,
+    # a page that came back but would not parse is the site's doing, not the network's (no colon after the note)
+    "ERROR: [TikTok] 7696244076152229151: Unable to download API page (caused by JSONDecodeError('Expecting "
+    "value: line 1 column 1 (char 0)'))" + BUG_REPORT,
+    # the review's case: a video id that holds a reason's word is not text yt-dlp said
+    "ERROR: [youtube] abcloginxyz: Unable to extract player response" + BUG_REPORT,
+    "ERROR: [youtube] abcloginxyz: Unable to extract player response",
+])
+def test_download_reason_site_changed(stderr):
+    assert download_reason(stderr) == SITE_CHANGED_MESSAGE
+
+
+@pytest.mark.parametrize("stderr", [
+    OFFLINE, TIMED_OUT, HTTP_503, HTTP_403,
+    "ERROR: [youtube] abc123: Unable to download webpage: <urlopen error timed out> "
+    "(caused by TransportError('<urlopen error timed out>'))",
+    "ERROR: [youtube] abc123: Unable to download webpage: <urlopen error [WinError 10060] A connection attempt "
+    "failed because the connected party did not properly respond after a period of time, or established "
+    "connection failed because connected host has failed to respond>",
+    "ERROR: [youtube] abc123: Unable to download webpage: <urlopen error [WinError 10061] No connection could be "
+    "made because the target machine actively refused it>",
+    "ERROR: [youtube] abc123: Unable to download webpage: ('Connection aborted.', ConnectionResetError(10054, "
+    "'An existing connection was forcibly closed by the remote host', None, 10054, None))",
+    "ERROR: [youtube] abc123: Unable to download JSON metadata: <urlopen error [Errno 11001] getaddrinfo failed>",
+    "ERROR: [youtube] abc123: Unable to download webpage: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] "
+    "certificate verify failed: unable to get local issuer certificate (_ssl.c:1006)>" + BUG_REPORT,
+    "ERROR: [youtube] abc123: Unable to download webpage: Tunnel connection failed: 502 Bad Gateway" + BUG_REPORT,
+    # a network failure that also carries the bug-report sentence is still the network's doing
+    "ERROR: [TikTok] 7696244076152229151: Unable to download webpage: <urlopen error [Errno 11001] getaddrinfo "
+    "failed>" + BUG_REPORT,
+    # a download that dies half way, after the extractor worked (the downloader's own wording)
+    "ERROR: unable to download video data: <urlopen error [WinError 10054] An existing connection was forcibly "
+    "closed by the remote host>",
+    "ERROR: [youtube] abc123: Network is unreachable",
+])
+def test_download_reason_offline_is_general_not_site_changed(stderr):
+    assert download_reason(stderr) == FAILED_MESSAGE
+
+
+def test_download_reason_removed_and_login_win_over_network_text():
+    gone = "ERROR: [TikTok] 7696244076152229151: Unable to download webpage: HTTP Error 404: Not Found"
+    assert download_reason(gone) == REMOVED_MESSAGE
+    assert download_reason(gone + "\nERROR: [x] <urlopen error timed out>") == REMOVED_MESSAGE
+    login = "ERROR: [Instagram] DRk3xYzAbCd: You need to log in to access this content. <urlopen error timed out>"
+    assert download_reason(login) == LOGIN_MESSAGE
+    assert download_reason("ERROR: [x] Private video: <urlopen error timed out>") == REMOVED_MESSAGE
+
+
+def test_download_reason_ignores_the_extractor_and_id_prefix_of_each_line():
+    for word in ("login", "private-video", "removed", "sign-in", "unable-to-extract", "timed-out"):
+        assert download_reason(f"ERROR: [youtube] abc{word}xyz: the network dropped") == FAILED_MESSAGE, word
+        assert download_reason(f"[youtube:tab] {word}: the network dropped") == FAILED_MESSAGE, word
+    # only the id goes: the message after it still counts, and a line with no id keeps all of its words
+    assert download_reason("ERROR: [youtube] abcloginxyz: Private video") == REMOVED_MESSAGE
+    assert download_reason("ERROR: [generic] Unsupported URL: x\nERROR: [generic] Sign in") == LOGIN_MESSAGE
+    assert download_reason("ERROR: Sign in to confirm") == LOGIN_MESSAGE
+    # the same id on a warning line, with no ERROR line anywhere
+    assert download_reason("WARNING: [youtube] abcloginxyz: nothing to see") == FAILED_MESSAGE
+
+
+@pytest.mark.parametrize("stderr", [
+    "", "   \n", "something odd", "ERROR: [youtube] abc123: the network dropped",
+    "ERROR: [youtube] abc123: This video is not available from your location due to geo restriction",
+    "ERROR: [generic] Unsupported URL: https://example.org/private-video-removed-sign-in",
+    # a warning's words do not count; only the error line does
+    "WARNING: [TikTok] 7696244076152229151: TikTok is requiring login for access to this content. "
+    + COOKIES_HINT + "\nERROR: [TikTok] 7696244076152229151: the network dropped",
+    "WARNING: [Instagram] No CSRF token set by Instagram API\nERROR: [Instagram] DRk3xYzAbCd: it broke",
+])
+def test_download_reason_unknown_is_general(stderr):
+    assert download_reason(stderr) == FAILED_MESSAGE
+
+
+def test_download_reason_order_private_before_login_before_site_changed():
+    private_and_login = "ERROR: [youtube] a: Private video. Sign in if you've been granted access" + BUG_REPORT
+    assert download_reason(private_and_login) == REMOVED_MESSAGE
+    login_and_site = "ERROR: [youtube] a: Sign in to confirm you're not a bot. Unable to extract player" + BUG_REPORT
+    assert download_reason(login_and_site) == LOGIN_MESSAGE
+    network_and_site = "ERROR: [youtube] a: Unable to download webpage: <urlopen error timed out>" + BUG_REPORT
+    assert download_reason(network_and_site) == FAILED_MESSAGE  # being offline is not "the site changed"
+
+
+def test_download_reason_reads_the_error_lines_and_the_whole_text_when_there_are_none():
+    # With an ERROR line, a warning's login words are ignored; without one, the whole text is read
+    both = "WARNING: [x] Log in for access\nERROR: [x] Private video"
+    assert download_reason(both) == REMOVED_MESSAGE
+    assert download_reason("WARNING: [x] Log in for access") == LOGIN_MESSAGE
+
+
+def test_download_reason_never_returns_the_raw_text():
+    secret = "token=abc-secret-123"
+    for stderr in (f"ERROR: [x] {secret} Private video", f"ERROR: [x] {secret} Sign in", f"ERROR: [x] {secret}",
+                   f"ERROR: [x] Unable to extract {secret}", secret):
+        reason = download_reason(stderr)
+        assert reason in {FAILED_MESSAGE, REMOVED_MESSAGE, LOGIN_MESSAGE, SITE_CHANGED_MESSAGE}
+        assert secret not in reason
+
+
+def test_download_reason_ignores_the_pasted_link_inside_the_text():
+    # the link comes from a stranger: "removed" or "login" inside it must not pick a reason
+    stderr = "ERROR: [generic] Unsupported URL: https://example.org/video-has-been-removed?next=login&x=sign in"
+    assert download_reason(stderr) == FAILED_MESSAGE
+
+
+def test_download_reason_is_quick_on_large_text():
+    started = time.perf_counter()
+    assert download_reason("ERROR: [x] " + "a" * 2_000_000) == FAILED_MESSAGE
+    assert download_reason("\n".join("WARNING: [x] noise " * 20 for _ in range(5_000))) == FAILED_MESSAGE
+    for line in ("ERROR: [" + "a" * 2_000_000, "ERROR:" + " " * 2_000_000 + "[", "ERROR: [x] " + "a:" * 1_000_000,
+                 "ERROR: [x] " + "a" * 2_000_000 + ":", "[" * 500_000 + "ERROR: [x] a", "ERROR: [x] Unable to download "
+                 + "a" * 2_000_000):
+        assert download_reason(line) == FAILED_MESSAGE
+    assert time.perf_counter() - started < 3.0
+
+
+def test_the_failure_reason_comes_from_yt_dlps_error_text(tools, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [youtube] abc123: Private video. Sign in if you've been granted access")
+    assert failure(fetch_info, tools, URL) == ("download", REMOVED)
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [Instagram] a: You need to log in to access this content")
+    assert failure(fetch_info, tools, URL) == ("download", LOGIN)
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [TikTok] a: Unable to extract aweme detail info" + BUG_REPORT)
+    assert failure(fetch_info, tools, URL) == ("download", SITE_CHANGED)
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "")
+    assert failure(fetch_info, tools, URL) == ("download", FAILED)
+
+
+def test_a_failed_download_gives_the_reason_from_its_stderr_file(tools, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    for stderr, expected in [
+        ("ERROR: [youtube] abc123: Private video. Sign in if you've been granted access to this video. "
+         + COOKIES_HINT, REMOVED),
+        ("ERROR: [youtube] abc123: Video unavailable. This video has been removed by the uploader", REMOVED),
+        ("ERROR: [Instagram] a: You need to log in to access this content. " + COOKIES_HINT, LOGIN),
+        ("ERROR: [TikTok] a: Unable to extract aweme detail info" + BUG_REPORT, SITE_CHANGED),
+        ("ERROR: [youtube] abcloginxyz: Unable to extract player response" + BUG_REPORT, SITE_CHANGED),
+        (OFFLINE, FAILED),
+        ("", FAILED),
+    ]:
+        monkeypatch.setenv("FAKE_YTDLP_STDERR", stderr)
+        run_dir = tmp_path / f"run{len(stderr)}"
+        assert failure(download, tools, URL, run_dir, INFO) == ("download", expected), stderr
+
+
+def test_a_failed_download_without_a_readable_stderr_file_is_the_general_failure(tools, tmp_path, monkeypatch):
+    def nothing_written(on_line, alive):
+        pass
+
+    # the runner is replaced, so no error file is made
+    scripted(monkeypatch, nothing_written, result=proc.WatchedResult(1, False, False))
+    assert failure(download, tools, URL, tmp_path, INFO) == ("download", FAILED)
+    assert not (tmp_path / "ytdlp-download.err").exists()
+
+
+def test_a_failed_download_whose_stderr_file_cannot_be_read_is_the_general_failure(tools, tmp_path, monkeypatch):
+    def a_folder_in_the_files_place(on_line, alive):
+        (tmp_path / "ytdlp-download.err").mkdir()  # reading a folder as a file fails
+
+    scripted(monkeypatch, a_folder_in_the_files_place, result=proc.WatchedResult(1, False, False))
+    assert failure(download, tools, URL, tmp_path, INFO) == ("download", FAILED)
+
+
+def test_a_failed_download_reads_only_the_tail_of_a_big_stderr_file_and_any_bytes(tools, tmp_path, monkeypatch):
+    err = tmp_path / "ytdlp-download.err"
+    filler = b"WARNING: [youtube] x: retrying\n" * 5_000  # about 155 KB, more than the 64 KiB that is read
+    # the reason is on the last lines: it is found, and the garbage bytes before it do not stop the read
+    scripted(monkeypatch, lambda on_line, alive: err.write_bytes(
+        b"ERROR: [youtube] a: Private video\n" + filler + b"\xff\xfe\x80 ERROR: [x] a: Sign in to confirm\n"),
+        result=proc.WatchedResult(1, False, False))
+    assert failure(download, tools, URL, tmp_path, INFO) == ("download", LOGIN)
+    # a reason only in the first part, beyond the tail, is not read
+    scripted(monkeypatch, lambda on_line, alive: err.write_bytes(b"ERROR: [youtube] a: Private video\n" + filler),
+             result=proc.WatchedResult(1, False, False))
+    assert failure(download, tools, URL, tmp_path, INFO) == ("download", FAILED)
+
+
+def test_the_stderr_tail_is_64_kib(tmp_path):
+    err = tmp_path / "ytdlp-download.err"
+    err.write_bytes(b"a" * 100_000 + b"b" * 65_536)
+    assert download_module._stderr_tail(err) == "b" * 65_536
+    err.write_bytes(b"short")
+    assert download_module._stderr_tail(err) == "short"
+    assert download_module._stderr_tail(tmp_path / "missing.err") == ""
+
+
+@pytest.fixture
+def sleeps():
+    """A recording stand-in for the wait: nothing really sleeps."""
+    waited: list[float] = []
+    return waited
+
+
+def flaky(monkeypatch, tmp_path, times: int, stderr: str) -> Path:
+    """The fake fails its first ``times`` calls with ``stderr``; returns the file counting its calls."""
+    counter = tmp_path / "count.txt"
+    monkeypatch.setenv("FAKE_YTDLP_FAIL_TIMES", str(times))
+    monkeypatch.setenv("FAKE_YTDLP_COUNTER", str(counter))
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", stderr)
+    return counter
+
+
+def test_5xx_retried_once_then_filed(tools, calls, tmp_path, monkeypatch, sleeps):
+    counter = flaky(monkeypatch, tmp_path, 1, HTTP_503)
+    info = fetch_info(tools, URL, sleeps.append)
+    assert info == INFO
+    assert sleeps == [5]
+    assert len(calls()) == 2 and counter.read_text() == "2"
+    assert calls()[0] == calls()[1] == metadata_command(tools, URL)[len(tools.ytdlp):]
+
+
+def test_5xx_twice_fails(tools, calls, tmp_path, monkeypatch, sleeps):
+    flaky(monkeypatch, tmp_path, 5, HTTP_503)
+    assert failure(fetch_info, tools, URL, sleeps.append) == ("download", FAILED)
+    assert sleeps == [5] and len(calls()) == 2  # one retry, never a third call
+
+
+def test_5xx_second_answer_is_final_even_when_it_is_another_failure(tools, calls, tmp_path, monkeypatch, sleeps):
+    # the first call fails with a 502, the second with a private video: that one is the answer
+    counter = tmp_path / "count.txt"
+    monkeypatch.setenv("FAKE_YTDLP_FAIL_TIMES", "9")
+    monkeypatch.setenv("FAKE_YTDLP_COUNTER", str(counter))
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [x] HTTP Error 502: Bad Gateway")
+    outcomes = iter(["ERROR: [x] Private video"])
+
+    def change_the_answer(seconds):
+        sleeps.append(seconds)
+        monkeypatch.setenv("FAKE_YTDLP_STDERR", next(outcomes))
+
+    assert failure(fetch_info, tools, URL, change_the_answer) == ("download", REMOVED)
+    assert sleeps == [5] and len(calls()) == 2
+
+
+@pytest.mark.parametrize("stderr", [
+    "ERROR: [x] HTTP Error 500: Internal Server Error", "error: [x] http error 504: gateway timeout",
+])
+def test_every_5xx_wording_is_retried_case_insensitively(tools, tmp_path, monkeypatch, sleeps, stderr):
+    flaky(monkeypatch, tmp_path, 1, stderr)
+    assert fetch_info(tools, URL, sleeps.append) == INFO
+    assert sleeps == [5]
+
+
+def test_4xx_not_retried(tools, calls, tmp_path, monkeypatch, sleeps):
+    counter = flaky(monkeypatch, tmp_path, 1, HTTP_403)
+    assert failure(fetch_info, tools, URL, sleeps.append) == ("download", FAILED)
+    assert sleeps == [] and len(calls()) == 1 and counter.read_text() == "1"
+
+
+@pytest.mark.parametrize("stderr", [
+    "ERROR: [x] HTTP Error 404: Not Found", "ERROR: [x] HTTP Error 429: Too Many Requests",
+    "ERROR: [x] Private video", "", "ERROR: [x] HTTP Error 5xx", "ERROR: [x] error 503 happened",
+    "ERROR: [x] Service Unavailable 503",
+])
+def test_other_failures_are_not_retried(tools, calls, tmp_path, monkeypatch, sleeps, stderr):
+    flaky(monkeypatch, tmp_path, 1, stderr)
+    with pytest.raises(StepFailed):
+        fetch_info(tools, URL, sleeps.append)
+    assert sleeps == [] and len(calls()) == 1
+
+
+def test_a_missing_program_is_not_retried(tmp_path, sleeps):
+    gone = Tools(ytdlp=[str(tmp_path / "nope.exe")], buzz=[], ffprobe=[], hub_python=[])
+    assert failure(fetch_info, gone, URL, sleeps.append) == ("download", FAILED)
+    assert sleeps == []
+
+
+def test_a_success_is_not_retried(tools, calls, sleeps):
+    assert fetch_info(tools, URL, sleeps.append) == INFO
+    assert sleeps == [] and len(calls()) == 1
+
+
+def test_a_live_stream_after_a_retry_is_still_refused(tools, tmp_path, monkeypatch, sleeps):
+    flaky(monkeypatch, tmp_path, 1, HTTP_503)
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "live")
+    assert failure(fetch_info, tools, URL, sleeps.append) == ("download", LIVE)
+    assert sleeps == [5]
+
+
+def test_the_default_wait_is_the_real_sleep():
+    assert fetch_info.__defaults__ == (time.sleep,)
