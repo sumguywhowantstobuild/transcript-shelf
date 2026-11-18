@@ -15,6 +15,9 @@ FAKE_YTDLP_UPDATE_EXIT  the exit code of -U (default 0)
 FAKE_YTDLP_FAIL_FOR     a text; a link containing it behaves as in ``fail`` mode, others as in FAKE_YTDLP_MODE
 FAKE_YTDLP_LIVE_FOR     a text; a link containing it behaves as in ``live`` mode
 FAKE_YTDLP_ID_FROM_URL  when set, the video id is the last part of the link (one fake, many videos)
+FAKE_YTDLP_STDERR       the text a failing call writes to stderr (nothing otherwise), as UTF-8
+FAKE_YTDLP_FAIL_TIMES   with FAKE_YTDLP_COUNTER (a file this script keeps, counting the calls other than -U):
+                        the first N calls behave as in ``fail`` mode, the later ones as FAKE_YTDLP_MODE says
 """
 
 import json
@@ -47,7 +50,15 @@ def main(argv: list[str]) -> int:
         mode = "fail"
     if os.environ.get("FAKE_YTDLP_LIVE_FOR") and os.environ["FAKE_YTDLP_LIVE_FOR"] in url:
         mode = "live"
+    if os.environ.get("FAKE_YTDLP_FAIL_TIMES") and os.environ.get("FAKE_YTDLP_COUNTER"):
+        counter = Path(os.environ["FAKE_YTDLP_COUNTER"])
+        calls_so_far = int(counter.read_text(encoding="utf-8")) if counter.exists() else 0
+        counter.write_text(str(calls_so_far + 1), encoding="utf-8")
+        if calls_so_far < int(os.environ["FAKE_YTDLP_FAIL_TIMES"]):
+            mode = "fail"
     if mode == "fail":
+        sys.stderr.buffer.write(os.environ.get("FAKE_YTDLP_STDERR", "").encode("utf-8"))
+        sys.stderr.buffer.flush()
         return 1
     if mode == "live":
         return 0
