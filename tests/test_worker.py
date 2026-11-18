@@ -1,4 +1,4 @@
-"""The worker: one link from the line to a checked note in the transcripts repo, with fake yt-dlp, Buzz,
+"""The worker: one link from the line to a checked note in the transcripts repo, with fake yt-dlp, engine helper,
 FFprobe and checker. The failure tests also prove what a failure leaves behind: the audio kept, the repo untouched."""
 
 import hashlib
@@ -62,14 +62,14 @@ def repo(tmp_path):
 @pytest.fixture
 def settings(tmp_path, home, repo):
     return Settings(hub=tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe", transcripts=repo,
-                    transcripts_remote="", buzz=tmp_path / "Buzz.exe", ytdlp=tmp_path / "yt-dlp.exe",
-                    model_size="small", word_list="Claude Code.", home=home)
+                    transcripts_remote="", engine=tmp_path / "engine", ytdlp=tmp_path / "yt-dlp.exe",
+                    word_list="Claude Code.", home=home)
 
 
 @pytest.fixture
-def tools():
+def tools(tmp_path):
     return Tools(ytdlp=[sys.executable, str(FAKES / "fake_ytdlp.py")],
-                 buzz=[sys.executable, str(FAKES / "fake_buzz.py")],
+                 engine=[sys.executable, str(FAKES / "fake_engine.py")], engine_dir=tmp_path,
                  ffprobe=[sys.executable, str(FAKES / "fake_ffprobe.py")],
                  hub_python=[sys.executable, str(FAKES / "fake_checker.py")])
 
@@ -110,9 +110,10 @@ def ytdlp_calls(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def buzz_calls(tmp_path, monkeypatch):
-    log = tmp_path / "buzz.log"
-    monkeypatch.setenv("FAKE_BUZZ_LOG", str(log))
+def engine_calls(tmp_path, monkeypatch):
+    """What the fake engine was run with: ``argv`` is the audio, the out folder and the word list."""
+    log = tmp_path / "engine.log"
+    monkeypatch.setenv("FAKE_ENGINE_RECORD", str(log))
     return lambda: [json.loads(row) for row in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
 
 
@@ -178,7 +179,7 @@ def test_the_note_is_checked_as_it_will_be_filed(ctx, line, repo, tools, tmp_pat
     assert call["text"] == (repo / NOTE).read_text(encoding="utf-8")
 
 
-def test_duplicate_skips_download(ctx, line, repo, ytdlp_calls, buzz_calls):
+def test_duplicate_skips_download(ctx, line, repo, ytdlp_calls, engine_calls):
     process(start(line), ctx)
     before = (repo / NOTE).read_bytes()
     line.done(current(line).id)
@@ -187,7 +188,7 @@ def test_duplicate_skips_download(ctx, line, repo, ytdlp_calls, buzz_calls):
     assert outcome == Outcome("duplicate", repo / NOTE, f"Already filed as {NOTE}")
     new_calls = ytdlp_calls()[ytdlp_calls_before:]
     assert len(new_calls) == 1 and "-j" in new_calls[0]  # only the metadata call
-    assert len(buzz_calls()) == 1 and (repo / NOTE).read_bytes() == before and repo_files(repo) == [NOTE]
+    assert len(engine_calls()) == 1 and (repo / NOTE).read_bytes() == before and repo_files(repo) == [NOTE]
 
 
 def test_download_failure_leaves_hub_untouched(ctx, line, repo, monkeypatch):
@@ -197,12 +198,34 @@ def test_download_failure_leaves_hub_untouched(ctx, line, repo, monkeypatch):
     assert repo_files(repo) == []
 
 
-def test_buzz_failure_keeps_audio(ctx, line, repo, monkeypatch):
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "fail")
+def test_engine_failure_keeps_audio(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")
     step, message = failure(process, start(line), ctx)
     saved = current(line)
     assert step == "transcribe" and saved.audio in message
+    assert message.startswith("The transcriber did not finish (exit code 7).")
     assert Path(saved.audio).is_file() and repo_files(repo) == []
+
+
+@pytest.mark.parametrize("mode, message", [
+    ("exit30", "The graphics card could not be used."), ("exit31", "That audio could not be read.")])
+def test_the_helpers_own_failures_keep_audio_and_say_so(ctx, line, repo, monkeypatch, mode, message):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", mode)
+    step, text = failure(process, start(line), ctx)
+    assert (step, text) == ("transcribe", f"{message} The audio is kept at: {current(line).audio}")
+    assert Path(current(line).audio).is_file() and repo_files(repo) == []
+
+
+def test_the_worker_hands_the_engines_progress_to_the_window(ctx, line, repo):
+    heard: list = []
+    process(start(line), replace(ctx, on_progress=lambda at, of: heard.append((at, of))))
+    assert heard == [(4.0, 9.5), (9.5, 9.5)] and repo_files(repo) == [NOTE]
+
+
+def test_progress_is_ignored_when_nobody_listens(ctx, line, repo):
+    assert ctx.on_progress(1.0, 2.0) is None  # the default does nothing
+    process(start(line), ctx)
+    assert repo_files(repo) == [NOTE]
 
 
 def test_checker_rejection_not_written(ctx, line, repo, monkeypatch):
@@ -277,14 +300,14 @@ def test_each_step_is_saved_on_the_item(ctx, line, steps, monkeypatch):
     assert seen == [("download", "download"), ("transcribe", "transcribe"), ("check", "check"), ("write", "write")]
 
 
-def test_retry_reuses_kept_audio(ctx, line, repo, monkeypatch, ytdlp_calls, buzz_calls):
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "fail")
+def test_retry_reuses_kept_audio(ctx, line, repo, monkeypatch, ytdlp_calls, engine_calls):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")
     item = start(line)
     failure(process, item, ctx)
     first = current(line)
     line.fail(first.id, "transcribe", "x")
     assert line.add(LINK, "") == "requeued"
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "fail")
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")
     failure(process, line.next(), ctx)  # a second transcription failure
     second = current(line)
     assert second.run_dir == first.run_dir and second.audio == first.audio and Path(second.audio).is_file()
@@ -292,10 +315,10 @@ def test_retry_reuses_kept_audio(ctx, line, repo, monkeypatch, ytdlp_calls, buzz
     assert len(metadata_calls(ytdlp_calls())) == 2
     line.fail(second.id, "transcribe", "x")
     line.add(LINK, "")
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "ok")
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
     process(line.next(), ctx)  # the third attempt works with the kept audio
     assert len(downloads(ytdlp_calls())) == 1 and repo_files(repo) == [NOTE]
-    assert [Path(c["argv"][c["argv"].index("-d") + 1]).name for c in buzz_calls()] == ["buzz-1", "buzz-2", "buzz-3"]
+    assert [Path(c["argv"][1]).name for c in engine_calls()] == ["engine-1", "engine-2", "engine-3"]
 
 
 def test_partial_download_not_reused(ctx, line, home, ytdlp_calls):
@@ -346,34 +369,34 @@ def test_duration_from_ffprobe_when_missing(ctx, line, repo, monkeypatch, probe_
     assert front_matter(repo / NOTE)["duration_seconds"] == expected
 
 
-@pytest.mark.parametrize("mode", ["none", "two", "empty", "badbytes", "text"])
+@pytest.mark.parametrize("mode", ["nocaptions", "silence", "badbytes", "text"])
 def test_caption_failures_keep_audio_through_the_pipeline(ctx, line, repo, monkeypatch, mode):
-    monkeypatch.setenv("FAKE_BUZZ_MODE", mode)
-    monkeypatch.setenv("FAKE_BUZZ_SRT", "this is not a caption file")
+    monkeypatch.setenv("FAKE_ENGINE_MODE", mode)
+    monkeypatch.setenv("FAKE_ENGINE_SRT", "this is not a caption file")
     step, message = failure(process, start(line), ctx)
     saved = current(line)
     assert step == "transcribe" and Path(saved.audio).is_file()
     assert repo_files(repo) == []
 
 
-def test_retry_uses_a_fresh_buzz_folder(ctx, line, repo, monkeypatch, buzz_calls):
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "none")
+def test_retry_uses_a_fresh_engine_folder(ctx, line, repo, monkeypatch, engine_calls):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "nocaptions")
     failure(process, start(line), ctx)
     saved = current(line)
-    stale = Path(saved.run_dir) / "buzz-1"
+    stale = Path(saved.run_dir) / "engine-1"
     stale.mkdir(exist_ok=True)
-    (stale / "old.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nSTALE WORDS\n", encoding="utf-8")
+    (stale / "captions.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nSTALE WORDS\n", encoding="utf-8")
     line.fail(saved.id, "transcribe", "x")
     line.add(LINK, "")
-    monkeypatch.setenv("FAKE_BUZZ_MODE", "ok")
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
     process(line.next(), ctx)
     text = (repo / NOTE).read_text(encoding="utf-8")
     assert "STALE WORDS" not in text and "Hello and welcome." in text
-    assert Path(buzz_calls()[-1]["argv"][buzz_calls()[-1]["argv"].index("-d") + 1]).name == "buzz-2"
+    assert Path(engine_calls()[-1]["argv"][1]).name == "engine-2"
 
 
 def test_a_bug_in_a_step_fails_that_link_with_its_step(ctx, line, monkeypatch):
-    def boom(*args):
+    def boom(*args, **kwargs):
         raise RuntimeError("surprise")
 
     monkeypatch.setattr(worker, "transcribe", boom)
@@ -458,22 +481,22 @@ def test_failed_link_then_next_is_filed(ctx, line, repo, monkeypatch, env):
     assert front_matter(repo / "youtube/2026-11-02-a-talk-good.md")["video_id"] == "good"
 
 
-def test_link_added_while_buzz_runs_goes_next(ctx, line, repo, tmp_path, monkeypatch, buzz_calls):
-    started, release = tmp_path / "buzz-started", tmp_path / "buzz-release"
+def test_link_added_while_the_engine_runs_goes_next(ctx, line, repo, tmp_path, monkeypatch, engine_calls):
+    started, release = tmp_path / "engine-started", tmp_path / "engine-release"
     monkeypatch.setenv("FAKE_YTDLP_ID_FROM_URL", "1")
-    monkeypatch.setenv("FAKE_BUZZ_STARTED", str(started))
-    monkeypatch.setenv("FAKE_BUZZ_WAIT_FOR", str(release))
+    monkeypatch.setenv("FAKE_ENGINE_STARTED", str(started))
+    monkeypatch.setenv("FAKE_ENGINE_WAIT_FOR", str(release))
     line.add("https://example.com/v/first", "")
     finish = run_worker(ctx)
-    wait_for(started.exists)  # Buzz is working on the first link
-    assert line.add("https://example.com/v/second", "") == "added"  # the line takes links while Buzz runs
+    wait_for(started.exists)  # the engine is working on the first link
+    assert line.add("https://example.com/v/second", "") == "added"  # the line takes links while the engine runs
     assert line.add("https://example.com/v/third", "") == "added"
     snap = line.snapshot()
     assert snap.current.url.endswith("/first") and [i.url.rsplit("/", 1)[1] for i in snap.waiting] == ["second", "third"]
     release.write_text("go")
     wait_for(lambda: line.snapshot().done == 3)
     finish()
-    stems = [Path(c["argv"][-1]).stem for c in buzz_calls()]
+    stems = [Path(c["argv"][0]).stem for c in engine_calls()]
     assert [s.split("-", 1)[1] for s in stems] == ["first", "second", "third"]  # in the order they were added
 
 

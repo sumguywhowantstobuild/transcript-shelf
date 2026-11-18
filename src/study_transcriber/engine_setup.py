@@ -626,6 +626,11 @@ def main() -> int:
         print(f"Could not set up the clean-up of programs the setup starts ({error}).")
         return 1
     home = settings.home_dir(os.environ)
+    try:
+        engine = settings.load_settings(home, os.environ).engine
+    except settings.SettingsError as error:  # the same message the tool's start gives
+        print(error)
+        return 1
     last_download = [None]
 
     def report(step: SetupStep) -> None:
@@ -636,7 +641,7 @@ def main() -> int:
             last_download[0] = now
         print(format_step(step), flush=True)
 
-    result = setup_engine(home, home / "engine", report, LockReservation(home))
+    result = setup_engine(home, engine, report, LockReservation(home))
     print(result.message, flush=True)
     return 0 if result.ok else 1
 

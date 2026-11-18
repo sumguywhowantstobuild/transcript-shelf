@@ -5,6 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from study_transcriber import resources
+from study_transcriber.engine_setup import engine_problem
 from study_transcriber.settings import Settings
 
 Which = Callable[[str], str | None]
@@ -15,7 +17,8 @@ class Tools:
     """Command prefixes, so a test can pass ``[sys.executable, fake_script]`` for a program."""
 
     ytdlp: list[str]
-    buzz: list[str]
+    engine: list[str]  # the helper's command prefix: [<engine>\python\python.exe, "-I", <helper path>]
+    engine_dir: Path  # the engine folder: the helper's working folder, and where libs\ is for PATH
     ffprobe: list[str]
     hub_python: list[str]
 
@@ -29,14 +32,16 @@ class StartupReport:
 def tools_from(settings: Settings, which: Which = shutil.which) -> Tools:
     return Tools(
         ytdlp=[str(settings.ytdlp)],
-        buzz=[str(settings.buzz)],
+        engine=[str(settings.engine / "python" / "python.exe"), "-I", str(resources.path("engine_helper.py"))],
+        engine_dir=settings.engine,
         ffprobe=[which("ffprobe") or "ffprobe"],
         hub_python=[str(settings.hub_python)],
     )
 
 
 def check_tools(settings: Settings, which: Which = shutil.which) -> StartupReport:
-    """FFmpeg, FFprobe, yt-dlp and Buzz must be found; Deno only matters for YouTube."""
+    """FFmpeg, FFprobe, yt-dlp and the speech engine must be found (the engine as its setup left it, by
+    ``engine_problem``); Deno only matters for YouTube."""
     blocking: list[str] = []
     if not which("ffmpeg"):
         blocking.append("FFmpeg is not installed.")
@@ -44,8 +49,9 @@ def check_tools(settings: Settings, which: Which = shutil.which) -> StartupRepor
         blocking.append("FFprobe is not installed.")
     if not _found(settings.ytdlp, which):
         blocking.append(f"yt-dlp was not found at {settings.ytdlp}.")
-    if not _found(settings.buzz, which):
-        blocking.append(f"Buzz was not found at {settings.buzz}.")
+    problem = engine_problem(settings.engine)
+    if problem is not None:
+        blocking.append(problem)
     warnings = [] if which("deno") else ["YouTube links may fail: Deno is not installed"]
     return StartupReport(blocking, warnings)
 

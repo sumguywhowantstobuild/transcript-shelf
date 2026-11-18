@@ -1,3 +1,4 @@
+import re
 import threading
 
 import pytest
@@ -57,7 +58,7 @@ class FakeClock:
     def sleep(self, s): self.t += s
 
 
-def test_the_worker_step_shows_in_the_window_with_its_estimate():
+def test_the_worker_step_shows_in_the_window_with_the_videos_length():
     box = ProgressBox(); clock = FakeClock(); clock.t = 100.0
     step_reporter(box, clock)("transcribe", 84)
     assert box.get() == Progress("transcribe", 100.0, 84)
@@ -80,8 +81,58 @@ def test_window_shows_the_worker_messages_once_and_the_step_it_is_on():
     box.set(Progress("transcribe", 0.0, 840)); box.say("Filed youtube/x.md")
     term = FakeTerminal("quit\r")
     window_loop(term, ln, box, clock=clock, sleep=clock.sleep)
-    assert "transcribe" in term.drawn[0] and "left" in term.drawn[0] and "Filed youtube/x.md" in term.drawn[0]
+    assert "  transcribe, 0:00, getting ready" in term.drawn[0] and "Filed youtube/x.md" in term.drawn[0]
     assert box.take_messages() == []
+
+
+def test_window_shows_at_of_and_getting_ready():
+    ln = MemoryLine(); clock = FakeClock(); box = ProgressBox()
+    ln.add("https://a", ""); ln.next()
+    box.set(Progress("transcribe", 0.0, 886))
+    term = FakeTerminal("")
+    stages = []
+
+    def sleep(s):
+        clock.sleep(s)
+        if clock.t > 42 and not stages:  # the first line from the helper arrives
+            stages.append("first")
+            box.set_progress(563.4, 886.9)
+        if clock.t > 44:
+            raise Stop
+
+    try:
+        window_loop(term, ln, box, clock=clock, sleep=sleep)
+    except Stop:
+        pass
+    assert "  transcribe, 0:00, getting ready" in term.drawn[0]
+    assert re.search(r"  transcribe, 0:4[2-4], at 9:23 of 14:46", term.drawn[-1]) and "getting ready" not in term.drawn[-1]
+
+
+def test_the_box_keeps_the_position_only_while_a_transcription_is_the_step():
+    box = ProgressBox()
+    box.set_progress(5.0, 10.0)  # nothing in progress: nothing to attach it to
+    assert box.get() is None
+    box.set(Progress("download", 1.0, None))
+    box.set_progress(5.0, 10.0)  # a download is not a transcription
+    assert box.get() == Progress("download", 1.0, None)
+    box.set(Progress("transcribe", 2.0, 84))
+    box.set_progress(5.0, 10.0)
+    assert box.get() == Progress("transcribe", 2.0, 84, None, 5.0, 10.0)
+    box.set_progress(9.5, 10.0)
+    assert box.get() == Progress("transcribe", 2.0, 84, None, 9.5, 10.0)
+    box.set(Progress("check", 3.0, None))
+    box.set_progress(10.0, 10.0)  # a late line from a finished transcription is not shown against the next step
+    assert box.get() == Progress("check", 3.0, None)
+    step_reporter(box, FakeClock())("transcribe", 84)
+    assert box.get().at is None and box.get().of is None  # a new transcription starts as "getting ready"
+
+
+def test_main_hands_the_worker_the_box_for_the_position(start, monkeypatch):
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
+    assert main([]) == 0 and start.worker_started.wait(2) is True
+    start.box.set(Progress("transcribe", 0.0, None))
+    start.context.on_progress(12.5, 60.0)
+    assert start.box.get().at == 12.5 and start.box.get().of == 60.0
 
 
 class FakeTerminal:
@@ -213,11 +264,12 @@ def test_main_with_a_missing_program_blocks_links_and_leaves_the_worker_off(star
     saved.add("https://saved", "")
     saved.close()
     monkeypatch.setattr(app, "check_tools",
-                        lambda settings, which: StartupReport(["Buzz was not found at X."], ["Deno is not installed"]))
+                        lambda settings, which: StartupReport(["The speech engine is not set up. Run the engine setup."],
+                                                              ["Deno is not installed"]))
     assert main([]) == 0
     assert start.window["blocked"] is True and start.worker_started.wait(0.3) is False
     shown = start.window["start_messages"]
-    assert shown[-1] == "Buzz was not found at X." and "Deno is not installed" in shown
+    assert shown[-1] == "The speech engine is not set up. Run the engine setup." and "Deno is not installed" in shown
     again, _ = open_line(tmp_path / "line.db")
     assert [i.url for i in again.snapshot().waiting] == ["https://saved"]  # still saved
     again.close()

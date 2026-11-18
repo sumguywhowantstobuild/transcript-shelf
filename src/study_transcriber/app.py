@@ -70,6 +70,13 @@ class ProgressBox:
             if self._progress is not None and self._progress.step == "download":
                 self._progress = replace(self._progress, downloaded_bytes=count)
 
+    def set_progress(self, at: float, of: float) -> None:
+        """How far through the audio the engine says it is, and the audio's length. Kept only while a transcription
+        is the step on show, for the same reason as ``set_bytes``."""
+        with self._lock:
+            if self._progress is not None and self._progress.step == "transcribe":
+                self._progress = replace(self._progress, at=at, of=of)
+
     def say(self, message: str) -> None:
         with self._lock:
             self._messages.append(message)
@@ -81,8 +88,8 @@ class ProgressBox:
 
 
 def step_reporter(box: ProgressBox, clock: Callable[[], float] = time.monotonic) -> Callable[[str, int | None], None]:
-    """The worker's ``on_step``: the window shows the step, how long it has run, and for transcribing the
-    estimate from the video's length."""
+    """The worker's ``on_step``: the window shows the step and how long it has run. A download's byte count and a
+    transcription's position arrive separately (``set_bytes``, ``set_progress``), so a new step starts without them."""
     return lambda step, seconds: box.set(Progress(step, clock(), seconds))
 
 
@@ -184,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if not blocking:  # links already in the line stay saved and wait for a start that works
                 ctx = Context(settings, tools, line, date.today, step_reporter(box), say=box.say,
-                              backup=box.set_backup, on_bytes=box.set_bytes)
+                              backup=box.set_backup, on_bytes=box.set_bytes, on_progress=box.set_progress)
                 threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()
             window_loop(term, line, box, start_messages=start_messages, blocked=bool(blocking))
         except KeyboardInterrupt:

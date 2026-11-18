@@ -981,6 +981,26 @@ def test_main_prints_each_step_and_the_message_and_exits_0(env, monkeypatch, cap
     assert isinstance(seen["reserve"], engine_setup.LockReservation)
 
 
+def test_main_builds_in_the_engine_folder_the_settings_name(env, monkeypatch, capsys):
+    seen = {}
+    elsewhere = env.tmp / "elsewhere" / "speech engine"
+    (env.home / "settings.env").write_text(f"ENGINE_PATH={elsewhere}\n", encoding="utf-8")
+    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(env.home))
+    monkeypatch.setattr(engine_setup, "setup_engine",
+                        lambda home, engine, report, reserve, **k: seen.update(engine=engine) or SetupResult(True, DONE))
+    assert engine_setup.main() == 0 and seen["engine"] == elsewhere
+
+
+def test_main_stops_with_the_settings_message_on_a_bad_settings_file(env, monkeypatch, capsys):
+    (env.home / "settings.env").write_text("BUZZ_PATH=C:\\old\n", encoding="utf-8")
+    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(env.home))
+    started = []
+    monkeypatch.setattr(engine_setup, "setup_engine", lambda *a, **k: started.append(1))
+    assert engine_setup.main() == 1 and started == []
+    assert capsys.readouterr().out.strip() == ("settings.env line 1 has BUZZ_PATH, which is no longer used: "
+                                               "the tool no longer uses Buzz. Remove that line.")
+
+
 def test_main_exits_1_with_the_reason_when_the_tool_is_open(holder, monkeypatch, capsys):
     monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(holder))
     assert engine_setup.main() == 1

@@ -48,7 +48,7 @@ INFO = VideoInfo("youtube", "abc123", "A talk", "A speaker", 84, URL, False)
 
 @pytest.fixture
 def tools():
-    return Tools(ytdlp=[sys.executable, str(FAKES / "fake_ytdlp.py")], buzz=["buzz"],
+    return Tools(ytdlp=[sys.executable, str(FAKES / "fake_ytdlp.py")], engine=["engine"], engine_dir=Path("engine"),
                  ffprobe=[sys.executable, str(FAKES / "fake_ffprobe.py")], hub_python=["python"])
 
 
@@ -140,7 +140,7 @@ def test_update_failure_ignored(tools, calls, monkeypatch):
 
 
 def test_update_ignores_a_missing_program():
-    update_ytdlp(Tools(ytdlp=[r"C:\no\such\yt-dlp.exe"], buzz=[], ffprobe=[], hub_python=[]))
+    update_ytdlp(Tools(ytdlp=[r"C:\no\such\yt-dlp.exe"], engine=[], engine_dir=Path("engine"), ffprobe=[], hub_python=[]))
 
 
 def test_parse_metadata_reads_the_fields():
@@ -217,7 +217,7 @@ def test_download_failure_message(tools, tmp_path, monkeypatch):
 
 
 def test_a_missing_ytdlp_is_a_download_failure(tmp_path):
-    gone = Tools(ytdlp=[str(tmp_path / "nope.exe")], buzz=[], ffprobe=[], hub_python=[])
+    gone = Tools(ytdlp=[str(tmp_path / "nope.exe")], engine=[], engine_dir=tmp_path, ffprobe=[], hub_python=[])
     assert failure(fetch_info, gone, URL) == ("download", FAILED)
     assert failure(download, gone, URL, tmp_path, INFO) == ("download", FAILED)
 
@@ -511,7 +511,7 @@ def test_probe_duration(tools, tmp_path, monkeypatch):
 
 
 def test_probe_duration_with_a_missing_program(tmp_path):
-    gone = Tools(ytdlp=[], buzz=[], ffprobe=[str(tmp_path / "nope.exe")], hub_python=[])
+    gone = Tools(ytdlp=[], engine=[], engine_dir=tmp_path, ffprobe=[str(tmp_path / "nope.exe")], hub_python=[])
     assert probe_duration(gone, tmp_path / "a.mp3") is None
 
 
@@ -856,7 +856,7 @@ def test_other_failures_are_not_retried(tools, calls, tmp_path, monkeypatch, sle
 
 
 def test_a_missing_program_is_not_retried(tmp_path, sleeps):
-    gone = Tools(ytdlp=[str(tmp_path / "nope.exe")], buzz=[], ffprobe=[], hub_python=[])
+    gone = Tools(ytdlp=[str(tmp_path / "nope.exe")], engine=[], engine_dir=tmp_path, ffprobe=[], hub_python=[])
     assert failure(fetch_info, gone, URL, sleeps.append) == ("download", FAILED)
     assert sleeps == []
 

@@ -1,4 +1,4 @@
-"""Buzz and its captions: the command, the transcribe step, and reading the ``.srt`` it writes.
+"""The transcriber and its captions: the helper's command, the transcribe step, and reading the ``.srt`` it writes.
 
 The captions are made from strangers' audio, so ``parse_srt`` accepts only the shapes a real caption
 file has and gives back either cues, ``NoSpeech`` (no cue at all) or ``DamagedCaptions``, nothing
@@ -11,19 +11,30 @@ skipped. Lines are cut only at ``\\n``, ``\\r\\n`` and ``\\r``, and each line is
 time taken grows in step with the size of the file.
 """
 
+import json
+import math
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from study_transcriber.download import StepFailed
-from study_transcriber.proc import run
+from study_transcriber.proc import run_watched
 from study_transcriber.settings import Settings
 from study_transcriber.startup import Tools
 
+ENGINE_STALL_SECONDS = 600  # no new caption for this long and the helper is stopped (design 2026-11-02)
+CAPTIONS_NAME = "captions.srt"  # what the helper renames its finished ``.part`` file to
+_STDERR_NAME = "engine.err"  # the helper's stderr, kept in the out dir for diagnosis; never shown
+_MAX_PROGRESS_LINE = 200  # a progress line is about 40 characters; a longer line is not one
+_GRAPHICS_EXIT_CODE = 30  # the helper's exit codes (engine_helper.EXIT_ENGINE, EXIT_AUDIO)
+_AUDIO_EXIT_CODE = 31
 NO_SPEECH_MESSAGE = "No speech was found in that audio."
-DAMAGED_MESSAGE = "The captions Buzz wrote are damaged, so part of the text would be missing."
+DAMAGED_MESSAGE = "The captions the transcriber wrote are damaged, so part of the text would be missing."
+STALL_MESSAGE = "No new text for {minutes}, so the run was stopped."
+UNSTOPPABLE_MESSAGE = ("The stuck run could not be stopped. Close this window and open it again; "
+                       "if links still fail, restart the laptop.")
 _EMPTY = "empty"  # what ``_cue`` says about a block with a time line and no text
 _DAMAGED = "damaged"
 _MAX_NUMBER_DIGITS = 12
@@ -54,48 +65,109 @@ class Cue:
     text: str
 
 
-def buzz_command(tools: Tools, audio: Path, out_dir: Path, model_size: str, word_list: str) -> list[str]:
-    return [*tools.buzz, "add", "--task", "transcribe", "--model-type", "fasterwhisper", "--model-size",
-            model_size, "--srt", "--prompt", word_list, "-d", str(out_dir), "--hide-gui", str(audio)]
+def engine_command(tools: Tools, audio: Path, out_dir: Path, word_list: str) -> list[str]:
+    """The helper's command: its prefix (the engine's own Python, ``-I``, the helper) and then the three
+    positional arguments it reads (``engine_helper.parse_args``). Run it with ``engine_dir`` as the working folder."""
+    return [*tools.engine, str(audio), str(out_dir), word_list]
 
 
-def buzz_env(base: Mapping[str, str]) -> dict[str, str]:
-    """A copy of ``base`` with Buzz's telemetry off, for Buzz's process only."""
-    return {**base, "BUZZ_DISABLE_TELEMETRY": "true"}
+def engine_env(base: Mapping[str, str], engine_dir: Path) -> dict[str, str]:
+    """A copy of ``base`` for the helper's process only: the engine's ``libs`` first on ``PATH`` (so its CUDA
+    libraries are the ones that load), and the engine's network and telemetry switches off."""
+    env = dict(base)
+    path_name = next((name for name in env if name.upper() == "PATH"), "PATH")  # Windows spells it any way
+    env[path_name] = os.pathsep.join(part for part in (str(engine_dir / "libs"), env.get(path_name, "")) if part)
+    env["HF_HUB_OFFLINE"] = "1"
+    env["ORT_DISABLE_TELEMETRY"] = "1"
+    return env
 
 
-def transcribe(tools: Tools, settings: Settings, audio: Path, out_dir: Path) -> list[Cue]:
-    """Run Buzz on ``audio`` and read the captions it writes into ``out_dir``, which must be a new or
-    empty folder so that the one ``.srt`` in it is this run's. Buzz has no time limit here. Every failure
-    is a ``StepFailed("transcribe", ...)`` that says where the audio is kept; no speech is ``NoSpeech``."""
+def progress_value(line: str) -> tuple[float, float] | None:
+    """``(at, of)`` from one line the helper printed, or None when the line is anything else. Only a JSON object
+    with exactly the keys ``at`` and ``of``, each a number (not a bool), finite and not negative, counts; a line
+    over 200 characters is never read."""
+    if len(line) > _MAX_PROGRESS_LINE:
+        return None
+    try:
+        data = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or data.keys() != {"at", "of"}:
+        return None
+    at, of = data["at"], data["of"]
+    if type(at) not in (int, float) or type(of) not in (int, float):
+        return None
+    try:
+        at, of = float(at), float(of)
+    except OverflowError:
+        return None
+    if not (math.isfinite(at) and math.isfinite(of)) or at < 0 or of < 0:
+        return None
+    return at, of
+
+
+def _ignore_progress(at: float, of: float) -> None:
+    pass
+
+
+def transcribe(tools: Tools, settings: Settings, audio: Path, out_dir: Path,
+               on_progress: Callable[[float, float], None] = _ignore_progress,
+               stall_seconds: float = ENGINE_STALL_SECONDS, **watch) -> list[Cue]:
+    """Run the engine helper on ``audio`` and read the ``captions.srt`` it writes into ``out_dir``, which must be a
+    new or empty folder so that the file in it is this run's. The helper prints one progress line per caption;
+    ``on_progress(at, of)`` hears each line that moves forward (``at`` bigger than the last one heard), and a run
+    with no such line for ``stall_seconds`` is stopped, children included (``watch`` passes ``clock``, ``tick`` and
+    ``kill_wait`` on to the runner; tests use it). Every failure is a ``StepFailed("transcribe", ...)`` that says
+    where the audio is kept; no speech is ``NoSpeech``. What the helper says on stderr stays in ``out_dir``."""
     kept = f"The audio is kept at: {audio}"
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         occupied = any(out_dir.iterdir())
     except OSError:
-        raise StepFailed("transcribe", f"The folder for Buzz's captions could not be used. {kept}") from None
+        raise StepFailed("transcribe", f"The folder for the transcriber's captions could not be used. {kept}") from None
     if occupied:
-        raise StepFailed("transcribe", f"The folder for Buzz's captions is not empty. {kept}")
+        raise StepFailed("transcribe", f"The folder for the transcriber's captions is not empty. {kept}")
+    last_at: list[float] = []  # the last ``at`` accepted, once there is one
+
+    def on_line(line: str) -> bool:
+        value = progress_value(line)
+        if value is None or (last_at and value[0] <= last_at[0]):
+            return False
+        last_at[:] = [value[0]]
+        on_progress(*value)
+        return True
+
     try:
-        result = run(buzz_command(tools, audio, out_dir, settings.model_size, settings.word_list),
-                     env=buzz_env(os.environ))
+        result = run_watched(engine_command(tools, audio, out_dir, settings.word_list),
+                             engine_env(os.environ, tools.engine_dir), tools.engine_dir, out_dir / _STDERR_NAME,
+                             on_line, stall_seconds, **watch)
     except OSError:
-        raise StepFailed("transcribe", f"Buzz could not be started. {kept}") from None
+        raise StepFailed("transcribe", f"The transcriber could not be started. {kept}") from None
+    if result.unstoppable:
+        raise StepFailed("transcribe", f"{UNSTOPPABLE_MESSAGE} {kept}")
+    if result.stalled:
+        minutes = int(stall_seconds // 60)
+        raise StepFailed("transcribe", f"{STALL_MESSAGE.format(minutes=_minutes(minutes))} {kept}")
+    if result.code == _GRAPHICS_EXIT_CODE:
+        raise StepFailed("transcribe", f"The graphics card could not be used. {kept}")
+    if result.code == _AUDIO_EXIT_CODE:
+        raise StepFailed("transcribe", f"That audio could not be read. {kept}")
     if result.code != 0:
-        raise StepFailed("transcribe", f"Buzz did not finish (exit code {result.code}). {kept}")
+        raise StepFailed("transcribe", f"The transcriber did not finish (exit code {result.code}). {kept}")
     try:
-        files = [path for path in out_dir.iterdir() if path.suffix.lower() == ".srt" and path.is_file()]
-        if len(files) != 1:
-            raise StepFailed("transcribe", f"Buzz wrote {len(files)} caption files, not 1. {kept}")
-        text = files[0].read_text(encoding="utf-8")  # strict: a bad byte is a failure, not a changed word
+        text = (out_dir / CAPTIONS_NAME).read_text(encoding="utf-8")  # strict: a bad byte is a failure, not a changed word
     except (OSError, UnicodeDecodeError):
-        raise StepFailed("transcribe", f"Buzz wrote captions that could not be read. {kept}") from None
+        raise StepFailed("transcribe", f"The transcriber finished without readable captions. {kept}") from None
     try:
         return parse_srt(text)
     except NoSpeech as error:
         raise NoSpeech(f"{error.message} {kept}") from None
     except DamagedCaptions as error:
         raise DamagedCaptions(f"{error.message} {kept}") from None
+
+
+def _minutes(count: int) -> str:
+    return f"{count} minute" + ("" if count == 1 else "s")
 
 
 def parse_srt(text: str) -> list[Cue]:

@@ -24,7 +24,7 @@ TODAY = date(2026, 11, 2)
 
 @pytest.fixture
 def tools():
-    return Tools(ytdlp=["yt-dlp"], buzz=["buzz"], ffprobe=["ffprobe"],
+    return Tools(ytdlp=["yt-dlp"], engine=["engine"], engine_dir=Path("engine"), ffprobe=["ffprobe"],
                  hub_python=[sys.executable, str(FAKES / "fake_checker.py")])
 
 
@@ -43,8 +43,8 @@ def git_init(path: Path) -> Path:
 
 def make_settings(tmp_path: Path, transcripts: Path, hub_dir: Path | None = None) -> Settings:
     return Settings(hub=hub_dir or tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe",
-                    transcripts=transcripts, transcripts_remote="", buzz=tmp_path / "Buzz.exe",
-                    ytdlp=tmp_path / "yt-dlp.exe", model_size="small", word_list="Python.", home=tmp_path)
+                    transcripts=transcripts, transcripts_remote="", engine=tmp_path / "engine",
+                    ytdlp=tmp_path / "yt-dlp.exe", word_list="Python.", home=tmp_path)
 
 
 def info(**changes) -> VideoInfo:
@@ -156,7 +156,8 @@ def test_check_fails_closed_on_anything_but_a_clean_pass_or_a_list(tools, tmp_pa
 
 
 def test_check_fails_closed_when_the_program_cannot_start(tmp_path):
-    tools = Tools(ytdlp=["y"], buzz=["b"], ffprobe=["f"], hub_python=[str(tmp_path / "no-such-python.exe")])
+    tools = Tools(ytdlp=["y"], engine=["e"], engine_dir=tmp_path, ffprobe=["f"],
+                  hub_python=[str(tmp_path / "no-such-python.exe")])
     (line,) = run_check(tools, tmp_path)
     assert line.startswith("the hub's check could not run: ")
 
@@ -293,7 +294,8 @@ def test_real_hub_accepts_rendered_note(tmp_path):
     if not (hub_dir / "_meta" / "scripts" / "check_note.py").is_file():
         pytest.skip("notes hub not found")
     python = Path(os.environ.get("HUB_PYTHON") or hub_dir / ".venv" / "Scripts" / "python.exe")
-    real = Tools(ytdlp=["y"], buzz=["b"], ffprobe=["f"], hub_python=[str(python) if python.is_file() else sys.executable])
+    real = Tools(ytdlp=["y"], engine=["e"], engine_dir=tmp_path, ffprobe=["f"],
+                 hub_python=[str(python) if python.is_file() else sys.executable])
     video = info(platform="tiktok", video_id="7696244076152229151", title='say "hi" ![p](https://e.invalid/p.png)',
                  page_url="https://www.tiktok.com/@c/video/7696244076152229151")
     text = note_for(video, ["python", "n8n"])

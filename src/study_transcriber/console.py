@@ -36,7 +36,6 @@ _ALT_NAVIGATION = "".join(chr(c) for c in range(0x97, 0xA4))
 _GRAVE_CODES = frozenset(_PLAIN_CODES + _CTRL_NAVIGATION + _MODIFIED_F11_F12)
 _NUL_CODES = _GRAVE_CODES | frozenset(_MODIFIED_F1_TO_F10 + _ALT_NAVIGATION)
 _MAX_LISTED = 4  # links listed under Waiting and under Failed; the rest are counted
-_ESTIMATE_SPEED = 28  # Buzz "small" transcribes about 28 times real time on this laptop
 
 
 class LineEditor:
@@ -91,13 +90,8 @@ class Progress:
     started: float
     duration_seconds: int | None
     downloaded_bytes: int | None = None  # how much a download has fetched so far, once it has said
-
-
-def estimate_left(progress: Progress, now: float) -> float | None:
-    """Seconds of transcribing left, never below 0; None when there is no estimate (download)."""
-    if progress.step != "transcribe" or progress.duration_seconds is None:
-        return None
-    return max(0, progress.duration_seconds / _ESTIMATE_SPEED - (now - progress.started))
+    at: float | None = None  # how far through the audio the engine says it is (seconds), once a line has come
+    of: float | None = None  # the audio's length (seconds) as the engine reports it
 
 
 def _clean(text: str) -> str:
@@ -119,12 +113,14 @@ def _clock(seconds: float) -> str:
     return f"{hours}:{minutes:02}:{secs:02}" if hours else f"{minutes}:{secs:02}"
 
 
-def _left_text(left: float) -> str:
-    if left < 1:
-        return "almost done"
-    if left < 120:
-        return f"about {round(left)} s left"
-    return f"about {round(left / 60)} min left"
+def _position(progress: Progress) -> str:
+    """What the engine has said about a transcription: ``at 9:23 of 14:46`` (``at 9:23`` when it gave no length),
+    or ``getting ready`` before its first line. Only what is known is shown."""
+    if progress.at is None:
+        return "getting ready"
+    if not progress.of:
+        return f"at {_clock(progress.at)}"
+    return f"at {_clock(progress.at)} of {_clock(progress.of)}"
 
 
 def _label(item: Item) -> str:
@@ -154,9 +150,8 @@ def render(snap: Snapshot, progress: Progress | None, messages: list[str],
             detail += f", {_clock(now - progress.started)}"
             if progress.step == "download" and progress.downloaded_bytes is not None:
                 detail += f", {progress.downloaded_bytes / 1_000_000:.1f} MB so far"
-            left = estimate_left(progress, now)
-            if left is not None:
-                detail += f", {_left_text(left)}"
+            if progress.step == "transcribe":
+                detail += f", {_position(progress)}"
         lines.append(detail)
     lines += _listing("Waiting", snap.waiting, _label)
     lines += _listing("Failed", snap.failed, lambda i: f"{i.url} - {i.step}: {i.message}")

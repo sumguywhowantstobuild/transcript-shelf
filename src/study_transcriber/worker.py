@@ -55,6 +55,7 @@ class Context:
     backup: Callable[[int], None] = _ignore  # commits GitHub does not have yet, after each push attempt
     git: Callable[..., Result] = run  # replaced in tests
     on_bytes: Callable[[int], None] = _ignore  # bytes the download has fetched so far, each time it grows
+    on_progress: Callable[[float, float], None] = _ignore  # how far through the audio the engine is, and its length
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,7 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
         info = replace(info, duration_seconds=probe_duration(tools, audio))
 
     step("transcribe", info.duration_seconds or None)
-    cues = transcribe(tools, settings, audio, run_dir / f"buzz-{item.attempts}")
+    cues = transcribe(tools, settings, audio, run_dir / f"engine-{item.attempts}", on_progress=ctx.on_progress)
     paragraphs = group(cues)
     today = ctx.today()
     rel = note_rel(info, today)
