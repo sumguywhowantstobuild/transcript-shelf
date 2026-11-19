@@ -57,6 +57,8 @@ class Context:
     git: Callable[..., Result] = run  # replaced in tests
     on_bytes: Callable[[int], None] = _ignore  # bytes the download has fetched so far, each time it grows
     on_progress: Callable[[float, float], None] = _ignore  # how far through the audio the engine is, and its length
+    on_info: Callable[[str, str], None] = _ignore  # (title, platform) right after the details, before the duplicate check
+    on_failed: Callable[[str, str, str], None] = _ignore  # (url, step, message), right after the line records it
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,9 @@ class Outcome:
     kind: str  # "filed" or "duplicate"
     note: Path | None
     message: str
+    title: str = ""
+    platform: str = ""
+    tags: tuple[str, ...] = ()  # the note's subject tags; () for a duplicate
 
 
 def process(item: Item, ctx: Context) -> Outcome:
@@ -91,9 +96,11 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     if problem:
         raise StepFailed("download", problem)
     info = fetch_info(tools, item.url)
+    ctx.on_info(info.title, info.platform)
     existing = find_existing(repo, info.platform, info.video_id)
     if existing is not None:
-        return Outcome("duplicate", existing, f"Already filed as {existing.relative_to(repo).as_posix()}")
+        return Outcome("duplicate", existing, f"Already filed as {existing.relative_to(repo).as_posix()}",
+                       info.title, info.platform)
     audio, run_dir = _audio(item, ctx, info)
     if info.duration_seconds is None:
         info = replace(info, duration_seconds=probe_duration(tools, audio))
@@ -103,7 +110,8 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     paragraphs = group(cues)
     today = ctx.today()
     rel = note_rel(info, today)
-    text = render_note(info, tags_from_text(item.topic), paragraphs, today, item.url)
+    tags = tags_from_text(item.topic)
+    text = render_note(info, tags, paragraphs, today, item.url)
 
     step("check")
     problems = check_note(rel, text)
@@ -122,7 +130,7 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     # In the same step as the write, so a note on disk has its row. (A crash between the two lines leaves one
     # note uncommitted but safe; parked in the design amendment.)
     ctx.line.outbox_add(rel, hashlib.sha256(text.encode("utf-8")).hexdigest())
-    return Outcome("filed", repo / rel, f"Filed {rel}")
+    return Outcome("filed", repo / rel, f"Filed {rel}", info.title, info.platform, tuple(tags))
 
 
 def _audio(item: Item, ctx: Context, info: VideoInfo) -> tuple[Path, Path]:
@@ -176,6 +184,7 @@ def work_one(ctx: Context, finished: Callable[[Outcome | None], None]) -> bool:
         outcome = process(item, ctx)
     except StepFailed as failure:
         ctx.line.fail(item.id, failure.step, failure.message)
+        ctx.on_failed(item.url, failure.step, failure.message)
         finished(None)
     else:
         ctx.line.done(item.id)

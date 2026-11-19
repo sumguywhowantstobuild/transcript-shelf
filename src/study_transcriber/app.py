@@ -1,203 +1,109 @@
-"""The window: reads pasted and typed lines, shows the line, and starts the worker (``worker.py``).
+"""The desktop app: start-up, the worker thread and the window (``window.py``).
 
-The loop logic is kept apart from the real console (``handle_lines`` and ``window_loop`` take what they
-need as arguments) so it is tested without one. The worker reaches the window only through the
-``ProgressBox``: the step it is on, and the short messages it wants shown.
+``main_window`` is the one start-up path: contain the process, take the lock (or ask the copy that holds it to come to
+the front), read the settings, check the programs, open the saved line, start the worker, show the window. The worker
+reaches the window only through the ``ProgressBox`` (``progress.py``); the window reads the box on a timer, so the
+worker thread never touches a widget. The worker is a daemon thread, so the process ends with the window.
 
-One shutdown path: ``quit`` returns from the loop, Ctrl+C is a ``KeyboardInterrupt`` in
-the main thread (the console keeps processed input), and both end in ``main`` restoring
-the console mode and exiting with code 0. The worker is a daemon thread, so the process
-ends with the window.
+A problem at start-up never closes the window: links are added and kept, the worker stays off, and the problem shows
+as a notice. The one start-up failure that does end the run is a process that cannot be contained, because a program
+the tool starts could then outlive it.
 """
 
 import os
 import shutil
 import threading
-import time
-from collections.abc import Callable
-from dataclasses import replace
 from datetime import date
 
-from study_transcriber.console import LineEditor, Progress, Terminal, render
-from study_transcriber.line import Line
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+from study_transcriber import theme
+from study_transcriber.instance import InstanceServer, ask_first_to_show, server_name
 from study_transcriber.linestore import open_line
-from study_transcriber.linkline import Command, Entry, Refusal, parse_line
 from study_transcriber.lock import acquire
-from study_transcriber.proc import contain_self
+from study_transcriber.proc import contain_self, open_outside
+from study_transcriber.progress import (
+    ProgressBox, Reply, failed_reporter, finished_reporter, info_reporter, step_reporter,
+)
 from study_transcriber.repo import repo_problem
 from study_transcriber.settings import SettingsError, home_dir, load_settings
 from study_transcriber.startup import check_tools, tools_from
-from study_transcriber.worker import Context, Outcome, worker_loop
+from study_transcriber.window import MainWindow, StartNotice
+from study_transcriber.worker import Context, worker_loop
 
-_MAX_MESSAGES = 4
-_POLL_SECONDS = 0.02
-_REDRAW_SECONDS = 1.0
-
-
-class ProgressBox:
-    """What the worker hands to the window: the step it is on, and messages to show once."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._progress: Progress | None = None
-        self._messages: list[str] = []
-        self._backup = 0
-
-    def set_backup(self, commits: int) -> None:
-        """How many commits GitHub does not have yet (0 clears the standing line)."""
-        with self._lock:
-            self._backup = commits
-
-    def backup_notice(self) -> str:
-        with self._lock:
-            commits = self._backup
-        if commits <= 0:
-            return ""
-        return f"backup pending: {commits} commit{'' if commits == 1 else 's'}"
-
-    def set(self, progress: Progress | None) -> None:
-        with self._lock:
-            self._progress = progress
-
-    def get(self) -> Progress | None:
-        with self._lock:
-            return self._progress
-
-    def set_bytes(self, count: int) -> None:
-        """How many bytes the download has fetched. Kept only while a download is the step on show, so a late
-        count never lands on the next step."""
-        with self._lock:
-            if self._progress is not None and self._progress.step == "download":
-                self._progress = replace(self._progress, downloaded_bytes=count)
-
-    def set_progress(self, at: float, of: float) -> None:
-        """How far through the audio the engine says it is, and the audio's length. Kept only while a transcription
-        is the step on show, for the same reason as ``set_bytes``."""
-        with self._lock:
-            if self._progress is not None and self._progress.step == "transcribe":
-                self._progress = replace(self._progress, at=at, of=of)
-
-    def say(self, message: str) -> None:
-        with self._lock:
-            self._messages.append(message)
-
-    def take_messages(self) -> list[str]:
-        with self._lock:
-            taken, self._messages = self._messages, []
-            return taken
+_TITLE = "Transcriber"
+_NO_CLEANUP = "Transcriber could not set up the clean-up of the programs it starts, so it did not open."
+_NOT_ANSWERING = "Transcriber is already running but isn't answering."
+_NOT_ANSWERING_MORE = ("Wait a minute and open it again. If it still doesn't answer, end Transcriber in Task Manager; "
+                       "the line is kept and carries on when you open it.")
+_STARTED_WITH_PROBLEM = "Started with a problem; see the notice."
 
 
-def step_reporter(box: ProgressBox, clock: Callable[[], float] = time.monotonic) -> Callable[[str, int | None], None]:
-    """The worker's ``on_step``: the window shows the step and how long it has run. A download's byte count and a
-    transcription's position arrive separately (``set_bytes``, ``set_progress``), so a new step starts without them."""
-    return lambda step, seconds: box.set(Progress(step, clock(), seconds))
+def _error_box(text: str, more: str = "") -> None:
+    """A critical box with OK only, modal, that stays until OK. ``text`` is our own fixed words, shown in bold."""
+    box = QMessageBox(QMessageBox.Icon.Critical, _TITLE, "", QMessageBox.StandardButton.Ok)
+    box.setTextFormat(Qt.TextFormat.RichText)
+    box.setText(f"<b>{text}</b>")
+    if more:
+        box.setInformativeText(more)
+    box.exec()
 
 
-def finished_reporter(box: ProgressBox) -> Callable[[Outcome | None], None]:
-    """The worker's ``finished``: clear the step, and say how a link that did not fail ended. A failure shows
-    under Failed with its step and message, so it needs no message here."""
-    def finished(outcome: Outcome | None) -> None:
-        box.set(None)
-        if outcome is not None:
-            box.say(outcome.message)
-    return finished
-
-
-def handle_lines(lines: list[str], line: Line, blocked: bool = False) -> tuple[list[str], bool]:
-    """Act on completed lines. Returns the messages to show and whether to quit.
-    When ``blocked`` (a needed program or the transcripts repo is not usable) pasted links are refused;
-    commands still work."""
-    messages: list[str] = []
-    for text in lines:
-        parsed = parse_line(text)
-        if parsed is None:
-            continue
-        if isinstance(parsed, Entry):
-            if blocked:
-                messages.append(f"Fix the start-up problem first. Not added: {parsed.url}")
-            else:
-                messages.append(f"{parsed.url}: {line.add(parsed.url, parsed.topic)}")
-        elif isinstance(parsed, Refusal):
-            messages.append(f"Refused ({parsed.reason}): {parsed.text}")
-        elif parsed.name == "retry":
-            messages.append(f"Put {line.retry_failed()} failed link(s) back in the line")
-        elif parsed.name == "clear":
-            messages.append(f"Cleared {len(line.clear_failed())} failed link(s)")
-        elif parsed.name == "quit":
-            return messages, True
-    return messages, False
-
-
-def window_loop(term, line: Line, box: ProgressBox, clock=time.monotonic, sleep=time.sleep,
-                start_messages: list[str] | None = None, blocked: bool = False) -> None:
-    """Read keys, act on completed lines, redraw on any change and at least once a second.
-    ``start_messages`` (what happened while starting) show in the message area at first, then what the
-    worker says through the box; ``blocked`` refuses pasted links. Returns on ``quit``; a
-    KeyboardInterrupt passes through to the caller."""
-    editor = LineEditor()
-    messages: list[str] = list(start_messages or [])[-_MAX_MESSAGES:]
-    last_text = None
-    last_drawn = 0.0
-    while True:
-        completed: list[str] = []
-        while (ch := term.read_char()) is not None:
-            completed += editor.feed(ch)
-        new_messages, quitting = handle_lines(completed, line, blocked)
-        messages = (messages + new_messages + box.take_messages())[-_MAX_MESSAGES:]
-        now = clock()
-        text = render(line.snapshot(), box.get(), messages, editor.buffer, now, term.width() - 1,
-                      box.backup_notice())
-        if text != last_text or now - last_drawn >= _REDRAW_SECONDS:
-            term.draw(text)
-            last_text, last_drawn = text, now
-        if quitting:
-            return
-        sleep(_POLL_SECONDS)
-
-
-def main(argv: list[str] | None = None) -> int:
-    """Start-up path: contain the process, working folder, lock, settings, the program check, the
-    saved line, then the window. A second copy, a bad settings file or a process that cannot be
-    contained prints why and exits 1 before the window opens. A missing program does not stop the
-    window: it is named there, pasted links are refused and the worker stays off until a restart. The same
-    goes for a transcripts folder that is missing, unwritable, or not a git repo of its own."""
+def main_window(argv: list[str] | None = None) -> int:
+    """Start the desktop app and run it until the window closes. Returns 0 (also for a second launch that brought
+    the first copy to the front) or 1 (a box said why it did not open)."""
+    application = QApplication.instance() or QApplication([_TITLE, *(argv or [])])
+    theme.apply(application, "dark")
     try:
         contain_self()  # first: every program started later is then inside the job from its first instant
-    except OSError as error:
-        print(f"Could not set up the clean-up of programs the tool starts ({error}).")
+    except OSError:
+        _error_box(_NO_CLEANUP)
         return 1
     home = home_dir(os.environ)
     home.mkdir(parents=True, exist_ok=True)
     lock = acquire(home)
     if lock is None:
-        print("Study transcriber is already open in another window.")
+        if ask_first_to_show(server_name()):
+            return 0
+        _error_box(_NOT_ANSWERING, _NOT_ANSWERING_MORE)
         return 1
+    server = None
     try:
+        notices: list[StartNotice] = []
+        blocking: list[str] = []
+        settings = None
         try:
             settings = load_settings(home, os.environ)
         except SettingsError as error:
-            print(error)
-            return 1
-        report = check_tools(settings, shutil.which)
-        problem = repo_problem(settings)
-        blocking = report.blocking + ([problem] if problem else [])
-        tools = tools_from(settings, shutil.which)
-        term = Terminal()
+            blocking.append(str(error))
+        warnings: list[str] = []
+        if settings is not None:
+            report = check_tools(settings, shutil.which)
+            problem = repo_problem(settings)
+            blocking = report.blocking + ([problem] if problem else [])
+            warnings = report.warnings
         box = ProgressBox()
         line, damaged = open_line(home / "line.db")
-        # Blocking problems last, so they are the ones still showing if there are more than fit.
-        start_messages = ([damaged] if damaged else []) + line.recover() + report.warnings + blocking
-        term.enable_vt()
-        try:
-            if not blocking:  # links already in the line stay saved and wait for a start that works
-                ctx = Context(settings, tools, line, date.today, step_reporter(box), say=box.say,
-                              backup=box.set_backup, on_bytes=box.set_bytes, on_progress=box.set_progress)
-                threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()
-            window_loop(term, line, box, start_messages=start_messages, blocked=bool(blocking))
-        except KeyboardInterrupt:
-            pass
-        finally:
-            term.restore()
+        notices += [StartNotice("INFO", text) for text in ([damaged] if damaged else []) + line.recover()]
+        notices += [StartNotice("WARN", text) for text in warnings]
+        notices += [StartNotice("ERROR", text) for text in blocking]  # last, so they are the ones still showing
+        if not blocking:  # links already in the line stay saved and wait for a start that works
+            ctx = Context(settings, tools_from(settings, shutil.which), line, date.today, step_reporter(box),
+                          say=box.say, backup=box.set_backup, on_bytes=box.set_bytes, on_progress=box.set_progress,
+                          on_info=info_reporter(box), on_failed=failed_reporter(box))
+            threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()
+        window = MainWindow(line, box, notices, blocked=bool(blocking), open_outside=open_outside)
+        # The lock is held before this listens, and the second copy retries, so the order is safe; it is listened to
+        # last because what it calls is the window.
+        server = InstanceServer(server_name(), window.bring_to_front)
+        server.listen()  # a pipe that cannot be taken is ignored: the window still works
+        window.show()
+        if blocking:
+            window.show_reply(Reply("plain", _STARTED_WITH_PROBLEM))
+        application.exec()
         return 0
     finally:
+        if server is not None:
+            server.close()
         lock.release()

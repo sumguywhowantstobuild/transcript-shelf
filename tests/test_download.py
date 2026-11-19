@@ -15,8 +15,7 @@ import pytest
 
 from study_transcriber import download as download_module
 from study_transcriber import proc
-from study_transcriber.app import ProgressBox
-from study_transcriber.console import Progress, render
+from study_transcriber.progress import Progress, ProgressBox, now_view
 from study_transcriber.download import (
     FAILED_MESSAGE, LOGIN_MESSAGE, REMOVED_MESSAGE, RETRY_WAIT_SECONDS, SITE_CHANGED_MESSAGE,
     StepFailed, VideoInfo, download, download_command, download_reason, fetch_info, inside_run_dir,
@@ -320,7 +319,8 @@ def test_download_progress_reaches_the_box(tools, tmp_path, monkeypatch):
     assert path == tmp_path / "youtube-abc123.mp3"
     assert counts == [1024, 3400000]
     assert box.get() == Progress("download", 0.0, None, 3400000)
-    assert "  download, 0:12, 3.4 MB so far" in render(ln.snapshot(), box.get(), [], "", now=12, width=80)
+    view = now_view(box.get(), ("", ""), 12.0, False)
+    assert (view.elapsed, view.detail) == ("download · 0:12", "3.4 MB so far")
 
 
 def test_download_stall_fails_with_message(tools, tmp_path, monkeypatch):

@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber.app import main
 from study_transcriber.settings import NAMES, DEFAULT_WORD_LIST, Settings, SettingsError, home_dir, load_settings
 
 LAPTOP = {"USERPROFILE": r"C:\Users\Ariel", "LOCALAPPDATA": r"C:\Users\Ariel\AppData\Local"}
@@ -162,19 +161,3 @@ def test_value_copied_as_path_loses_its_quotes(tmp_path, quoted):
     s = load_settings(tmp_path, LAPTOP)
     assert s.transcripts == Path(r"D:\my notes")
     assert s.word_list == 'say "hi", n8n'  # only a pair around the whole value is removed
-
-
-def test_main_stops_on_a_bad_settings_file(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(tmp_path))
-    write_settings(tmp_path, "ENGINE_PATHS=D:\\typo\n")
-    assert main([]) == 1
-    assert "ENGINE_PATHS" in capsys.readouterr().out
-
-
-def test_main_creates_the_home_folder_before_taking_the_lock(tmp_path, monkeypatch, capsys):
-    home = tmp_path / "new" / "home"
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(home))
-    seen = []
-    monkeypatch.setattr("study_transcriber.app.acquire", lambda h: seen.append(h.is_dir()))  # returns None
-    assert main([]) == 1
-    assert seen == [True]

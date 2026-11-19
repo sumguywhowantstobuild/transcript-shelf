@@ -158,7 +158,7 @@ def front_matter(path: Path) -> dict:
 def test_success_writes_one_note(ctx, line, repo, home):
     item = start(line, topic="Python, n8n")
     outcome = process(item, ctx)
-    assert outcome == Outcome("filed", repo / NOTE, f"Filed {NOTE}")
+    assert outcome == Outcome("filed", repo / NOTE, f"Filed {NOTE}", "A talk", "youtube", ("python", "n8n"))
     assert repo_files(repo) == [NOTE]
     meta = front_matter(repo / NOTE)
     assert rules.check(meta) == []
@@ -185,7 +185,7 @@ def test_duplicate_skips_download(ctx, line, repo, ytdlp_calls, engine_calls):
     line.done(current(line).id)
     ytdlp_calls_before = len(ytdlp_calls())
     outcome = process(start(line, "https://youtu.be/abc123?si=x"), ctx)
-    assert outcome == Outcome("duplicate", repo / NOTE, f"Already filed as {NOTE}")
+    assert outcome == Outcome("duplicate", repo / NOTE, f"Already filed as {NOTE}", "A talk", "youtube", ())
     new_calls = ytdlp_calls()[ytdlp_calls_before:]
     assert len(new_calls) == 1 and "-j" in new_calls[0]  # only the metadata call
     assert len(engine_calls()) == 1 and (repo / NOTE).read_bytes() == before and repo_files(repo) == [NOTE]
@@ -443,7 +443,51 @@ def test_work_one_files_the_link_and_marks_it_done(ctx, line, repo):
     assert work_one(ctx, finished.append) is True
     snap = line.snapshot()
     assert snap.done == 1 and snap.current is None and snap.failed == []
-    assert finished == [Outcome("filed", repo / NOTE, f"Filed {NOTE}")]
+    assert finished == [Outcome("filed", repo / NOTE, f"Filed {NOTE}", "A talk", "youtube", ())]
+
+
+def test_the_outcome_fields_the_window_needs_have_defaults():
+    outcome = Outcome("filed", None, "m")
+    assert (outcome.title, outcome.platform, outcome.tags) == ("", "", ())
+
+
+def test_on_info_hears_the_title_and_platform_before_the_duplicate_check(ctx, line, repo):
+    heard = []
+    process(start(line), ctx)  # the first filing makes the second a duplicate
+    line.done(current(line).id)
+    process(start(line, "https://youtu.be/abc123?si=x"), replace(ctx, on_info=lambda t, p: heard.append((t, p))))
+    assert heard == [("A talk", "youtube")]  # heard although the link turned out to be a duplicate
+
+
+def test_on_info_is_heard_once_per_link_and_after_the_download_step_starts(ctx, line):
+    order = []
+    ctx = replace(ctx, on_info=lambda t, p: order.append("info"),
+                  on_step=lambda step, seconds: order.append(step))
+    process(start(line), ctx)
+    assert order == ["download", "info", "transcribe", "check", "write"]
+
+
+def test_on_failed_hears_the_url_step_and_message_right_after_line_fail(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    line.add(LINK, "")
+    seen = []
+
+    def on_failed(url, step, message):
+        (failed,) = line.snapshot().failed  # the line already says it failed
+        seen.append((url, step, message, failed.step, failed.message))
+
+    finished = []
+    assert work_one(replace(ctx, on_failed=on_failed), finished.append) is True
+    ((url, step, message, line_step, line_message),) = seen
+    assert url == LINK and step == "download" and "Could not download" in message
+    assert (line_step, line_message) == (step, message) and finished == [None]
+
+
+def test_on_failed_is_not_heard_for_a_filed_link(ctx, line):
+    seen = []
+    line.add(LINK, "")
+    work_one(replace(ctx, on_failed=lambda *args: seen.append(args)), lambda outcome: None)
+    assert seen == []
 
 
 def test_work_one_turns_a_failure_into_a_failed_item(ctx, line, monkeypatch):

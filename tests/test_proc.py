@@ -392,3 +392,118 @@ def test_killed_parent_takes_child_and_grandchild():
         top.kill()
         top.wait()
         top.stdout.close()
+
+
+# -- programs that outlive the tool: the job allows breakaway, and only start_outside uses it ---------
+
+
+OUTSIDE_TREE = Path(__file__).parent / "helpers" / "outside_tree.py"
+_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+_ERROR_ACCESS_DENIED = 5
+
+
+def helper_env() -> dict:
+    return {**os.environ, "PYTHONPATH": str(Path(proc.__file__).parent.parent)}
+
+
+def test_the_job_allows_breakaway_and_still_kills_on_close():
+    assert proc._BREAKAWAY_OK == 0x800
+    base_python = Path(sys.base_prefix) / "python.exe"
+    result = run([str(base_python), str(OUTSIDE_TREE), "flags"], env=helper_env(), timeout=30)
+    assert result.code == 0, result.err
+    assert int(result.out.strip()) & (proc._KILL_ON_JOB_CLOSE | proc._BREAKAWAY_OK) == (
+        proc._KILL_ON_JOB_CLOSE | proc._BREAKAWAY_OK)
+
+
+def start_outside_tree(seconds: int) -> tuple[subprocess.Popen, list]:
+    """Run the helper on the base interpreter (no launcher) and open handles to the child and the app it started."""
+    base_python = Path(sys.base_prefix) / "python.exe"
+    top = subprocess.Popen([str(base_python), str(OUTSIDE_TREE), str(seconds)], env=helper_env(),
+                           stdout=subprocess.PIPE, text=True)
+    pids = [int(p) for p in top.stdout.readline().split()]
+    assert len(pids) == 3 and pids[0] == top.pid
+    handles = [open_process(pid) for pid in pids[1:]]
+    assert all(handles)
+    return top, handles
+
+
+def finish_outside_tree(top: subprocess.Popen, handles: list) -> None:
+    for handle in handles:
+        stop_and_close(handle)
+    top.kill()
+    top.wait()
+    top.stdout.close()
+
+
+def test_opened_app_outlives_the_tool():
+    # A long-running app started through start_outside inside the helper's own contain_self job is still running
+    # after the helper is killed and its job has closed.
+    top, handles = start_outside_tree(60)
+    try:
+        child, app = handles
+        top.kill()
+        top.wait()
+        assert wait_until_gone(child, 10) is True  # the job closed: that is proved by the ordinary child going
+        assert wait_until_gone(app, 1) is False  # and the app is still running
+    finally:
+        finish_outside_tree(top, handles)
+
+
+def test_work_programs_still_die_with_the_tool():
+    # With breakaway allowed, an ordinary child (what run and run_watched start) is still inside the job.
+    top, handles = start_outside_tree(60)
+    try:
+        child, _ = handles
+        assert wait_until_gone(child, 0.3) is False
+        top.kill()
+        top.wait()
+        assert wait_until_gone(child, 10) is True
+    finally:
+        finish_outside_tree(top, handles)
+
+
+def test_work_programs_started_by_run_are_not_given_the_breakaway_flag(monkeypatch):
+    recorded = RecordedPopen(monkeypatch)
+    run([sys.executable, "-c", "pass"])
+    assert recorded.calls[0]["kwargs"]["creationflags"] & _CREATE_BREAKAWAY_FROM_JOB == 0
+
+
+def test_start_outside_leaves_the_job_with_no_window_and_explicit_handles(monkeypatch):
+    recorded = RecordedPopen(monkeypatch)
+    child = proc.start_outside([sys.executable, "-c", "pass"])
+    child.wait(timeout=30)
+    (call,) = recorded.calls
+    assert call["kwargs"]["creationflags"] == _CREATE_BREAKAWAY_FROM_JOB | subprocess.CREATE_NO_WINDOW
+    assert call["kwargs"]["shell"] is False
+    assert [call["kwargs"][name] for name in ("stdin", "stdout", "stderr")] == [subprocess.DEVNULL] * 3
+    assert call["args"][0] == [sys.executable, "-c", "pass"]  # an argument list, passed as it was
+
+
+def test_start_outside_starts_again_inside_the_job_when_windows_refuses_the_breakaway(monkeypatch):
+    real = subprocess.Popen
+    flags = []
+
+    class Refusing(real):
+        def __init__(self, args, **kwargs):
+            flags.append(kwargs["creationflags"])
+            if kwargs["creationflags"] & _CREATE_BREAKAWAY_FROM_JOB:
+                raise PermissionError(13, "Access is denied", None, _ERROR_ACCESS_DENIED)
+            super().__init__(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", Refusing)
+    child = proc.start_outside([sys.executable, "-c", "pass"])
+    assert child.wait(timeout=30) == 0  # it ran, so the person still gets their app
+    assert flags == [_CREATE_BREAKAWAY_FROM_JOB | subprocess.CREATE_NO_WINDOW, subprocess.CREATE_NO_WINDOW]
+
+
+def test_start_outside_raises_any_other_error_without_starting_again(monkeypatch):
+    calls = []
+
+    def missing(args, **kwargs):
+        calls.append(kwargs["creationflags"])
+        raise FileNotFoundError(2, "The system cannot find the file specified", None, 2)
+
+    monkeypatch.setattr(subprocess, "Popen", missing)
+    with pytest.raises(OSError):
+        proc.start_outside(["no-such-program"])
+    assert len(calls) == 1

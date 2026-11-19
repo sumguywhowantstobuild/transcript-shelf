@@ -1,378 +1,584 @@
-import re
+"""The desktop app's start-up path (``main_window``), with the window and the theme replaced by recorders. One test
+(marked ``# runs after the join``) uses the real ones. Every timer a test starts is owned by the test and stopped when
+it ends, so a timer that never fired cannot end a later test's event loop."""
+
+import runpy
+import subprocess
+import sys
 import threading
+import types
+import uuid
+from pathlib import Path
 
 import pytest
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QMessageBox
 
 from study_transcriber import app
-from study_transcriber.app import ProgressBox, finished_reporter, handle_lines, main, step_reporter, window_loop
-from study_transcriber.console import Progress
-from study_transcriber.line import MemoryLine
 from study_transcriber.linestore import open_line
+from study_transcriber.progress import Reply, add_reply
 from study_transcriber.startup import StartupReport
-from study_transcriber.worker import Outcome
+
+HELPERS = Path(__file__).parent / "helpers"
+HOLD_LOCK = HELPERS / "hold_lock.py"
+FAKE_FIRST_COPY = HELPERS / "fake_first_copy.py"
+ASK_SHOW = HELPERS / "ask_show.py"
+NOT_ANSWERING = "Transcriber is already running but isn't answering."
+NOT_ANSWERING_MORE = ("Wait a minute and open it again. If it still doesn't answer, end Transcriber in Task Manager; "
+                      "the line is kept and carries on when you open it.")
 
 
-def test_entry_lines_join_the_line_once_and_say_so():
-    ln = MemoryLine()
-    msgs, quit_ = handle_lines(["https://a Python", "https://a", "https://b"], ln)
-    assert quit_ is False and len(msgs) == 3
-    assert "already in the line" in msgs[1]
-    assert [i.url for i in ln.snapshot().waiting] == ["https://a", "https://b"]
-    assert ln.snapshot().waiting[0].topic == "python"
+class FakeWindow:
+    """Records how ``main_window`` builds and drives the window."""
+
+    instances: list["FakeWindow"] = []
+
+    def __init__(self, line, box, notices, blocked, open_outside, **kwargs):
+        self.line, self.box, self.notices, self.blocked, self.open_outside = line, box, notices, blocked, open_outside
+        self.kwargs = kwargs
+        self.shown = False
+        self.front = 0
+        self.replies: list[Reply] = []
+        FakeWindow.instances.append(self)
+
+    def show(self):
+        self.shown = True
+
+    def bring_to_front(self):
+        self.front += 1
+
+    def show_reply(self, reply):
+        self.replies.append(reply)
 
 
-def test_blank_lines_say_nothing():
-    assert handle_lines(["", "   "], MemoryLine()) == ([], False)
+class FakeNotice:
+    def __init__(self, level, text):
+        self.level, self.text = level, text
+
+    def __eq__(self, other):
+        return (self.level, self.text) == (other.level, other.text)
+
+    def __repr__(self):
+        return f"{self.level}: {self.text}"
 
 
-def test_refusal_is_a_message_and_adds_nothing():
-    ln = MemoryLine()
-    msgs, quit_ = handle_lines(["not a link at all"], ln)
-    assert quit_ is False and len(msgs) == 1 and "not a link" in msgs[0]
-    assert ln.snapshot().waiting == []
+class Recorder:
+    """What the replaced parts saw."""
 
-
-def test_retry_puts_failed_links_back():
-    ln = MemoryLine(); ln.add("https://a", ""); ln.fail(ln.next().id, "download", "x")
-    msgs, quit_ = handle_lines(["retry"], ln)
-    assert quit_ is False and "1" in msgs[0]
-    assert [i.url for i in ln.snapshot().waiting] == ["https://a"] and ln.snapshot().failed == []
-
-
-def test_clear_removes_failed_links():
-    ln = MemoryLine(); ln.add("https://a", ""); ln.fail(ln.next().id, "download", "x")
-    msgs, quit_ = handle_lines(["clear"], ln)
-    assert quit_ is False and "1" in msgs[0] and ln.snapshot().failed == []
-
-
-def test_quit_signals_and_stops_reading_later_lines():
-    ln = MemoryLine()
-    msgs, quit_ = handle_lines(["https://a", "quit", "https://b"], ln)
-    assert quit_ is True
-    assert [i.url for i in ln.snapshot().waiting] == ["https://a"]
-
-
-class FakeClock:
-    def __init__(self): self.t = 0.0
-    def __call__(self): return self.t
-    def sleep(self, s): self.t += s
-
-
-def test_the_worker_step_shows_in_the_window_with_the_videos_length():
-    box = ProgressBox(); clock = FakeClock(); clock.t = 100.0
-    step_reporter(box, clock)("transcribe", 84)
-    assert box.get() == Progress("transcribe", 100.0, 84)
-    step_reporter(box, clock)("check", None)
-    assert box.get() == Progress("check", 100.0, None)
-
-
-def test_a_finished_link_clears_the_step_and_says_how_it_ended():
-    box = ProgressBox(); box.set(Progress("write", 0.0, None))
-    finished_reporter(box)(Outcome("filed", None, "Filed youtube/x.md"))
-    assert box.get() is None and box.take_messages() == ["Filed youtube/x.md"]
-    box.set(Progress("download", 0.0, None))
-    finished_reporter(box)(None)  # a failure is shown under Failed, not as a message
-    assert box.get() is None and box.take_messages() == []
-
-
-def test_window_shows_the_worker_messages_once_and_the_step_it_is_on():
-    ln = MemoryLine(); clock = FakeClock(); box = ProgressBox()
-    ln.add("https://a", ""); ln.next()
-    box.set(Progress("transcribe", 0.0, 840)); box.say("Filed youtube/x.md")
-    term = FakeTerminal("quit\r")
-    window_loop(term, ln, box, clock=clock, sleep=clock.sleep)
-    assert "  transcribe, 0:00, getting ready" in term.drawn[0] and "Filed youtube/x.md" in term.drawn[0]
-    assert box.take_messages() == []
-
-
-def test_window_shows_at_of_and_getting_ready():
-    ln = MemoryLine(); clock = FakeClock(); box = ProgressBox()
-    ln.add("https://a", ""); ln.next()
-    box.set(Progress("transcribe", 0.0, 886))
-    term = FakeTerminal("")
-    stages = []
-
-    def sleep(s):
-        clock.sleep(s)
-        if clock.t > 42 and not stages:  # the first line from the helper arrives
-            stages.append("first")
-            box.set_progress(563.4, 886.9)
-        if clock.t > 44:
-            raise Stop
-
-    try:
-        window_loop(term, ln, box, clock=clock, sleep=sleep)
-    except Stop:
-        pass
-    assert "  transcribe, 0:00, getting ready" in term.drawn[0]
-    assert re.search(r"  transcribe, 0:4[2-4], at 9:23 of 14:46", term.drawn[-1]) and "getting ready" not in term.drawn[-1]
-
-
-def test_the_box_keeps_the_position_only_while_a_transcription_is_the_step():
-    box = ProgressBox()
-    box.set_progress(5.0, 10.0)  # nothing in progress: nothing to attach it to
-    assert box.get() is None
-    box.set(Progress("download", 1.0, None))
-    box.set_progress(5.0, 10.0)  # a download is not a transcription
-    assert box.get() == Progress("download", 1.0, None)
-    box.set(Progress("transcribe", 2.0, 84))
-    box.set_progress(5.0, 10.0)
-    assert box.get() == Progress("transcribe", 2.0, 84, None, 5.0, 10.0)
-    box.set_progress(9.5, 10.0)
-    assert box.get() == Progress("transcribe", 2.0, 84, None, 9.5, 10.0)
-    box.set(Progress("check", 3.0, None))
-    box.set_progress(10.0, 10.0)  # a late line from a finished transcription is not shown against the next step
-    assert box.get() == Progress("check", 3.0, None)
-    step_reporter(box, FakeClock())("transcribe", 84)
-    assert box.get().at is None and box.get().of is None  # a new transcription starts as "getting ready"
-
-
-def test_main_hands_the_worker_the_box_for_the_position(start, monkeypatch):
-    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
-    assert main([]) == 0 and start.worker_started.wait(2) is True
-    start.box.set(Progress("transcribe", 0.0, None))
-    start.context.on_progress(12.5, 60.0)
-    assert start.box.get().at == 12.5 and start.box.get().of == 60.0
-
-
-class FakeTerminal:
-    """Hands out scripted characters, one per poll, then None; records every draw."""
-
-    def __init__(self, script, width=80):
-        self.script = list(script); self.drawn = []; self._width = width
-    def read_char(self): return self.script.pop(0) if self.script else None
-    def draw(self, text): self.drawn.append(text)
-    def width(self): return self._width
-
-
-def test_window_loop_reads_a_paste_and_quits_cleanly():
-    ln = MemoryLine(); clock = FakeClock()
-    term = FakeTerminal("https://a one\rhttps://b\rquit\r")
-    window_loop(term, ln, ProgressBox(), clock=clock, sleep=clock.sleep)
-    assert [i.url for i in ln.snapshot().waiting] == ["https://a", "https://b"]
-    assert term.drawn and "Waiting: 2" in term.drawn[-1]
-
-
-class Stop(Exception):
-    pass
-
-
-def test_window_loop_shows_unfinished_typing_and_redraws_each_second():
-    ln = MemoryLine(); clock = FakeClock(); term = FakeTerminal("h")
-    def sleep(s):
-        clock.sleep(s)
-        if clock.t > 3.5: raise Stop
-    try:
-        window_loop(term, ln, ProgressBox(), clock=clock, sleep=sleep)
-    except Stop:
-        pass
-    assert len(term.drawn) >= 3
-    assert all(d.rstrip().endswith("> h") for d in term.drawn)
-
-
-def test_window_loop_draws_only_on_change_or_each_second():
-    ln = MemoryLine(); clock = FakeClock(); term = FakeTerminal("")
-    def sleep(s):
-        clock.sleep(s)
-        if clock.t > 2.5: raise Stop
-    try:
-        window_loop(term, ln, ProgressBox(), clock=clock, sleep=sleep)
-    except Stop:
-        pass
-    assert 2 <= len(term.drawn) <= 4
-
-
-def test_window_loop_shows_the_start_up_messages():
-    ln = MemoryLine(); clock = FakeClock(); term = FakeTerminal("quit\r")
-    window_loop(term, ln, ProgressBox(), clock=clock, sleep=clock.sleep,
-                start_messages=["The saved line was damaged.", "1 link picked up again."])
-    assert "The saved line was damaged." in term.drawn[0] and "1 link picked up again." in term.drawn[0]
-
-
-def test_window_loop_lets_ctrl_c_through():
-    ln = MemoryLine(); clock = FakeClock(); term = FakeTerminal("")
-    def sleep(s): raise KeyboardInterrupt
-    try:
-        window_loop(term, ln, ProgressBox(), clock=clock, sleep=sleep)
-    except KeyboardInterrupt:
-        return
-    raise AssertionError("KeyboardInterrupt was swallowed")
-
-
-def test_blocked_start_refuses_links_but_keeps_the_commands():
-    ln = MemoryLine(); ln.add("https://old", ""); ln.fail(ln.next().id, "download", "x")
-    msgs, quit_ = handle_lines(["https://a Python", "retry", "quit"], ln, blocked=True)
-    assert quit_ is True
-    assert "Fix the start-up problem first" in msgs[0] and "https://a" in msgs[0]
-    assert [i.url for i in ln.snapshot().waiting] == ["https://old"]  # the retry worked, the new link was not added
-
-
-def test_blocked_start_still_says_not_a_link_for_junk():
-    msgs, _ = handle_lines(["not a link"], MemoryLine(), blocked=True)
-    assert "not a link" in msgs[0]
-
-
-def test_window_loop_refuses_pasted_links_when_blocked():
-    ln = MemoryLine(); clock = FakeClock()
-    term = FakeTerminal("https://a\rquit\r")
-    window_loop(term, ln, ProgressBox(), clock=clock, sleep=clock.sleep, blocked=True)
-    assert ln.snapshot().waiting == [] and "Fix the start-up problem first" in term.drawn[-1]
-
-
-class StartRecorder:
-    """Stands in for the console, the window and the worker, so main's start-up can be read."""
-
-    def __init__(self, monkeypatch):
-        self.window = None
-        self.context = None
+    def __init__(self):
+        self.boxes: list[dict] = []
+        self.themes: list[tuple] = []
+        self.order: list[str] = []
+        self.ctx = None
+        self.finished = None
         self.worker_started = threading.Event()  # the worker runs in a thread
-        monkeypatch.setattr(app, "Terminal", lambda: self)
-        monkeypatch.setattr(app, "window_loop", self.record_window)
-        monkeypatch.setattr(app, "worker_loop", self.record_worker)
-        monkeypatch.setattr(app, "repo_problem", lambda settings: None)  # the real laptop's repo is not looked at
-    def enable_vt(self): pass
-    def restore(self): pass
-    def record_window(self, term, line, box, **kwargs): self.window = kwargs; self.box = box
-    def record_worker(self, ctx, finished): self.context = ctx; self.worker_started.set()
+
+    @property
+    def window(self) -> FakeWindow:
+        (window,) = FakeWindow.instances
+        return window
 
 
 @pytest.fixture
-def start(tmp_path, monkeypatch):
+def start(qapp, tmp_path, monkeypatch):
+    """Everything ``main_window`` reaches for is replaced or pointed at a temporary place: the working folder, the
+    instance pipe name (never the real one: the real tool may be running), the window, the theme, the message box
+    (it would block the run) and the worker."""
+    seen = Recorder()
+    FakeWindow.instances = []
     monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(tmp_path))
-    return StartRecorder(monkeypatch)
+    monkeypatch.setattr(app, "server_name", lambda: f"study-transcriber-test-{uuid.uuid4().hex}"[:60])
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
+    monkeypatch.setattr(app, "repo_problem", lambda settings: None)  # the real laptop's repo is not looked at
+
+    class RecordingBox(QMessageBox):
+        def exec(self):
+            seen.boxes.append({"title": self.windowTitle(), "text": self.text(), "more": self.informativeText(),
+                               "icon": self.icon(), "buttons": self.standardButtons(), "format": self.textFormat()})
+            return 0
+
+    monkeypatch.setattr(app, "QMessageBox", RecordingBox)
+
+    def run_worker(ctx, finished):
+        seen.ctx, seen.finished = ctx, finished
+        seen.worker_started.set()
+
+    monkeypatch.setattr(app, "worker_loop", run_worker)
+    monkeypatch.setattr(app, "MainWindow", FakeWindow)
+    monkeypatch.setattr(app, "StartNotice", FakeNotice)
+    monkeypatch.setattr(app, "theme", types.SimpleNamespace(
+        apply=lambda application, mode="dark": seen.themes.append((application, mode)) or mode))
+    seen.qapp = qapp
+    return seen
 
 
-def test_main_contains_the_process_before_anything_else(start, monkeypatch):
+class Timers:
+    """Timers a test owns. Each one is stopped when the test ends, so one that never fired (``main_window`` returned
+    before its event loop ran) cannot quit the loop of a later test."""
+
+    def __init__(self) -> None:
+        self._timers: list[QTimer] = []
+
+    def after(self, milliseconds: int, call) -> QTimer:
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(call)
+        timer.start(milliseconds)
+        self._timers.append(timer)
+        return timer
+
+    def stop_all(self) -> None:
+        for timer in self._timers:
+            timer.stop()
+        self._timers.clear()
+
+
+_current: list[Timers] = []
+
+
+@pytest.fixture(autouse=True)
+def timers(qapp):
+    owned = Timers()
+    _current.append(owned)
+    try:
+        yield owned
+    finally:
+        owned.stop_all()
+        _current.remove(owned)
+
+
+def run(qapp, argv=None, quit_after_ms=100):
+    """``main_window`` with its event loop ended by a timer, so a shown window does not hold the test. The timer is
+    stopped when ``main_window`` returns, whether or not the loop ever ran."""
+    quit_timer = _current[0].after(quit_after_ms, qapp.quit)
+    try:
+        return app.main_window(argv or [])
+    finally:
+        quit_timer.stop()
+
+
+def spawn(*args) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, *map(str, args)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+
+
+def stop(helper: subprocess.Popen) -> str:
+    """End a helper and return what it printed."""
+    helper.kill()
+    helper.wait()
+    out = helper.stdout.read()
+    helper.stdout.close()
+    helper.stderr.close()
+    return out
+
+
+@pytest.fixture
+def holder(tmp_path):
+    """A child process holding the tool lock on tmp_path (and listening on nothing)."""
+    helper = spawn(HOLD_LOCK, tmp_path)
+    assert helper.stdout.readline().strip() == "locked"
+    yield helper
+    stop(helper)
+
+
+# -- the start-up order ---------------------------------------------------------------------------
+
+
+def test_the_theme_is_applied_dark_with_the_application(start, qapp):
+    assert run(qapp) == 0
+    assert start.themes == [(qapp, "dark")]
+
+
+def test_the_process_is_contained_before_the_lock_and_everything_else(start, qapp, monkeypatch):
     order = []
     monkeypatch.setattr(app, "contain_self", lambda: order.append("contain"))
-    monkeypatch.setattr(app, "acquire", lambda home: order.append("acquire"))  # returns None: main stops there
-    assert main([]) == 1
-    assert order == ["contain", "acquire"]
+    monkeypatch.setattr(app, "acquire", lambda home: order.append("acquire"))  # returns None: the ask comes next
+    monkeypatch.setattr(app, "ask_first_to_show", lambda name: order.append("ask") or True)
+    assert run(qapp) == 0
+    assert order == ["contain", "acquire", "ask"]
 
 
-def test_main_does_not_start_when_the_process_cannot_be_contained(start, monkeypatch, capsys):
-    def fail(): raise OSError("no job object")
+def test_a_return_before_the_event_loop_leaves_no_quit_timer_running(start, qapp, monkeypatch, timers):
+    monkeypatch.setattr(app, "acquire", lambda home: None)
+    monkeypatch.setattr(app, "ask_first_to_show", lambda name: True)  # a second launch: returns without a loop
+    assert run(qapp) == 0
+    assert timers._timers and not any(timer.isActive() for timer in timers._timers)
+
+
+def test_the_home_folder_is_made_before_the_lock_is_taken(start, qapp, monkeypatch, tmp_path):
+    home = tmp_path / "new" / "home"
+    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(home))
+    seen = []
+    monkeypatch.setattr(app, "acquire", lambda h: seen.append(h.is_dir()))  # returns None
+    monkeypatch.setattr(app, "ask_first_to_show", lambda name: True)
+    assert run(qapp) == 0 and seen == [True]
+
+
+def test_a_process_that_cannot_be_contained_says_so_and_does_not_open(start, qapp, monkeypatch):
+    def fail():
+        raise OSError("no job object")
+
     seen = []
     monkeypatch.setattr(app, "contain_self", fail)
     monkeypatch.setattr(app, "acquire", lambda home: seen.append(home))
-    assert main([]) == 1 and seen == [] and start.window is None
-    assert "no job object" in capsys.readouterr().out
+    assert run(qapp) == 1 and seen == [] and FakeWindow.instances == []
+    (box,) = start.boxes
+    assert box["title"] == "Transcriber" and box["icon"] == QMessageBox.Icon.Critical
+    assert box["buttons"] == QMessageBox.StandardButton.Ok
+    assert "Transcriber could not set up the clean-up of the programs it starts, so it did not open." in box["text"]
+    assert "no job object" not in box["text"] + box["more"]  # the outside error text is not shown
 
 
-def test_main_with_a_missing_program_blocks_links_and_leaves_the_worker_off(start, monkeypatch, tmp_path):
-    saved, _ = open_line(tmp_path / "line.db")
-    saved.add("https://saved", "")
-    saved.close()
-    monkeypatch.setattr(app, "check_tools",
-                        lambda settings, which: StartupReport(["The speech engine is not set up. Run the engine setup."],
-                                                              ["Deno is not installed"]))
-    assert main([]) == 0
-    assert start.window["blocked"] is True and start.worker_started.wait(0.3) is False
-    shown = start.window["start_messages"]
-    assert shown[-1] == "The speech engine is not set up. Run the engine setup." and "Deno is not installed" in shown
-    again, _ = open_line(tmp_path / "line.db")
-    assert [i.url for i in again.snapshot().waiting] == ["https://saved"]  # still saved
-    again.close()
+# -- a second launch ------------------------------------------------------------------------------
 
 
-def test_main_with_only_a_warning_shows_it_once_and_starts_the_worker(start, monkeypatch):
-    monkeypatch.setattr(app, "check_tools",
-                        lambda settings, which: StartupReport([], ["YouTube links may fail: Deno is not installed"]))
-    assert main([]) == 0
-    assert start.window["blocked"] is False and start.worker_started.wait(2) is True
-    assert start.window["start_messages"].count("YouTube links may fail: Deno is not installed") == 1
+def test_second_launch_sends_show_and_exits(start, qapp, monkeypatch, tmp_path):
+    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    monkeypatch.setattr(app, "server_name", lambda: name)
+    first = spawn(FAKE_FIRST_COPY, tmp_path, name)
+    try:
+        assert first.stdout.readline().strip() == "ready"
+        assert app.main_window([]) == 0  # no event loop was started: it returned by itself
+        assert first.stdout.readline().strip() == "show"  # the first copy was told once
+    finally:
+        printed = stop(first)
+    assert printed.split() == []  # and not a second time
+    assert FakeWindow.instances == [] and start.boxes == [] and start.themes  # no window, no box
+    assert start.ctx is None  # and no worker
 
 
-def test_main_hands_the_real_worker_its_settings_tools_and_line(start, monkeypatch):
-    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
-    assert main([]) == 0 and start.worker_started.wait(2) is True
-    ctx = start.context
-    assert ctx.settings.home.name and ctx.tools.ytdlp and ctx.line is not None and callable(ctx.on_step)
+def test_no_answer_shows_error_box(start, qapp, holder):
+    # The real ask, against a lock holder that listens on nothing: it gives up after its three seconds.
+    assert app.main_window([]) == 1
+    assert FakeWindow.instances == [] and start.ctx is None
+    (box,) = start.boxes
+    assert box["title"] == "Transcriber" and box["icon"] == QMessageBox.Icon.Critical
+    assert box["buttons"] == QMessageBox.StandardButton.Ok  # OK only: it stays until OK
+    assert box["format"] == Qt.TextFormat.RichText and box["text"] == f"<b>{NOT_ANSWERING}</b>"
+    assert box["more"] == NOT_ANSWERING_MORE
 
 
-def test_main_with_a_repo_problem_blocks_links_like_a_missing_program(start, monkeypatch, tmp_path):
-    saved, _ = open_line(tmp_path / "line.db")
-    saved.add("https://saved", "")
-    saved.close()
-    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], ["Deno is not installed"]))
-    monkeypatch.setattr(app, "repo_problem", lambda settings: "The transcripts folder was not found at X.")
-    assert main([]) == 0
-    assert start.window["blocked"] is True and start.worker_started.wait(0.3) is False
-    shown = start.window["start_messages"]
-    assert shown[-1] == "The transcripts folder was not found at X." and "Deno is not installed" in shown
-    again, _ = open_line(tmp_path / "line.db")
-    assert [i.url for i in again.snapshot().waiting] == ["https://saved"]  # still saved for a start that works
-    again.close()
+def test_the_ask_is_made_with_this_users_pipe_name(start, qapp, monkeypatch, holder):
+    asked = []
+    monkeypatch.setattr(app, "ask_first_to_show", lambda name: asked.append(name) or False)
+    name = app.server_name()
+    monkeypatch.setattr(app, "server_name", lambda: name)
+    assert app.main_window([]) == 1 and asked == [name]
 
 
-def test_main_asks_about_the_repo_with_the_loaded_settings(start, monkeypatch):
+def test_the_first_copy_brings_its_window_forward_when_a_second_one_asks(start, qapp, monkeypatch, timers):
+    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    monkeypatch.setattr(app, "server_name", lambda: name)
+    asker = {}
+
+    def launch():  # the event loop is running, so the server is already listening
+        asker["helper"] = spawn(ASK_SHOW, name, 5)
+        timers.after(50, poll)
+
+    def poll():
+        if asker["helper"].poll() is not None:
+            qapp.quit()
+        else:
+            timers.after(50, poll)
+
+    timers.after(0, launch)
+    timers.after(20000, qapp.quit)  # a stuck helper must not hold the test
+    try:
+        assert app.main_window([]) == 0
+        out = asker["helper"].stdout.read()
+    finally:
+        timers.stop_all()
+        if "helper" in asker:
+            stop(asker["helper"])
+    assert out.split()[0] == "True" and start.window.front == 1
+
+
+# -- the worker and what it is given ----------------------------------------------------------------
+
+
+def test_the_worker_is_started_with_settings_tools_line_and_ways_to_report(start, qapp):
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    ctx = start.ctx
+    assert ctx.settings.home.name and ctx.tools.ytdlp and ctx.line is start.window.line and callable(ctx.on_step)
+    assert callable(start.finished)
+    assert start.window.blocked is False and start.window.notices == []
+    assert start.window.open_outside is app.open_outside
+
+
+def test_the_worker_reports_through_the_box_the_window_reads(start, qapp):
+    from study_transcriber.progress import Progress
+
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    box, ctx = start.window.box, start.ctx
+    ctx.on_step("download", None)
+    ctx.on_info("A talk", "youtube")
+    ctx.on_bytes(2_500_000)
+    assert box.get().downloaded_bytes == 2_500_000 and box.info() == ("A talk", "YouTube")
+    ctx.on_step("transcribe", 84)
+    ctx.on_progress(12.5, 60.0)
+    assert box.get().at == 12.5 and box.get().of == 60.0
+    ctx.say("commit: refused")
+    ctx.backup(4)
+    ctx.on_failed("https://a", "download", "Could not download that link.")
+    assert box.take_replies() == [Reply("plain", "commit: refused"), Reply(
+        "bad", "Not filed (download): Could not download that link. Type retry to try it again.")]
+    assert box.backup_notice() == "backup pending: 4 commits"
+    assert isinstance(box.get(), Progress)
+
+
+def test_the_repo_is_asked_about_with_the_loaded_settings(start, qapp, monkeypatch):
     seen = []
-    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
     monkeypatch.setattr(app, "repo_problem", lambda settings: seen.append(settings.transcripts))
-    assert main([]) == 0
+    assert run(qapp) == 0
     assert len(seen) == 1 and seen[0].name == "transcripts"
 
 
-# -- the backup line -----------------------------------------------------------------------------
+# -- a problem at start-up keeps the window open -----------------------------------------------------
 
 
-def test_the_box_holds_the_backup_count_and_words_it_for_the_window():
-    box = ProgressBox()
-    assert box.backup_notice() == ""
-    box.set_backup(3)
-    assert box.backup_notice() == "backup pending: 3 commits"
-    box.set_backup(1)
-    assert box.backup_notice() == "backup pending: 1 commit"
-    box.set_backup(0)
-    assert box.backup_notice() == ""
+def add_saved_link(tmp_path):
+    saved, _ = open_line(tmp_path / "line.db")
+    saved.add("https://saved", "")
+    saved.close()
 
 
-def test_window_shows_the_backup_line_while_commits_are_waiting_and_not_after():
-    ln = MemoryLine(); clock = FakeClock(); box = ProgressBox()
-    box.set_backup(2)
-    term = FakeTerminal("")
-    def sleep(s):
-        clock.sleep(s)
-        if clock.t > 1.5: box.set_backup(0)
-        if clock.t > 3.5: raise Stop
+def waiting(tmp_path) -> list[str]:
+    again, _ = open_line(tmp_path / "line.db")
+    urls = [i.url for i in again.snapshot().waiting]
+    again.close()
+    return urls
+
+
+def test_startup_problem_keeps_window_open_and_links_kept(start, qapp, monkeypatch, tmp_path):
+    add_saved_link(tmp_path)
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport(
+        ["The speech engine is not set up. Run the engine setup."], ["Deno is not installed"]))
+    assert run(qapp) == 0
+    window = start.window
+    assert window.shown is True and window.blocked is True and start.worker_started.wait(0.3) is False
+    assert [(n.level, n.text) for n in window.notices] == [
+        ("WARN", "Deno is not installed"), ("ERROR", "The speech engine is not set up. Run the engine setup.")]
+    assert window.replies == [Reply("plain", "Started with a problem; see the notice.")]
+    # A link added from the open window is kept, with the blocked words, and the saved one is still there.
+    reply, action = add_reply("https://new Python", window.line, window.blocked, "")
+    assert reply == Reply("plain", "Added as number 2. It starts once the problem is fixed.") and action is None
+    assert waiting(tmp_path) == ["https://saved", "https://new"]
+
+
+def test_a_repo_problem_blocks_like_a_missing_program(start, qapp, monkeypatch, tmp_path):
+    add_saved_link(tmp_path)
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], ["Deno is not installed"]))
+    monkeypatch.setattr(app, "repo_problem", lambda settings: "The transcripts folder was not found at X.")
+    assert run(qapp) == 0
+    window = start.window
+    assert window.blocked is True and start.worker_started.wait(0.3) is False
+    assert [n.level for n in window.notices] == ["WARN", "ERROR"] and window.notices[-1].text.startswith("The transcripts")
+    assert waiting(tmp_path) == ["https://saved"]  # still saved for a start that works
+
+
+def test_a_bad_settings_file_opens_the_window_blocked_with_the_problem(start, qapp, tmp_path):
+    (tmp_path / "settings.env").write_text("ENGINE_PATHS=D:\\typo\n", encoding="utf-8")
+    add_saved_link(tmp_path)
+    assert run(qapp) == 0
+    window = start.window
+    assert window.shown and window.blocked is True and start.worker_started.wait(0.3) is False
+    (notice,) = window.notices
+    assert notice.level == "ERROR" and "ENGINE_PATHS" in notice.text
+    assert window.replies == [Reply("plain", "Started with a problem; see the notice.")]
+    assert waiting(tmp_path) == ["https://saved"]
+
+
+def test_a_warning_alone_shows_once_and_starts_the_worker(start, qapp, monkeypatch):
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport(
+        [], ["YouTube links may fail: Deno is not installed"]))
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    window = start.window
+    assert window.blocked is False and window.replies == []
+    assert [(n.level, n.text) for n in window.notices] == [("WARN", "YouTube links may fail: Deno is not installed")]
+
+
+def test_a_damaged_line_and_an_interrupted_link_are_info_notices_before_the_rest(start, qapp, monkeypatch, tmp_path):
+    (tmp_path / "line.db").write_bytes(b"this is not a database" * 100)
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport(["blocked"], ["careful"]))
+    assert run(qapp) == 0
+    levels = [n.level for n in start.window.notices]
+    assert levels[0] == "INFO" and levels[-2:] == ["WARN", "ERROR"]
+    assert "could not be read" in start.window.notices[0].text
+
+
+# -- the end ----------------------------------------------------------------------------------------
+
+
+def test_the_lock_and_the_pipe_are_let_go_when_the_window_closes(start, qapp, monkeypatch, tmp_path):
+    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    monkeypatch.setattr(app, "server_name", lambda: name)
+    assert run(qapp) == 0
+    from study_transcriber.lock import acquire
+
+    again = acquire(tmp_path)
+    assert again is not None  # a new copy can start
+    again.release()
+    assert app.ask_first_to_show(name, 0.4) is False  # and nothing listens on the pipe any more
+
+
+def test_the_server_is_closed_when_the_window_closes_and_listens_for_the_window(start, qapp, monkeypatch):
+    made = []
+    real = app.InstanceServer
+
+    class Kept(real):  # kept alive here, so only an explicit close can end it
+        def __init__(self, name, on_show):
+            super().__init__(name, on_show)
+            self.closed = 0
+            self.on_show = on_show
+            made.append(self)
+
+        def close(self):
+            self.closed += 1
+            super().close()
+
+    monkeypatch.setattr(app, "InstanceServer", Kept)
+    assert run(qapp) == 0
+    (server,) = made
+    assert server.closed == 1
+    server.on_show()
+    assert start.window.front == 1  # what the pipe calls is the window's own bring_to_front
+
+
+def test_the_lock_is_let_go_even_when_the_window_cannot_be_built(start, qapp, monkeypatch, tmp_path):
+    class Broken:
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("window failed")
+
+    monkeypatch.setattr(app, "MainWindow", Broken)
+    with pytest.raises(RuntimeError):
+        run(qapp)
+    from study_transcriber.lock import acquire
+
+    again = acquire(tmp_path)
+    assert again is not None
+    again.release()
+
+
+def test_the_pipe_is_listened_on_while_the_window_runs(start, qapp, monkeypatch, timers):
+    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    monkeypatch.setattr(app, "server_name", lambda: name)
+    from PySide6.QtNetwork import QLocalSocket
+
+    seen = []
+
+    def probe():
+        socket = QLocalSocket()
+        socket.connectToServer(name)
+        seen.append(socket.waitForConnected(1000))
+        socket.abort()
+        qapp.quit()
+
+    timers.after(0, probe)  # in the event loop, after the server is listening
+    assert run(qapp, quit_after_ms=20000) == 0 and seen == [True]  # the long timer is only a limit
+
+
+def test_a_pipe_that_cannot_be_taken_does_not_stop_the_window(start, qapp, monkeypatch):
+    class Refusing:
+        def __init__(self, name, on_show):
+            pass
+
+        def listen(self):
+            return False
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(app, "InstanceServer", Refusing)
+    assert run(qapp) == 0 and start.window.shown is True
+
+
+# -- __main__ ---------------------------------------------------------------------------------------
+
+
+def test_main_runs_the_window_with_the_arguments_after_the_program_name(monkeypatch):
+    seen = []
+    monkeypatch.setattr(app, "main_window", lambda argv: seen.append(argv) or 7)
+    monkeypatch.setattr(sys, "argv", ["study_transcriber", "--one", "two"])
+    with pytest.raises(SystemExit) as ended:
+        runpy.run_module("study_transcriber", run_name="__main__")
+    assert ended.value.code == 7 and seen == [["--one", "two"]]
+
+
+def test_the_open_outside_flag_runs_the_helper_before_the_app_or_qt_is_imported():
+    code = ("import runpy, sys\n"
+            "sys.argv = ['study_transcriber', '--open-outside', '--', 'file:///C:/Windows/notepad.exe']\n"
+            "try:\n"
+            "    runpy.run_module('study_transcriber', run_name='__main__')\n"
+            "except SystemExit as ended:\n"
+            "    print(ended.code, 'PySide6' in sys.modules, 'study_transcriber.app' in sys.modules)\n")
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                            timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["1", "False", "False"]
+
+
+# -- with the real window and theme -------------------------------------------------------------------
+
+
+def event_loop_runs() -> bool:
+    """True when a fresh event loop really processes events (a stray quit leaves every loop returning at once)."""
+    from PySide6.QtCore import QEventLoop
+
+    fired = []
+    loop = QEventLoop()
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(lambda: (fired.append(1), loop.quit()))
+    timer.start(50)
+    loop.exec()
+    timer.stop()
+    return bool(fired)
+
+
+@pytest.fixture
+def real_window_guard(qapp):
+    """A real window outlives ``main_window`` (it is only released when the call returns). Qt quits the application
+    when the last window closes, and a quit with no event loop running leaves every later loop in the process
+    returning at once, so the pipe tests that follow never get their events. In the tool the process ends with the
+    loop, so only a test run can meet this: the quit-on-last-window rule is off while the real window lives, and
+    whatever window is left is closed and deleted before the rule comes back."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from PySide6.QtWidgets import QApplication
+
+    qapp.setQuitOnLastWindowClosed(False)
     try:
-        window_loop(term, ln, box, clock=clock, sleep=sleep)
-    except Stop:
-        pass
-    assert "backup pending: 2 commits" in term.drawn[0] and "backup pending" not in term.drawn[-1]
+        yield
+    finally:
+        for widget in QApplication.topLevelWidgets():
+            widget.close()
+            widget.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qapp.setQuitOnLastWindowClosed(True)
+        assert event_loop_runs(), "a stray quit left the event loops of every later test dead"
 
 
-def test_main_hands_the_worker_ways_to_tell_the_window_about_the_backup(start, monkeypatch):
+# runs after the join
+def test_the_real_window_opens_with_the_real_theme(qapp, tmp_path, monkeypatch, timers, real_window_guard):
+    from PySide6.QtWidgets import QApplication
+
+    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(tmp_path))
+    monkeypatch.setattr(app, "server_name", lambda: f"study-transcriber-test-{uuid.uuid4().hex}"[:60])
     monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
-    assert main([]) == 0 and start.worker_started.wait(2) is True
-    ctx = start.context
-    ctx.say("commit: refused")
-    ctx.backup(4)
-    assert start.box.take_messages() == ["commit: refused"] and start.box.backup_notice() == "backup pending: 4 commits"
+    monkeypatch.setattr(app, "repo_problem", lambda settings: None)
+    monkeypatch.setattr(app, "worker_loop", lambda ctx, finished: None)
+    titles: list[str] = []
 
+    def look():  # asks again until the window is on screen, however slow the start was
+        titles[:] = [w.windowTitle() for w in QApplication.topLevelWidgets() if w.isVisible()]
+        if "Transcriber" in titles:
+            qapp.quit()
+        else:
+            timers.after(50, look)
 
-# -- the byte count of a download ----------------------------------------------------------------
-
-
-def test_the_box_keeps_the_byte_count_only_while_a_download_is_the_step():
-    box = ProgressBox()
-    box.set_bytes(5)  # nothing in progress: nothing to attach it to
-    assert box.get() is None
-    box.set(Progress("download", 7.0, 84))
-    box.set_bytes(1200)
-    assert box.get() == Progress("download", 7.0, 84, 1200)
-    box.set_bytes(3400000)
-    assert box.get() == Progress("download", 7.0, 84, 3400000)
-    box.set(Progress("transcribe", 9.0, 84))
-    box.set_bytes(5)  # a late count from a finished download is not shown against the next step
-    assert box.get() == Progress("transcribe", 9.0, 84)
-    step_reporter(box, FakeClock())("download", None)
-    assert box.get().downloaded_bytes is None  # a new download starts without the last one's count
-
-
-def test_main_hands_the_worker_the_box_for_the_byte_count(start, monkeypatch):
-    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
-    assert main([]) == 0 and start.worker_started.wait(2) is True
-    start.box.set(Progress("download", 0.0, None))
-    start.context.on_bytes(2500000)
-    assert start.box.get().downloaded_bytes == 2500000
+    timers.after(0, look)
+    timers.after(30000, qapp.quit)  # only a limit: a window that never appears fails the assertion below
+    try:
+        assert app.main_window([]) == 0
+    finally:
+        timers.stop_all()
+    assert "Transcriber" in titles
