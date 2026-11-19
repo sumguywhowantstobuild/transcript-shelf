@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from study_transcriber.links import clean_page_url
+from study_transcriber.links import clean_page_url, platform_for_host
 
 
 def test_instagram_rpxt_dropped():
@@ -82,9 +82,9 @@ def test_a_value_that_is_not_a_url_comes_back_unchanged():
         assert clean_page_url(text, "youtube") == text
 
 
-def test_x_is_in_the_table_though_the_platform_mapping_gives_other():
+def test_x_is_in_the_table_and_the_platform_mapping_gives_x():
     from study_transcriber.download import platform_for
-    assert platform_for("Twitter") == "other"  # Task 11 changes this, not this task
+    assert platform_for("Twitter") == "x"
     assert clean_page_url("https://x.com/u/status/1?s=09", "x") == "https://x.com/u/status/1"
 
 
@@ -116,3 +116,26 @@ def test_a_second_cleaning_changes_nothing(platform):
     url = "https://h.example/p?v=1&id=2&story_fbid=3&rpxt=4&a=5&s=6#f"
     once = clean_page_url(url, platform)
     assert clean_page_url(once, platform) == once
+
+
+# -- the site a link's host names (Task 10) ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("url, platform", [
+    ("https://www.tiktok.com/@a/video/1", "tiktok"), ("https://vt.tiktok.com/ZS1/", "tiktok"),
+    ("https://youtu.be/abc", "youtube"), ("https://m.youtube.com/watch?v=a", "youtube"),
+    ("https://www.facebook.com/watch/?v=1", "facebook"), ("https://fb.watch/x/", "facebook"),
+    ("https://www.instagram.com/reel/a/", "instagram"), ("https://x.com/a/status/1", "x"),
+    ("https://twitter.com/a/status/1", "x"), ("HTTPS://WWW.YOUTUBE.COM/watch?v=a", "youtube"),
+    ("https://example.com/v", "other"), ("https://notyoutube.com/v", "other"), ("https://youtube.com.evil.example/", "other"),
+    ("https://user:pw@www.tiktok.com/a", "tiktok"), ("", "other"), ("not a link", "other"), ("https://[::1", "other"),
+])
+def test_platform_for_host(url, platform):
+    assert platform_for_host(url) == platform
+
+
+def test_platform_for_host_only_returns_platforms_the_rules_know():
+    from study_transcriber import rules
+
+    for url in ("https://x.com/a", "https://example.com", "", "https://fb.watch/a"):
+        assert platform_for_host(url) in rules.PLATFORMS

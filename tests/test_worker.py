@@ -1,5 +1,6 @@
-"""The worker: one link from the line to a checked note in the transcripts repo, with fake yt-dlp, engine helper,
-FFprobe and checker. The failure tests also prove what a failure leaves behind: the audio kept, the repo untouched."""
+"""The worker: one link from the line to a checked note in the transcripts repo, with fake yt-dlp, engine helper
+and FFprobe, and the real note check. The failure tests also prove what a failure leaves behind: the audio kept,
+the repo untouched."""
 
 import hashlib
 import json
@@ -15,16 +16,20 @@ from pathlib import Path
 import pytest
 import yaml
 
-import transcript_rules
-from study_transcriber import commit, worker
-from study_transcriber.download import StepFailed
-from study_transcriber.line import FAILED
+from study_transcriber import commit, net, rules, worker
+from study_transcriber import download as download_module
+from study_transcriber.checker import check_note
+from study_transcriber.download import NO_VIDEO_MESSAGE, SITE_CHANGED_MESSAGE, StepFailed
+from study_transcriber.line import FAILED, FiledNote
 from study_transcriber.linestore import LineStore
+from study_transcriber.net import NetError
 from study_transcriber.note import note_rel
 from study_transcriber.proc import Result, run
+from study_transcriber.repo import MARKER
 from study_transcriber.settings import Settings
 from study_transcriber.startup import Tools
 from study_transcriber.worker import Context, Outcome, process, work_one, worker_loop
+from study_transcriber.xpost import oembed_url
 
 FAKES = Path(__file__).parent / "fakes"
 TODAY = date(2026, 11, 2)
@@ -55,23 +60,23 @@ def repo(tmp_path):
                         ("commit.gpgsign", "false"), ("core.autocrlf", "false"),
                         ("core.hooksPath", str(path.parent / "no-hooks"))):
         git(path, "config", name, value)
-    git(path, "commit", "-q", "--allow-empty", "-m", "first")  # the real repo has its scaffolding commit
+    (path / MARKER).write_bytes(b"")  # the real repo has its marker and its scaffolding commit
+    git(path, "add", "--", MARKER)
+    git(path, "commit", "-q", "-m", "first")
     return path
 
 
 @pytest.fixture
 def settings(tmp_path, home, repo):
-    return Settings(hub=tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe", transcripts=repo,
-                    transcripts_remote="", engine=tmp_path / "engine", ytdlp=tmp_path / "yt-dlp.exe",
-                    word_list="Claude Code.", home=home)
+    return Settings(transcripts=repo, transcripts_remote="", engine=tmp_path / "engine",
+                    ytdlp=tmp_path / "yt-dlp.exe", word_list="Claude Code.", home=home)
 
 
 @pytest.fixture
 def tools(tmp_path):
     return Tools(ytdlp=[sys.executable, str(FAKES / "fake_ytdlp.py")],
                  engine=[sys.executable, str(FAKES / "fake_engine.py")], engine_dir=tmp_path,
-                 ffprobe=[sys.executable, str(FAKES / "fake_ffprobe.py")],
-                 hub_python=[sys.executable, str(FAKES / "fake_checker.py")])
+                 ffprobe=[sys.executable, str(FAKES / "fake_ffprobe.py")])
 
 
 @pytest.fixture
@@ -142,9 +147,9 @@ def failure(call, *args) -> tuple[str, str]:
 
 
 def repo_files(repo: Path) -> list[str]:
-    """Everything in the repo outside .git, as relative paths."""
+    """Everything in the repo outside .git (and the marker every transcripts repo has), as relative paths."""
     return sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*") if ".git" not in p.relative_to(repo).parts
-                  and p.is_file())
+                  and p.is_file() and p.name != MARKER)
 
 
 def front_matter(path: Path) -> dict:
@@ -157,10 +162,10 @@ def front_matter(path: Path) -> dict:
 def test_success_writes_one_note(ctx, line, repo, home):
     item = start(line, topic="Python, n8n")
     outcome = process(item, ctx)
-    assert outcome == Outcome("filed", repo / NOTE, f"Filed {NOTE}")
+    assert outcome == Outcome("filed", repo / NOTE, f"Filed {NOTE}", "A talk", "youtube", ("python", "n8n"))
     assert repo_files(repo) == [NOTE]
     meta = front_matter(repo / NOTE)
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
     assert meta["video_id"] == "abc123" and meta["tags"] == ["python", "n8n"] and meta["duration_seconds"] == 84
     text = (repo / NOTE).read_text(encoding="utf-8")
     assert "Hello and welcome." in text and "to build a small tool." in text
@@ -170,13 +175,12 @@ def test_success_writes_one_note(ctx, line, repo, home):
     assert Path(saved.audio).is_file()
 
 
-def test_the_note_is_checked_as_it_will_be_filed(ctx, line, repo, tools, tmp_path, monkeypatch):
-    log = tmp_path / "checker.log"
-    monkeypatch.setenv("FAKE_CHECKER_LOG", str(log))
+def test_the_note_is_checked_as_it_will_be_filed(ctx, line, repo, monkeypatch):
+    calls = []
+    real = worker.check_note
+    monkeypatch.setattr(worker, "check_note", lambda rel, text: calls.append((rel, text)) or real(rel, text))
     process(start(line), ctx)
-    (call,) = [json.loads(row) for row in log.read_text(encoding="utf-8").splitlines()]
-    assert call["argv"][1:] == ["--root", str(repo), NOTE]
-    assert call["text"] == (repo / NOTE).read_text(encoding="utf-8")
+    assert calls == [(NOTE, (repo / NOTE).read_text(encoding="utf-8"))]
 
 
 def test_duplicate_skips_download(ctx, line, repo, ytdlp_calls, engine_calls):
@@ -185,13 +189,13 @@ def test_duplicate_skips_download(ctx, line, repo, ytdlp_calls, engine_calls):
     line.done(current(line).id)
     ytdlp_calls_before = len(ytdlp_calls())
     outcome = process(start(line, "https://youtu.be/abc123?si=x"), ctx)
-    assert outcome == Outcome("duplicate", repo / NOTE, f"Already filed as {NOTE}")
+    assert outcome == Outcome("duplicate", repo / NOTE, f"Already filed as {NOTE}", "A talk", "youtube", ())
     new_calls = ytdlp_calls()[ytdlp_calls_before:]
     assert len(new_calls) == 1 and "-j" in new_calls[0]  # only the metadata call
     assert len(engine_calls()) == 1 and (repo / NOTE).read_bytes() == before and repo_files(repo) == [NOTE]
 
 
-def test_download_failure_leaves_hub_untouched(ctx, line, repo, monkeypatch):
+def test_download_failure_leaves_the_repo_untouched(ctx, line, repo, monkeypatch):
     monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
     step, message = failure(process, start(line), ctx)
     assert step == "download" and "Could not download" in message
@@ -228,18 +232,43 @@ def test_progress_is_ignored_when_nobody_listens(ctx, line, repo):
     assert repo_files(repo) == [NOTE]
 
 
-def test_checker_rejection_not_written(ctx, line, repo, monkeypatch):
-    monkeypatch.setenv("FAKE_CHECKER_MODE", "problems")
-    monkeypatch.setenv("FAKE_CHECKER_LINES", f"{NOTE}: summary is required|{NOTE}: url must start with http")
+def test_worker_check_failure_writes_nothing(ctx, line, repo, monkeypatch):
+    """A note the rules refuse (here: one with no summary, so the real check finds it) fails at step ``check``
+    with the first problem, writes nothing, and keeps the audio."""
+    real = worker.render_note
+    monkeypatch.setattr(worker, "render_note", lambda *args: "\n".join(
+        row for row in real(*args).split("\n") if not row.startswith("summary:")))
     step, message = failure(process, start(line), ctx)
     assert (step, message) == ("check", f"{NOTE}: summary is required")
     assert Path(current(line).audio).is_file() and repo_files(repo) == []
+    assert not (repo / "youtube").exists()
 
 
-def test_checker_that_cannot_run_blocks_the_note(ctx, line, repo, monkeypatch):
-    monkeypatch.setenv("FAKE_CHECKER_MODE", "usage")
+def make_junction(link: Path, target: Path) -> None:
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+    if made.returncode != 0:
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except OSError:
+            pytest.skip("neither a junction nor a symbolic link could be made here")
+
+
+def test_a_platform_folder_that_leads_outside_the_repo_is_never_written_to(ctx, line, repo, tmp_path):
+    outside = tmp_path / "shared"
+    outside.mkdir()
+    make_junction(repo / "youtube", outside)  # the repo is marked and its own top folder: only a folder leads out
     step, message = failure(process, start(line), ctx)
-    assert step == "check" and "could not run" in message and repo_files(repo) == []
+    assert (step, message) == ("write", f"{NOTE} would be written outside the transcripts repo, so nothing was written.")
+    assert list(outside.iterdir()) == []  # nothing, not even a temporary file
+    assert Path(current(line).audio).is_file() and repo_files(repo) == []
+
+
+def test_a_platform_folder_inside_the_repo_by_a_link_is_still_written(ctx, line, repo):
+    real = repo / "kept"
+    real.mkdir()
+    make_junction(repo / "youtube", real)
+    assert process(start(line), ctx).kind == "filed"
+    assert (real / Path(NOTE).name).is_file()
 
 
 def test_taken_name_never_replaced(ctx, line, repo):
@@ -252,7 +281,7 @@ def test_taken_name_never_replaced(ctx, line, repo):
     assert repo_files(repo) == [NOTE]  # no temporary file left behind
 
 
-def test_hub_missing_fails_before_download(ctx, line, settings, ytdlp_calls, tmp_path):
+def test_repo_missing_fails_before_download(ctx, line, settings, ytdlp_calls, tmp_path):
     gone = tmp_path / "no-such-repo"
     ctx = replace(ctx, settings=replace(settings, transcripts=gone))
     step, message = failure(process, start(line), ctx)
@@ -260,7 +289,7 @@ def test_hub_missing_fails_before_download(ctx, line, settings, ytdlp_calls, tmp
     assert ytdlp_calls() == []
 
 
-def test_unwritable_hub_fails_before_download(ctx, line, repo, ytdlp_calls):
+def test_unwritable_repo_fails_before_download(ctx, line, repo, ytdlp_calls):
     (repo / f".write-probe-{os.getpid()}").mkdir()  # the probe file cannot be created over a folder
     step, message = failure(process, start(line), ctx)
     assert step == "download" and "transcripts folder" in message and "cannot be written to" in message
@@ -306,7 +335,7 @@ def test_retry_reuses_kept_audio(ctx, line, repo, monkeypatch, ytdlp_calls, engi
     failure(process, item, ctx)
     first = current(line)
     line.fail(first.id, "transcribe", "x")
-    assert line.add(LINK, "") == "requeued"
+    assert line.retry(first.id) is True
     monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")
     failure(process, line.next(), ctx)  # a second transcription failure
     second = current(line)
@@ -314,7 +343,7 @@ def test_retry_reuses_kept_audio(ctx, line, repo, monkeypatch, ytdlp_calls, engi
     assert len(downloads(ytdlp_calls())) == 1  # the second attempt did not download again
     assert len(metadata_calls(ytdlp_calls())) == 2
     line.fail(second.id, "transcribe", "x")
-    line.add(LINK, "")
+    assert line.retry(second.id) is True
     monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
     process(line.next(), ctx)  # the third attempt works with the kept audio
     assert len(downloads(ytdlp_calls())) == 1 and repo_files(repo) == [NOTE]
@@ -340,7 +369,7 @@ def test_recorded_audio_that_is_gone_is_downloaded_again(ctx, line, ytdlp_calls)
     first = current(line)
     Path(first.audio).unlink()
     line.fail(first.id, "write", "x")
-    line.add(LINK, "")
+    assert line.retry(first.id) is True
     # the note was written by the first run; take it away so the second run files again
     for note in ctx.settings.transcripts.rglob("*.md"):
         note.unlink()
@@ -369,6 +398,180 @@ def test_duration_from_ffprobe_when_missing(ctx, line, repo, monkeypatch, probe_
     assert front_matter(repo / NOTE)["duration_seconds"] == expected
 
 
+# -- Task 6a: the downloaded sound must be about as long as the video ----------------------------------
+
+WRONG_LENGTH = ("The sound the site sent (2:00) doesn't match the video's length (1:08), "
+                "so it wasn't transcribed.")
+
+
+def video_of(seconds, key="Youtube") -> str:
+    """The fake yt-dlp's metadata line for a video of this length (``None``: the site does not say)."""
+    data = {"id": "abc123", "extractor_key": key, "title": "A talk", "uploader": "A speaker",
+            "webpage_url": "https://www.youtube.com/watch?v=abc123", "is_live": False}
+    if seconds is not None:
+        data["duration"] = seconds
+    return json.dumps(data)
+
+
+@pytest.fixture
+def probes(monkeypatch):
+    """Each file FFprobe was asked about, in order."""
+    asked = []
+    real = worker.probe_duration
+    monkeypatch.setattr(worker, "probe_duration", lambda tools, audio: asked.append(audio) or real(tools, audio))
+    return asked
+
+
+def test_a_sound_of_the_wrong_length_fails_the_download_and_records_no_audio(
+        ctx, line, repo, home, monkeypatch, engine_calls):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68.4))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "120.2")
+    step, message = failure(process, start(line), ctx)
+    assert (step, message) == ("download", WRONG_LENGTH)
+    saved = current(line)
+    assert not saved.audio and saved.run_dir  # nothing recorded as finished, so a retry downloads again
+    assert repo_files(repo) == [] and engine_calls() == []
+
+
+def test_the_wrong_length_reaches_the_line_as_a_failed_download(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "120")
+    line.add(LINK, "")
+    assert work_one(ctx, lambda outcome: None) is True
+    failed = line.snapshot().failed
+    assert [(f.step, f.message) for f in failed] == [("download", WRONG_LENGTH)]
+
+
+def test_a_retry_after_the_wrong_length_downloads_again(ctx, line, repo, monkeypatch, ytdlp_calls):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "120")
+    first = start(line)
+    failure(process, first, ctx)
+    line.fail(first.id, "download", WRONG_LENGTH)
+    assert line.retry(first.id) is True
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "68.5")
+    assert process(line.next(), ctx).kind == "filed"
+    assert len(downloads(ytdlp_calls())) == 2 and Path(current(line).audio).is_file()
+
+
+@pytest.mark.parametrize("sound", ["68", "72.9", "63.1", "78.0", "58.0"])  # the gap is at most 10.2 s
+def test_a_sound_within_the_tolerance_is_filed(ctx, line, repo, monkeypatch, sound):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", sound)
+    assert process(start(line), ctx).kind == "filed"
+
+
+@pytest.mark.parametrize("sound", ["79.0", "57.0", "0.4"])  # gaps of 11 s and more
+def test_a_sound_just_outside_the_tolerance_is_refused(ctx, line, monkeypatch, sound):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", sound)
+    step, message = failure(process, start(line), ctx)
+    assert step == "download" and message.startswith("The sound the site sent (")
+
+
+# Parked (Task 6a review, 2026-11-19): both lengths are compared in whole seconds, so within a second of the limit
+# the answer can be wrong either way. These record the gap and fail today; they pass once fractions are kept.
+@pytest.mark.xfail(strict=True, reason="parked: the check compares whole seconds")
+def test_a_sound_a_fraction_inside_the_tolerance_is_filed(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "57.9")  # a real gap of 10.1 s, inside 10.2 s
+    assert process(start(line), ctx).kind == "filed"
+
+
+@pytest.mark.xfail(strict=True, reason="parked: the check compares whole seconds")
+def test_a_sound_a_fraction_outside_the_tolerance_is_refused(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "78.9")  # a real gap of 10.9 s, outside 10.2 s
+    step, _ = failure(process, start(line), ctx)
+    assert step == "download"
+
+
+@pytest.mark.parametrize("video, probe_out, probe_exit", [
+    (84, "", "1"),         # FFprobe cannot say: the check is skipped
+    (84, "oops", "0"),
+    (None, "", "1"),       # neither length known
+])
+def test_an_unknown_length_skips_the_check(ctx, line, repo, monkeypatch, video, probe_out, probe_exit):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(video))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", probe_out)
+    monkeypatch.setenv("FAKE_FFPROBE_EXIT", probe_exit)
+    assert process(start(line), ctx).kind == "filed"
+
+
+def test_a_video_of_unknown_length_is_filed_with_the_measured_length_after_one_probe(
+        ctx, line, repo, monkeypatch, probes, steps):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(None))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "64.9")
+    process(start(line), ctx)
+    assert len(probes) == 1
+    assert front_matter(repo / NOTE)["duration_seconds"] == 64 and dict(steps)["transcribe"] == 64
+
+
+def test_a_probe_that_hangs_skips_the_check_and_the_line_moves_on(ctx, line, repo, monkeypatch):
+    monkeypatch.setattr(download_module, "_PROBE_SECONDS", 1)
+    monkeypatch.setenv("FAKE_FFPROBE_SLEEP", "30")
+    monkeypatch.setenv("FAKE_YTDLP_ID_FROM_URL", "1")
+    line.add("https://www.youtube.com/watch?v=aaa111", "")
+    line.add("https://www.youtube.com/watch?v=bbb222", "")
+    finished = []
+    started = time.monotonic()
+    assert work_one(ctx, finished.append) is True and work_one(ctx, finished.append) is True
+    assert [o.kind for o in finished] == ["filed", "filed"]  # the length was unknown, so the check was skipped
+    assert time.monotonic() - started < 50  # two stopped probes, never two 30 s sleeps run out
+    assert line.snapshot().done == 2 and line.snapshot().failed == []
+
+
+def test_a_download_of_known_length_is_probed_once(ctx, line, probes):
+    process(start(line), ctx)
+    assert len(probes) == 1
+
+
+def test_a_download_is_probed_once_even_when_the_probe_cannot_say(ctx, line, repo, monkeypatch, probes):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(None))
+    monkeypatch.setenv("FAKE_FFPROBE_EXIT", "1")
+    process(start(line), ctx)
+    assert len(probes) == 1 and front_matter(repo / NOTE)["duration_seconds"] == 0
+
+
+def test_reused_audio_is_not_checked_again(ctx, line, repo, monkeypatch, probes, ytdlp_calls):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")
+    first = start(line)
+    failure(process, first, ctx)  # downloaded and recorded (it passed the check), then the engine failed
+    assert len(probes) == 1 and current(line).audio
+    line.fail(first.id, "transcribe", "x")
+    assert line.retry(first.id) is True
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "300")  # would be refused, were the kept audio measured again
+    assert process(line.next(), ctx).kind == "filed"
+    assert len(probes) == 1 and len(downloads(ytdlp_calls())) == 1
+
+
+def test_reused_audio_of_a_video_of_unknown_length_is_measured_once_for_its_length(
+        ctx, line, repo, monkeypatch, probes):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(None))
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")
+    first = start(line)
+    failure(process, first, ctx)
+    line.fail(first.id, "transcribe", "x")
+    assert line.retry(first.id) is True
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
+    process(line.next(), ctx)
+    assert len(probes) == 2 and front_matter(repo / NOTE)["duration_seconds"] == 84  # one per attempt, not two
+
+
+def test_a_tiktok_is_downloaded_as_its_video_stream(ctx, line, monkeypatch, ytdlp_calls):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(84, key="TikTok"))
+    process(start(line), ctx)
+    (command,) = downloads(ytdlp_calls())
+    assert command[command.index("-f") + 1] == "b/ba"
+
+
+def test_a_youtube_video_is_downloaded_as_sound_only(ctx, line, ytdlp_calls):
+    process(start(line), ctx)
+    (command,) = downloads(ytdlp_calls())
+    assert command[command.index("-f") + 1] == "ba/b"
+
+
 @pytest.mark.parametrize("mode", ["nocaptions", "silence", "badbytes", "text"])
 def test_caption_failures_keep_audio_through_the_pipeline(ctx, line, repo, monkeypatch, mode):
     monkeypatch.setenv("FAKE_ENGINE_MODE", mode)
@@ -387,7 +590,7 @@ def test_retry_uses_a_fresh_engine_folder(ctx, line, repo, monkeypatch, engine_c
     stale.mkdir(exist_ok=True)
     (stale / "captions.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nSTALE WORDS\n", encoding="utf-8")
     line.fail(saved.id, "transcribe", "x")
-    line.add(LINK, "")
+    assert line.retry(saved.id) is True
     monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
     process(line.next(), ctx)
     text = (repo / NOTE).read_text(encoding="utf-8")
@@ -418,7 +621,51 @@ def test_work_one_files_the_link_and_marks_it_done(ctx, line, repo):
     assert work_one(ctx, finished.append) is True
     snap = line.snapshot()
     assert snap.done == 1 and snap.current is None and snap.failed == []
-    assert finished == [Outcome("filed", repo / NOTE, f"Filed {NOTE}")]
+    assert finished == [Outcome("filed", repo / NOTE, f"Filed {NOTE}", "A talk", "youtube", ())]
+
+
+def test_the_outcome_fields_the_window_needs_have_defaults():
+    outcome = Outcome("filed", None, "m")
+    assert (outcome.title, outcome.platform, outcome.tags) == ("", "", ())
+
+
+def test_on_info_hears_the_title_and_platform_before_the_duplicate_check(ctx, line, repo):
+    heard = []
+    process(start(line), ctx)  # the first filing makes the second a duplicate
+    line.done(current(line).id)
+    process(start(line, "https://youtu.be/abc123?si=x"), replace(ctx, on_info=lambda t, p: heard.append((t, p))))
+    assert heard == [("A talk", "youtube")]  # heard although the link turned out to be a duplicate
+
+
+def test_on_info_is_heard_once_per_link_and_after_the_download_step_starts(ctx, line):
+    order = []
+    ctx = replace(ctx, on_info=lambda t, p: order.append("info"),
+                  on_step=lambda step, seconds: order.append(step))
+    process(start(line), ctx)
+    assert order == ["download", "info", "transcribe", "check", "write"]
+
+
+def test_on_failed_hears_the_url_step_and_message_right_after_line_fail(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    line.add(LINK, "")
+    seen = []
+
+    def on_failed(url, step, message):
+        (failed,) = line.snapshot().failed  # the line already says it failed
+        seen.append((url, step, message, failed.step, failed.message))
+
+    finished = []
+    assert work_one(replace(ctx, on_failed=on_failed), finished.append) is True
+    ((url, step, message, line_step, line_message),) = seen
+    assert url == LINK and step == "download" and "Could not download" in message
+    assert (line_step, line_message) == (step, message) and finished == [None]
+
+
+def test_on_failed_is_not_heard_for_a_filed_link(ctx, line):
+    seen = []
+    line.add(LINK, "")
+    work_one(replace(ctx, on_failed=lambda *args: seen.append(args)), lambda outcome: None)
+    assert seen == []
 
 
 def test_work_one_turns_a_failure_into_a_failed_item(ctx, line, monkeypatch):
@@ -590,12 +837,12 @@ def test_one_commit_per_empty_line(ctx, line, repo, ids_from_urls):
     assert git(repo, "status", "--porcelain").stdout == ""
 
 
-def test_retried_when_line_empties_after_only_failures(ctx, line, repo, ids_from_urls, said, monkeypatch):
+def test_retried_when_line_empties_after_only_failures(ctx, line, repo, ids_from_urls, backup_counts, monkeypatch):
     monkeypatch.setenv("FAKE_YTDLP_FAIL_FOR", "bad")
     git(repo, "checkout", "-q", "-b", "scratch")
     line.add(link_for("one"), "")
     finish = run_worker(ctx)
-    wait_for(lambda: bool(said))  # the line emptied and the commit was refused
+    wait_for(lambda: paused(backup_counts))  # the line emptied and the commit waited
     assert [row[0] for row in line.outbox_pending()] == [note_for("one")]
     git(repo, "checkout", "-q", "main")
     line.add(link_for("bad"), "")  # the next batch is only a failure
@@ -605,7 +852,14 @@ def test_retried_when_line_empties_after_only_failures(ctx, line, repo, ids_from
     assert line.snapshot().failed[0].url.endswith("/bad")
 
 
-def test_refusal_keeps_outbox_and_message_once(ctx, line, repo, ids_from_urls, said, monkeypatch):
+def paused(states) -> bool:
+    return bool(states) and states[-1].state == "paused"
+
+
+def test_a_pause_keeps_the_outbox_and_is_a_state_not_a_message(ctx, line, repo, ids_from_urls, said,
+                                                               backup_counts, monkeypatch):
+    """Another branch (or a merge) holds the commit back: the window is told it as the backup's state, which it shows
+    as a notice, so the reply line is not used for it."""
     flushes = []
     real = worker.flush_outbox
 
@@ -618,20 +872,48 @@ def test_refusal_keeps_outbox_and_message_once(ctx, line, repo, ids_from_urls, s
     git(repo, "checkout", "-q", "-b", "scratch")
     line.add(link_for("one"), "")
     finish = run_worker(ctx)
+    wait_for(lambda: len(flushes) == 1 and paused(backup_counts))
+    assert backup_counts[-1] == commit.BackupState("paused", reason="branch", detail="scratch")
+    assert len(line.outbox_pending()) == 1 and said == []
+    git(repo, "checkout", "-q", "main")
+    line.add(link_for("two"), "")
+    wait_for(lambda: line.outbox_pending() == [] and not paused(backup_counts))
+    finish()
+    assert backup_counts[-1].state == "off"  # no backup address in this test: nothing is ever pushed
+
+
+def test_refusal_keeps_outbox_and_message_once(ctx, line, repo, ids_from_urls, said, monkeypatch):
+    flushes = []
+    real = worker.flush_outbox
+    hook = {"says": "no"}
+
+    def counted(*args, **kwargs):
+        result = real(*args, **kwargs)
+        flushes.append(result)
+        return result
+
+    def hooked(cmd, **kwargs):  # the repo's commit hook refuses while ``hook["says"]`` is set
+        if "commit" in cmd and hook["says"]:
+            return Result(1, "", f"error: pre-commit hook said {hook['says']}")
+        return run(cmd, **kwargs)
+
+    monkeypatch.setattr(worker, "flush_outbox", counted)
+    line.add(link_for("one"), "")
+    finish = run_worker(replace(ctx, git=hooked))
     wait_for(lambda: len(flushes) == 1 and line.snapshot().done == 1)  # none at start: the outbox was empty
     line.add(link_for("two"), "")
     wait_for(lambda: len(flushes) == 2 and line.snapshot().done == 2)
     time.sleep(0.3)  # the worker tells the window right after the flush returns
     assert len(line.outbox_pending()) == 2
-    assert len(said) == 1 and said[0].startswith("commit: ") and "scratch" in said[0]  # told once, not per flush
-    git(repo, "checkout", "-q", "main")
+    assert len(said) == 1 and said[0].startswith("commit: ") and "said no" in said[0]  # told once, not per flush
+    hook["says"] = ""
     line.add(link_for("three"), "")
     wait_for(lambda: line.outbox_pending() == [])
-    git(repo, "checkout", "-q", "-b", "scratch2")
+    hook["says"] = "not now"
     line.add(link_for("four"), "")
     wait_for(lambda: len(said) == 2)  # a flush that succeeded, then a refusal again: told again
     finish()
-    assert "scratch2" in said[1] and len(line.outbox_pending()) == 1
+    assert "not now" in said[1] and len(line.outbox_pending()) == 1
 
 
 def test_retried_at_start(ctx, line, repo):
@@ -651,10 +933,13 @@ def test_edited_note_not_sent_and_the_session_is_told(ctx, line, repo, said):
     path.write_bytes(b"as filed\n")
     line.outbox_add(NOTE, sha_of(path))
     path.write_bytes(b"as a session edited it\n")
-    finish = run_worker(ctx)
-    wait_for(lambda: line.outbox_pending() == [] and bool(said))
+    seen = []
+    finish = run_worker(replace(ctx, on_hand_changes=seen.append))
+    wait_for(lambda: line.outbox_pending() == [] and bool(seen))
     finish()
-    assert subjects(repo) == ["first"] and NOTE in said[0] and "left for the session that edited it" in said[0]
+    # Task 12: the "Left for you" notice carries it, so there is no second message on the reply line
+    assert subjects(repo) == ["first"] and said == []
+    assert seen[-1].changed == ((NOTE, NOTE.split("/")[1]),)
 
 
 def in_sync(repo, bare) -> bool:
@@ -669,7 +954,30 @@ def test_push_after_flush(pushing, line, repo, bare, ids_from_urls, backup_count
     wait_for(lambda: line.snapshot().done == 1 and line.outbox_pending() == [] and in_sync(repo, bare))
     finish()
     assert git(bare, "log", "-1", "--format=%s", "main").stdout.strip() == "transcripts: file 1 videos"
-    assert backup_counts[-1] == 0
+    assert backup_counts[-1] == commit.BackupState("up_to_date")
+
+
+def states(reported) -> list[str]:
+    """The backup states in the order reported, with repeats run together."""
+    names: list[str] = []
+    for each in reported:
+        if not names or names[-1] != each.state:
+            names.append(each.state)
+    return names
+
+
+def test_the_backup_states_follow_the_batches(pushing, line, repo, bare, ids_from_urls, backup_counts):
+    """At start the earlier commits go out; a filed note then waits for the line to empty, goes out with its count,
+    and the backup is up to date again."""
+    finish = run_worker(pushing)
+    wait_for(lambda: in_sync(repo, bare) and backup_counts and backup_counts[-1].state == "up_to_date")
+    line.add(link_for("one"), "")
+    wait_for(lambda: line.snapshot().done == 1 and line.outbox_pending() == [] and in_sync(repo, bare)
+             and backup_counts[-1].state == "up_to_date")
+    finish()
+    assert states(backup_counts) == ["pushing", "up_to_date", "after_line", "pushing", "up_to_date"]
+    sent = [each for each in backup_counts if each.state == "pushing"]
+    assert sent[-1].notes == 1
 
 
 def test_push_at_start_when_ahead_with_empty_outbox(pushing, line, repo, bare, backup_counts):
@@ -681,7 +989,7 @@ def test_push_at_start_when_ahead_with_empty_outbox(pushing, line, repo, bare, b
     wait_for(lambda: in_sync(repo, bare))
     finish()
     assert git(bare, "log", "-1", "--format=%s", "main").stdout.strip() == "session work"
-    assert backup_counts[-1] == 0
+    assert backup_counts[-1] == commit.BackupState("up_to_date")
 
 
 def test_no_remote_setting_never_pushes_from_the_worker(ctx, line, repo, bare, ids_from_urls):
@@ -704,8 +1012,55 @@ def test_a_failing_push_never_stops_the_worker_or_loses_a_commit(pushing, line, 
     wait_for(lambda: line.outbox_pending() == [] and offline.pushes() >= 3 and line.snapshot().done == 2)
     finish()
     assert subjects(repo)[:2] == ["transcripts: file 1 videos"] * 2
-    assert backup_counts[-1] == 3  # the first commit and both batches are not on GitHub yet
-    assert len(said) == 1 and said[0].startswith("backup: ")  # told once, not at every push
+    assert backup_counts[-1] == commit.BackupState("pending", notes=2)  # both batches' notes are not on GitHub yet
+    assert said == []  # the window shows it as a notice, not on the reply line
+
+
+def test_try_now_pushes_once_the_line_is_idle_and_says_how_it_went(pushing, line, repo, bare, ids_from_urls, said,
+                                                                    backup_counts):
+    network = {"up": False}
+    offline = CountingGit(lambda cmd, kw: None if network["up"] or "push" not in cmd else Result(
+        128, "", "fatal: unable to access 'https://x/': Could not resolve host: github.com"))
+    asked = threading.Event()
+
+    def wants() -> bool:  # the box's request: taken once
+        if asked.is_set():
+            asked.clear()
+            return True
+        return False
+
+    line.add(link_for("one"), "")
+    finish = run_worker(replace(pushing, git=offline, wants_backup=wants))
+    wait_for(lambda: line.outbox_pending() == [] and backup_counts and backup_counts[-1].state == "pending")
+    asked.set()  # Try now, still offline
+    wait_for(lambda: not asked.is_set() and len(said) == 1)
+    assert said[0] == "The backup still waits; see the notice." and backup_counts[-1].state == "pending"
+    network["up"] = True
+    asked.set()
+    wait_for(lambda: len(said) == 2)
+    finish()
+    assert said[1] == "Backup: 1 note pushed" and in_sync(repo, bare) and backup_counts[-1].state == "up_to_date"
+
+
+def test_a_push_that_blows_up_after_it_started_is_not_left_saying_backing_up(pushing, backup_counts, monkeypatch):
+    def broken(settings, git, on_sending=None):
+        on_sending(2)
+        raise RuntimeError("git exploded")
+
+    monkeypatch.setattr(worker, "push_backup", broken)
+    backup = worker._Backup(pushing)
+    backup.settle(at_start=True)
+    assert [each.state for each in backup_counts] == ["pushing", "unknown"]  # back to what it was before
+
+
+def test_a_push_that_needs_you_says_why_in_its_state(pushing, line, repo, ids_from_urls, backup_counts):
+    refused = CountingGit(lambda cmd, kw: Result(1, "", "remote: Invalid username or password.")
+                          if "push" in cmd else None)
+    line.add(link_for("one"), "")
+    finish = run_worker(replace(pushing, git=refused))
+    wait_for(lambda: line.outbox_pending() == [] and refused.pushes() >= 2)
+    finish()
+    assert backup_counts[-1] == commit.BackupState("needs_you", notes=1, reason="refused")
 
 
 def test_hanging_git_stopped_at_limit_and_the_worker_carries_on(pushing, line, repo, ids_from_urls, said,
@@ -756,3 +1111,1061 @@ def test_a_git_that_blows_up_never_stops_the_worker(ctx, line, repo, ids_from_ur
     wait_for(lambda: line.snapshot().done == 2)
     finish()
     assert (repo / note_for("two")).is_file() and len(line.outbox_pending()) == 2
+
+
+# -- Task 7: what the worker tells the line (title and site, the filed note) -------------------------------
+
+
+def spy_on(line, monkeypatch, name):
+    """Record each call to the line's ``name`` and still run the real one."""
+    calls = []
+    real = getattr(line, name)
+
+    def spy(*args, **kwargs):
+        calls.append((args, kwargs))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(line, name, spy)
+    return calls
+
+
+def test_the_worker_saves_the_title_and_site_on_the_row_once_the_details_are_known(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")  # it fails later, so the row stays to be looked at
+    calls = spy_on(line, monkeypatch, "set_info")
+    item = start(line)
+    failure(process, item, ctx)
+    assert calls == [((item.id, "A talk", "youtube"), {})]
+    line.fail(item.id, "transcribe", "x")
+    [failed] = line.snapshot().failed
+    assert (failed.title, failed.platform) == ("A talk", "youtube")
+
+
+def test_the_details_are_saved_before_the_duplicate_check_ends_the_link(ctx, line, repo, monkeypatch):
+    process(start(line), ctx)
+    line.done(current(line).id)
+    calls = spy_on(line, monkeypatch, "set_info")
+    item = start(line, "https://youtu.be/abc123?si=x")
+    assert process(item, ctx).kind == "duplicate"
+    assert calls == [((item.id, "A talk", "youtube"), {})]
+
+
+def test_a_filed_link_is_done_with_its_note_in_one_call(ctx, line, repo, monkeypatch):
+    calls = spy_on(line, monkeypatch, "done")
+    line.add(LINK, "Python, n8n")
+    before = time.time()
+    assert work_one(ctx, lambda outcome: None) is True
+    after = time.time()
+    [((id, filed), kwargs)] = calls
+    assert kwargs == {} and id == 1
+    assert isinstance(filed, FiledNote)
+    assert (filed.rel, filed.title, filed.platform, filed.tags) == (NOTE, "A talk", "youtube", ("python", "n8n"))
+    assert before <= filed.filed_at <= after
+    assert "\\" not in filed.rel and not Path(filed.rel).is_absolute()  # inside the repo, with / between parts
+    assert line.filed_today() == [filed] and line.snapshot().done == 1 and line.snapshot().current is None
+
+
+def test_a_duplicate_is_done_without_a_note(ctx, line, repo, monkeypatch):
+    line.add(LINK, "")
+    work_one(ctx, lambda outcome: None)
+    calls = spy_on(line, monkeypatch, "done")
+    line.add("https://youtu.be/abc123?si=x", "")
+    finished = []
+    assert work_one(ctx, finished.append) is True
+    assert finished[0].kind == "duplicate"
+    [((id, *rest), kwargs)] = calls
+    assert id == 2 and rest == [] and kwargs == {}  # done(id): no note
+    assert len(line.filed_today()) == 1 and line.snapshot().done == 2  # still the one filed note
+
+
+def test_a_failed_link_adds_nothing_to_the_filed_list(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    calls = spy_on(line, monkeypatch, "done")
+    line.add(LINK, "")
+    work_one(ctx, lambda outcome: None)
+    assert calls == [] and line.filed_today() == [] and len(line.snapshot().failed) == 1
+
+
+def test_a_note_filed_through_a_linked_platform_folder_keeps_its_path_in_the_repo(ctx, line, repo):
+    real = repo / "kept"
+    real.mkdir()
+    make_junction(repo / "youtube", real)
+    line.add(LINK, "")
+    work_one(ctx, lambda outcome: None)
+    [filed] = line.filed_today()
+    assert filed.rel == NOTE  # the path inside the repo, not where the junction leads
+# -- written X posts -------------------------------------------------------------------------------------------
+
+SID = "1234567890123"
+X_LINK = f"https://x.com/pennyfield/status/{SID}"
+X_NOTE = f"x/2026-11-02-testing-my-little-notebook-{SID}.md"
+X_VIDEO_NOTE = f"x/2026-11-02-pennyfield-testing-my-little-notebook-{SID}.md"
+X_WORDS = "testing my little notebook"
+TWEET_NO_VIDEO = f"ERROR: [twitter] {SID}: No video could be found in this tweet"
+EMBED = {"url": X_LINK, "author_name": "pennyfield", "author_url": "https://x.com/pennyfield",
+         "html": '<blockquote class="twitter-tweet" data-dnt="true"><p lang="en" dir="ltr">' + X_WORDS
+                 + "</p>&mdash; pennyfield (@pennyfield) "
+                 f'<a href="https://x.com/pennyfield/status/{SID}?ref_src=twsrc%5Etfw">June 9, 2031</a></blockquote>\n\n'}
+X_VIDEO_JSON = json.dumps({"id": SID, "extractor_key": "Twitter", "title": "pennyfield - " + X_WORDS,
+                           "uploader": "pennyfield", "duration": 84.4, "webpage_url": X_LINK, "is_live": False})
+
+
+class Embed:
+    """A recorded oEmbed answer handed to the worker through ``Context.get_json``; keeps the addresses asked for."""
+
+    def __init__(self, answer=EMBED, error: BaseException | None = None) -> None:
+        self.answer, self.error, self.asked = answer, error, []
+
+    def __call__(self, url):
+        self.asked.append(url)
+        if self.error is not None:
+            raise self.error
+        return self.answer
+
+
+@pytest.fixture
+def no_video(monkeypatch):
+    """yt-dlp's answer for a post with no video (checked at its source, extractor/twitter.py line 1377)."""
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", TWEET_NO_VIDEO)
+
+
+@pytest.fixture
+def x_video(monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", X_VIDEO_JSON)
+
+
+def x_ctx(ctx, embed=None, **changes) -> tuple[Context, Embed]:
+    embed = embed if embed is not None else Embed()
+    return replace(ctx, get_json=embed, **changes), embed
+
+
+def test_the_contexts_default_get_json_is_the_net_modules(ctx):
+    assert ctx.get_json is net.get_json
+
+
+def test_written_post_files_text_note(ctx, line, repo, no_video, steps, ytdlp_calls, engine_calls):
+    ctx, embed = x_ctx(ctx)
+    outcome = process(start(line, X_LINK, "Python, n8n"), ctx)
+    assert outcome == Outcome("filed", repo / X_NOTE, f"Filed {X_NOTE}", X_WORDS, "x", ("python", "n8n"))
+    assert repo_files(repo) == [X_NOTE]
+    meta = front_matter(repo / X_NOTE)
+    assert rules.check(meta) == []
+    assert (meta["platform"], meta["video_id"], meta["duration_seconds"], meta["review"]) == ("x", SID,0, "new")
+    assert (meta["title"], meta["creator"], meta["url"], meta["tags"]) == (X_WORDS, "pennyfield", X_LINK, ["python", "n8n"])
+    text = (repo / X_NOTE).read_text(encoding="utf-8")
+    assert text.endswith(f"Source: <{X_LINK}>\n\nPosted: June 9, 2031\n\n{X_WORDS}\n")
+    assert check_note(X_NOTE, text) == []
+    assert embed.asked == [oembed_url(X_LINK)]
+    assert downloads(ytdlp_calls()) == [] and len(metadata_calls(ytdlp_calls())) == 1 and engine_calls() == []
+    assert [s for s, _ in steps] == ["download", "details", "check", "write"]
+    assert line.outbox_pending() == [(X_NOTE, hashlib.sha256(text.encode("utf-8")).hexdigest())]
+    assert current(line).run_dir in (None, "") and not (ctx.settings.home / "runs").exists()  # no audio, no run folder
+
+
+def test_written_post_steps_are_saved_on_the_item(ctx, line, no_video):
+    seen = []
+    ctx, _ = x_ctx(ctx, on_step=lambda step, seconds: seen.append((step, current(line).step)))
+    process(start(line, X_LINK), ctx)
+    assert seen == [("download", "download"), ("details", "details"), ("check", "check"), ("write", "write")]
+
+
+def test_a_written_posts_title_and_site_go_to_the_window(ctx, line, no_video):
+    heard = []
+    ctx, _ = x_ctx(ctx, on_info=lambda title, platform: heard.append((title, platform)))
+    process(start(line, X_LINK), ctx)
+    assert heard[-1] == (X_WORDS, "x") and all(platform == "x" for _, platform in heard)
+
+
+def test_written_post_through_other_link_shapes_files_the_same_post(ctx, line, repo, no_video):
+    ctx, embed = x_ctx(ctx)
+    outcome = process(start(line, "https://mobile.twitter.com/pennyfield/status/1234567890123?s=20&t=abc#top"), ctx)
+    assert outcome.kind == "filed" and outcome.note == repo / X_NOTE
+    assert front_matter(repo / X_NOTE)["url"] == "https://mobile.twitter.com/pennyfield/status/1234567890123"
+    assert embed.asked == [oembed_url("https://mobile.twitter.com/pennyfield/status/1234567890123?s=20&t=abc#top")]
+    assert embed.asked == [oembed_url("https://mobile.twitter.com/pennyfield/status/1234567890123")]
+
+
+def test_written_post_shared_twice_filed_once(ctx, line, repo, no_video, ytdlp_calls):
+    ctx, embed = x_ctx(ctx)
+    process(start(line, X_LINK), ctx)
+    before = (repo / X_NOTE).read_bytes()
+    line.done(current(line).id)
+    outcome = process(start(line, "https://twitter.com/pennyfield/status/1234567890123?s=20"), ctx)
+    assert outcome == Outcome("duplicate", repo / X_NOTE, f"Already filed as {X_NOTE}", "X post", "x", ())
+    assert (repo / X_NOTE).read_bytes() == before and repo_files(repo) == [X_NOTE]
+    assert len(embed.asked) == 1  # the second share never asked X
+    assert len(line.outbox_pending()) == 1
+
+
+def test_a_duplicate_written_post_reports_no_details_step(ctx, line, no_video, steps):
+    ctx, _ = x_ctx(ctx)
+    process(start(line, X_LINK), ctx)
+    line.done(current(line).id)
+    steps.clear()
+    process(start(line, X_LINK + "?s=1"), ctx)
+    assert [s for s, _ in steps] == ["download"]
+
+
+def test_a_different_post_is_not_a_duplicate(ctx, line, repo, no_video):
+    ctx, embed = x_ctx(ctx)
+    process(start(line, X_LINK), ctx)
+    line.done(current(line).id)
+    assert process(start(line, "https://x.com/pennyfield/status/1234567890124"), ctx).kind == "filed"
+    assert len(embed.asked) == 2 and len(repo_files(repo)) == 2
+
+
+def test_refused_post_fails_at_details(ctx, line, repo, no_video, steps):
+    ctx, embed = x_ctx(ctx, Embed(error=NetError("The server did not give the file.")))
+    step, message = failure(process, start(line, X_LINK), ctx)
+    assert (step, message) == ("details", "This X post can't be read (deleted, protected, or X refused).")
+    assert repo_files(repo) == [] and [s for s, _ in steps] == ["download", "details"]
+
+
+@pytest.mark.parametrize("answer", [None, [], "html", {"html": 5}, {"html": ""},
+                                    {"html": "<blockquote></blockquote>", "author_name": ""}])
+def test_an_embed_that_gives_no_post_fails_at_details(ctx, line, repo, no_video, answer):
+    ctx, _ = x_ctx(ctx, Embed(answer))
+    assert failure(process, start(line, X_LINK), ctx) == (
+        "details", "This X post can't be read (deleted, protected, or X refused).")
+    assert repo_files(repo) == []
+
+
+def test_a_bug_in_reading_the_embed_is_reported_at_details_in_general_words(ctx, line, repo, no_video):
+    ctx, _ = x_ctx(ctx, Embed(error=RuntimeError("boom with SECRET words")))
+    step, message = failure(process, start(line, X_LINK), ctx)
+    assert step == "details" and message == "Something unexpected went wrong (RuntimeError)." and "SECRET" not in message
+    assert repo_files(repo) == []
+
+
+def test_a_refused_post_can_be_tried_again(ctx, line, repo, no_video):
+    ctx, embed = x_ctx(ctx, Embed(error=NetError("The connection to the server failed.")))
+    failure(process, start(line, X_LINK), ctx)
+    failed = current(line).id
+    line.fail(failed, "details", "x")
+    assert line.retry(failed)  # Task 7: Retry puts it back (pasting it again answers "needs you")
+    embed.error = None
+    assert process(line.next(), ctx).kind == "filed" and repo_files(repo) == [X_NOTE]
+
+
+def test_a_post_with_no_video_and_no_status_id_fails_at_download_as_before(ctx, line, repo, no_video):
+    for link in ("https://x.com/pennyfield", "https://t.co/AbCdEf", f"https://x.com/pennyfield/likes/{SID}"):
+        ctx, embed = x_ctx(ctx)
+        assert failure(process, start(line, link), ctx) == ("download", NO_VIDEO_MESSAGE)
+        line.fail(current(line).id, "download", "x")
+        assert embed.asked == []
+    assert repo_files(repo) == []
+
+
+def test_instagram_with_no_video_fails_at_download(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [Instagram] DRk3xYzAbCd: There is no video in this post")
+    ctx, embed = x_ctx(ctx)
+    assert failure(process, start(line, "https://www.instagram.com/p/DRk3xYzAbCd/"), ctx) == (
+        "download", "No video in this post; only X's written posts are saved as text.")
+    assert embed.asked == [] and repo_files(repo) == []
+
+
+def test_an_instagram_link_that_looks_like_an_x_status_is_never_a_written_post(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [Instagram] a: There is no video in this post")
+    ctx, embed = x_ctx(ctx)
+    assert failure(process, start(line, "https://www.instagram.com/x.com/pennyfield/status/1234567890123"), ctx)[0] == "download"
+    assert embed.asked == []
+
+
+def test_facebook_with_no_video_stays_a_site_changed_failure(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [facebook] 123: Cannot parse data")
+    ctx, embed = x_ctx(ctx)
+    assert failure(process, start(line, "https://www.facebook.com/someone/posts/123"), ctx) == (
+        "download", SITE_CHANGED_MESSAGE)
+    assert embed.asked == []
+
+
+def test_video_post_words_above_transcript(ctx, line, repo, x_video, steps, engine_calls):
+    ctx, embed = x_ctx(ctx)
+    outcome = process(start(line, X_LINK), ctx)
+    assert outcome == Outcome("filed", repo / X_VIDEO_NOTE, f"Filed {X_VIDEO_NOTE}", "pennyfield - " + X_WORDS, "x", ())
+    assert embed.asked == [oembed_url(X_LINK)]
+    text = (repo / X_VIDEO_NOTE).read_text(encoding="utf-8")
+    body = text.partition("\n---\n")[2]
+    assert body.splitlines()[:6] == [f"# pennyfield - {X_WORDS}", "", f"Source: <{X_LINK}>", "", X_WORDS, ""]
+    assert body.splitlines()[6].startswith("[0:00] Hello and welcome.") and len(body.splitlines()) == 7
+    assert "Hello and welcome." in text and len(engine_calls()) == 1
+    meta = front_matter(repo / X_VIDEO_NOTE)
+    assert (meta["platform"], meta["video_id"], meta["duration_seconds"]) == ("x", SID,84)
+    assert check_note(X_VIDEO_NOTE, text) == []
+    assert [s for s, _ in steps] == ["download", "transcribe", "check", "write"]  # no step change for the embed
+
+
+@pytest.mark.parametrize("error", [
+    NetError("The connection to the server failed."), ValueError("bad"), RuntimeError("boom"), KeyError("html"),
+    TypeError("no"), OSError("gone"), UnicodeError("odd"), RecursionError("deep"), AttributeError("x"),
+    Exception("anything at all"),
+])
+def test_video_post_filed_without_words_when_embed_fails(ctx, line, repo, x_video, steps, error):
+    ctx, embed = x_ctx(ctx, Embed(error=error))
+    outcome = process(start(line, X_LINK), ctx)
+    assert outcome.kind == "filed" and outcome.note == repo / X_VIDEO_NOTE and len(embed.asked) == 1
+    text = (repo / X_VIDEO_NOTE).read_text(encoding="utf-8")
+    assert "Hello and welcome." in text and "Posted:" not in text
+    assert [line_ for line_ in text.partition("\n---\n")[2].splitlines() if line_][:2] == [
+        "# pennyfield - " + X_WORDS, f"Source: <{X_LINK}>"]
+    assert text.partition("\n---\n")[2].splitlines()[4].startswith("[0:00] ")  # the transcript follows the source line
+    assert [s for s, _ in steps] == ["download", "transcribe", "check", "write"]
+
+
+@pytest.mark.parametrize("answer", [None, [], "html", {"html": 5}, {"html": ""}, {}])
+def test_video_post_filed_without_words_when_the_embed_gives_nothing_usable(ctx, line, repo, x_video, answer):
+    ctx, _ = x_ctx(ctx, Embed(answer))
+    assert process(start(line, X_LINK), ctx).kind == "filed"
+    assert X_WORDS not in (repo / X_VIDEO_NOTE).read_text(encoding="utf-8").partition("\n---\n")[2].replace(
+        "# pennyfield - " + X_WORDS, "").replace("pennyfield - " + X_WORDS, "")
+
+
+def test_the_embed_is_asked_only_for_x_videos(ctx, line, repo):
+    ctx, embed = x_ctx(ctx)
+    assert process(start(line, LINK), ctx).kind == "filed"  # a YouTube link
+    assert embed.asked == []
+
+
+def test_a_video_post_that_is_already_filed_is_a_duplicate_of_its_written_note(ctx, line, repo, no_video, monkeypatch):
+    ctx, _ = x_ctx(ctx)
+    process(start(line, X_LINK), ctx)
+    line.done(current(line).id)
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "ok")
+    monkeypatch.setenv("FAKE_YTDLP_JSON", X_VIDEO_JSON)
+    outcome = process(start(line, X_LINK), ctx)
+    assert outcome.kind == "duplicate" and outcome.note == repo / X_NOTE and repo_files(repo) == [X_NOTE]
+
+
+HOSTILE_EMBED = {
+    "author_name": "[a](https://evil.example) <b>pennyfield</b>", "author_url": "https://x.com/pennyfield",
+    "html": '<blockquote><p>![p](https://e.invalid/p.png) &lt;img src=x&gt; <script>alert(1)</script><b>bold</b><br>'
+            "# heading<br>- item<br>1. one<br>%%hidden%% $x$ | a | b |</p>"
+            '&mdash; x <a href="https://x.com/pennyfield/status/1234567890123">![q](https://e.invalid/q.png)</a></blockquote>',
+}
+
+
+def test_markup_in_a_written_post_never_becomes_markup_in_the_note(ctx, line, repo, no_video):
+    ctx, _ = x_ctx(ctx, Embed(HOSTILE_EMBED))
+    outcome = process(start(line, X_LINK), ctx)
+    assert outcome.kind == "filed"
+    text = outcome.note.read_text(encoding="utf-8")
+    body = text.partition("\n---\n")[2]
+    assert "![" not in body and "](" not in body and "<img" not in body and "<script" not in body and "<b>" not in body
+    assert "alert(1)" not in body and "evil.example/" not in front_matter(outcome.note)["url"]
+    assert check_note(outcome.note.relative_to(repo).as_posix(), text) == []
+    assert len(front_matter(outcome.note)) == 12
+    live = [line_ for line_ in body.splitlines() if "](" in line_ or "<http" in line_]
+    assert live == [f"Source: <{X_LINK}>"]  # the tool's own source link is the only live link
+
+
+def test_a_written_post_that_fails_the_note_check_writes_nothing(ctx, line, repo, no_video, monkeypatch):
+    real = worker.render_post_note
+    monkeypatch.setattr(worker, "render_post_note", lambda *args: "\n".join(
+        row for row in real(*args).split("\n") if not row.startswith("summary:")))
+    ctx, _ = x_ctx(ctx)
+    assert failure(process, start(line, X_LINK), ctx) == ("check", f"{X_NOTE}: summary is required")
+    assert repo_files(repo) == [] and not (repo / "x").exists() and line.outbox_pending() == []
+
+
+def test_the_written_note_is_checked_as_it_will_be_filed(ctx, line, repo, no_video, monkeypatch):
+    calls = []
+    real = worker.check_note
+    monkeypatch.setattr(worker, "check_note", lambda rel, text: calls.append((rel, text)) or real(rel, text))
+    ctx, _ = x_ctx(ctx)
+    process(start(line, X_LINK), ctx)
+    assert calls == [(X_NOTE, (repo / X_NOTE).read_text(encoding="utf-8"))]
+
+
+def test_an_x_folder_that_leads_outside_the_repo_is_never_written_to(ctx, line, repo, tmp_path, no_video):
+    outside = tmp_path / "shared"
+    outside.mkdir()
+    make_junction(repo / "x", outside)
+    ctx, _ = x_ctx(ctx)
+    assert failure(process, start(line, X_LINK), ctx) == (
+        "write", f"{X_NOTE} would be written outside the transcripts repo, so nothing was written.")
+    assert list(outside.iterdir()) == [] and repo_files(repo) == []
+
+
+def test_a_taken_name_is_never_replaced_by_a_written_post(ctx, line, repo, no_video):
+    taken = repo / X_NOTE
+    taken.parent.mkdir()
+    taken.write_bytes(b"not a note of this tool, no front matter\n")
+    ctx, _ = x_ctx(ctx)
+    step, message = failure(process, start(line, X_LINK), ctx)
+    assert step == "write" and X_NOTE in message
+    assert taken.read_bytes() == b"not a note of this tool, no front matter\n" and repo_files(repo) == [X_NOTE]
+
+
+def test_a_written_post_fails_before_anything_when_the_repo_is_missing(ctx, line, settings, tmp_path, no_video):
+    ctx, embed = x_ctx(ctx)
+    ctx = replace(ctx, settings=replace(settings, transcripts=tmp_path / "no-such-repo"))
+    step, message = failure(process, start(line, X_LINK), ctx)
+    assert step == "download" and "transcripts folder" in message and embed.asked == []
+
+
+def test_work_one_hands_a_written_post_to_finished_and_a_refusal_to_the_line(ctx, line, repo, no_video):
+    ctx, embed = x_ctx(ctx)
+    heard, failed = [], []
+    ctx = replace(ctx, on_failed=lambda *args: failed.append(args))
+    line.add(X_LINK, "")
+    assert work_one(ctx, heard.append) and [o.kind for o in heard] == ["filed"] and failed == []
+    embed.error = NetError("The server did not give the file.")
+    line.add("https://x.com/pennyfield/status/1234567890124", "")
+    assert work_one(ctx, heard.append) and heard[-1] is None
+    assert failed == [("https://x.com/pennyfield/status/1234567890124", "details",
+                       "This X post can't be read (deleted, protected, or X refused).")]
+    assert line.snapshot().failed[0].step == "details"
+
+
+# -- which address the embed is asked about on the video route ------------------------------------------------------
+
+REDIRECT = "https://share.example/r/private-token-9f3a"
+
+
+def x_video_json(**changes) -> str:
+    return json.dumps({**json.loads(X_VIDEO_JSON), **changes})
+
+
+def test_the_embed_is_asked_about_the_status_link_yt_dlp_reports_not_the_pasted_redirect(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", X_VIDEO_JSON)
+    ctx, embed = x_ctx(ctx)
+    outcome = process(start(line, REDIRECT), ctx)
+    assert outcome.kind == "filed"
+    assert embed.asked == [oembed_url(X_LINK)]
+    assert "share.example" not in embed.asked[0] and "private-token" not in embed.asked[0]
+    assert X_WORDS in (repo / X_VIDEO_NOTE).read_text(encoding="utf-8")  # the words still got to the note
+
+
+def test_the_pasted_link_is_the_fallback_only_when_it_is_an_x_status_link(ctx, line, repo, monkeypatch):
+    other = f"https://mobile.twitter.com/pennyfield/status/{SID}?s=20"
+    for page_url in ("", "https://x.com/i/broadcasts/1abcdEFGhijkl", "not a link", "https://share.example/p/1"):
+        monkeypatch.setenv("FAKE_YTDLP_JSON", x_video_json(webpage_url=page_url))
+        ctx, embed = x_ctx(ctx)
+        process(start(line, other), ctx)
+        assert embed.asked == [oembed_url(other)], page_url
+        line.done(current(line).id)
+        for note in (repo / "x").glob("*.md"):
+            note.unlink()  # so the next round is not a duplicate
+
+
+@pytest.mark.parametrize("key, page_url", [
+    ("TwitterBroadcast", "https://x.com/i/broadcasts/1abcdEFGhijkl"),
+    ("TwitterSpaces", "https://x.com/i/spaces/1abcdEFGhijkl"),
+    ("Twitter", "https://share.example/video/55"),
+    ("Twitter", ""),
+])
+def test_no_embed_call_when_neither_address_is_an_x_status_link(ctx, line, repo, monkeypatch, key, page_url):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", x_video_json(extractor_key=key, webpage_url=page_url))
+    ctx, embed = x_ctx(ctx)
+    outcome = process(start(line, REDIRECT), ctx)
+    assert outcome.kind == "filed" and outcome.platform == "x"
+    assert embed.asked == []  # nothing is sent to X: not the redirect, not the broadcast address
+    text = (repo / X_VIDEO_NOTE).read_text(encoding="utf-8")
+    assert X_WORDS not in text.partition("\n---\n")[2].replace("pennyfield - " + X_WORDS, "")
+    assert "Hello and welcome." in text
+
+
+def test_an_x_video_already_filed_makes_no_embed_call(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", X_VIDEO_JSON)
+    ctx, embed = x_ctx(ctx)
+    process(start(line, X_LINK), ctx)
+    assert len(embed.asked) == 1
+    line.done(current(line).id)
+    outcome = process(start(line, X_LINK + "?s=20"), ctx)
+    assert outcome.kind == "duplicate" and outcome.note == repo / X_VIDEO_NOTE
+    assert len(embed.asked) == 1  # the second share never asked X
+    assert repo_files(repo) == [X_VIDEO_NOTE]
+
+
+# -- Task 10: a video or audio file in place of a link -----------------------------------------------------------
+
+FILE_ID = "file-0123456789ab"
+FILE_NOTE = f"other/2026-11-02-course-week-3-{FILE_ID}.md"
+DEAD_LINK = "https://www.facebook.com/watch/?v=777&utm_source=share"
+DEAD_LINK_CLEAN = "https://www.facebook.com/watch/?v=777"
+DEAD_NOTE = f"facebook/2026-11-02-course-week-3-{FILE_ID}.md"
+UNREADABLE = "That file can't be read as video or audio."
+NETWORK = "That file is on a network drive. Copy it to this laptop first, then drop it."
+NOT_FOUND = "File not found: it was moved or deleted after it was added."
+
+
+@pytest.fixture
+def video_file(tmp_path):
+    """A file of the person's, with an old modified time so any touch of it shows."""
+    folder = tmp_path / "Videos"
+    folder.mkdir()
+    path = folder / "Course week 3.mp4"
+    path.write_bytes(b"pretend this is a video " * 40)
+    os.utime(path, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    return path
+
+
+def add_file(line, path, url="", topic="", file_id=FILE_ID):
+    """Add a file item and take it, as the worker does."""
+    line.add(url, topic, source="file", file_path=str(path), file_id=file_id)
+    return line.next()
+
+
+def fingerprint(path: Path) -> tuple:
+    stat = path.stat()
+    return path.read_bytes(), stat.st_mtime_ns, stat.st_size, sorted(p.name for p in path.parent.iterdir())
+
+
+def runs_of(home: Path) -> list[Path]:
+    return sorted((home / "runs").iterdir()) if (home / "runs").exists() else []
+
+
+@pytest.fixture
+def ffprobe_calls(tmp_path, monkeypatch):
+    log = tmp_path / "ffprobe.log"
+    monkeypatch.setenv("FAKE_FFPROBE_LOG", str(log))
+    return lambda: [json.loads(row) for row in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+
+def test_original_never_moved_or_changed(ctx, line, repo, home, video_file, engine_calls):
+    before = fingerprint(video_file)
+    outcome = process(add_file(line, video_file), ctx)
+    assert outcome.kind == "filed"
+    assert fingerprint(video_file) == before  # bytes, modified time, size and the folder around it
+    [run_dir] = runs_of(home)
+    [copy] = [p for p in run_dir.iterdir() if p.is_file() and p.name.startswith("file-copy")]
+    assert copy.read_bytes() == video_file.read_bytes() and copy != video_file
+    assert Path(current(line).audio) == copy and Path(current(line).run_dir) == run_dir
+    assert engine_calls()[0]["argv"][0] == str(copy)  # the engine reads the copy, never the original
+
+
+@pytest.mark.parametrize("mode", ["exit30", "silence", "nocaptions"])
+def test_the_original_is_untouched_when_the_run_fails_too(ctx, line, video_file, monkeypatch, mode):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", mode)
+    before = fingerprint(video_file)
+    with pytest.raises(StepFailed):
+        process(add_file(line, video_file), ctx)
+    assert fingerprint(video_file) == before
+
+
+def test_the_copy_is_made_inside_the_runs_folder_with_a_fixed_name(ctx, line, home, tmp_path):
+    folder = tmp_path / "odd"
+    folder.mkdir()
+    cases = {"evil name;&.mp4": "file-copy.mp4", "NOEXT": "file-copy", "x.y z": "file-copy", "Loud.MKV": "file-copy.mkv",
+             "a.b" + "c" * 20: "file-copy"}
+    for number, (name, expected) in enumerate(cases.items()):
+        path = folder / name
+        path.write_bytes(b"x")
+        item = add_file(line, path, file_id=f"file-{number:012d}")
+        process(item, ctx)
+        copy = Path(current(line).audio)
+        assert copy.name == expected and copy.parent.parent == home / "runs", name
+        line.done(item.id)
+
+
+def test_ffprobe_is_asked_about_the_copy_never_the_original(ctx, line, video_file, ffprobe_calls):
+    process(add_file(line, video_file), ctx)
+    calls = ffprobe_calls()
+    copy = current(line).audio
+    assert len(calls) == 1 and calls[0][-1] == copy  # one look at the copy gives format, audio and length
+    streams = calls[0]
+    assert streams[streams.index("-select_streams") + 1] == "a"  # asks for audio streams only
+    assert not any(str(video_file) in call for call in calls)
+
+
+# -- the copy is opened only as a self-contained media file (a playlist or a list of files is refused) ------------
+
+FORMATS = ("mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,wav,aac,ogg,flac,avi,asf")
+ALLOWED_FORMAT_NAMES = ["mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "mp3", "wav", "aac", "ogg", "flac", "avi", "asf"]
+
+
+def test_ffprobe_is_given_the_protocol_and_format_whitelists_before_the_file(ctx, line, video_file, ffprobe_calls):
+    process(add_file(line, video_file), ctx)
+    [call] = ffprobe_calls()
+    assert worker.FILE_FORMATS == FORMATS
+    assert call[call.index("-protocol_whitelist") + 1] == "file"
+    assert call[call.index("-format_whitelist") + 1] == FORMATS
+    assert call.index("-protocol_whitelist") < call.index("-format_whitelist") < len(call) - 1  # options, then the file
+
+
+@pytest.mark.parametrize("format_name", ALLOWED_FORMAT_NAMES)
+def test_every_self_contained_format_is_accepted(ctx, line, repo, video_file, monkeypatch, format_name):
+    monkeypatch.setenv("FAKE_FFPROBE_FORMAT", format_name)
+    assert process(add_file(line, video_file), ctx).kind == "filed"
+
+
+@pytest.mark.parametrize("format_name", [
+    "hls,applehttp", "concat", "mpegts", "image2", "rtsp", "sdp", "lavfi", "dash", "mov,mp4,m4a,3gp,3g2,mj2,evil",
+    "mp3,hls", "MP3", "none", "mp",
+])
+def test_a_format_outside_the_list_is_refused_and_nothing_goes_on(ctx, line, repo, home, video_file, monkeypatch,
+                                                                  engine_calls, format_name):
+    monkeypatch.setenv("FAKE_FFPROBE_FORMAT", format_name)
+    assert failure(process, add_file(line, video_file), ctx) == ("transcribe", UNREADABLE)
+    assert engine_calls() == [] and repo_files(repo) == [] and current(line).audio is None
+
+
+def test_the_engines_ffmpeg_takes_the_same_formats():
+    from study_transcriber import engine_helper
+
+    assert worker.FILE_FORMATS == engine_helper.FORMAT_WHITELIST
+
+
+@pytest.fixture
+def real_tools(tmp_path):
+    import shutil
+
+    if not (shutil.which("ffprobe") and shutil.which("ffmpeg")):
+        pytest.skip("FFmpeg and FFprobe are not installed here")
+    return Tools(ytdlp=[], engine=[], engine_dir=tmp_path, ffprobe=["ffprobe"])
+
+
+def make_sound(path: Path) -> None:
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1", str(path)],
+                   check=True)
+
+
+@pytest.mark.parametrize("name, text", [
+    ("list.m3u8", "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nsecret.mp3\n#EXT-X-ENDLIST\n"),
+    ("list.mp4", "ffconcat version 1.0\nfile secret.mp3\n"),
+    ("list.txt", "ffconcat version 1.0\nfile secret.mp3\n"),
+])
+def test_a_playlist_named_like_a_video_is_refused_and_the_file_it_points_to_is_never_opened(
+        real_tools, tmp_path, name, text):
+    folder = tmp_path / "dropped"
+    folder.mkdir()
+    make_sound(folder / "secret.mp3")
+    manifest = folder / name
+    manifest.write_text(text, encoding="utf-8")
+    verbose = [("verbose" if part == "error" else part) for part in worker._probe_command(real_tools, manifest)]
+    refused = subprocess.run(verbose, capture_output=True, text=True)
+    assert refused.returncode != 0 and "codec_type=audio" not in refused.stdout
+    assert "secret.mp3" not in refused.stderr and "[mp3 @" not in refused.stderr  # never named, never opened as mp3
+    # the same file without the guard does read the other file (so this test can fail): the manifest has no sound of
+    # its own, yet FFprobe finds audio, and its log shows the mp3 file being opened
+    plain = [part for part in verbose if part not in ("-protocol_whitelist", "file", "-format_whitelist", FORMATS)]
+    control = subprocess.run(plain, capture_output=True, text=True)
+    assert control.returncode == 0 and "codec_type=audio" in control.stdout
+    assert "secret.mp3" in control.stderr or "[mp3 @" in control.stderr
+    with pytest.raises(StepFailed) as raised:
+        worker._probe_file(real_tools, manifest)
+    assert raised.value.message == UNREADABLE
+
+
+def test_the_real_ffprobe_accepts_each_kind_of_file_the_tool_takes(real_tools, tmp_path):
+    folder = tmp_path / "media"
+    folder.mkdir()
+    sound = ["-f", "lavfi", "-i", "sine=duration=1"]
+    picture = ["-f", "lavfi", "-i", "testsrc=duration=1:size=64x64:rate=5"]
+    made = {"a.mp3": sound, "a.m4a": sound, "a.wav": sound, "a.aac": sound, "a.ogg": sound, "a.opus": sound,
+            "a.flac": sound, "a.wma": sound, "v.mp4": picture + sound, "v.mkv": picture + sound,
+            "v.webm": picture + sound, "v.mov": picture + sound, "v.avi": picture + sound, "v.wmv": picture + sound}
+    for name, inputs in made.items():
+        extra = ["-shortest"] if name.startswith("v.") else []
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *inputs, *extra, str(folder / name)], check=True)
+        seconds = worker._probe_file(real_tools, folder / name)
+        assert seconds in (1, 2), name  # readable, with its length
+    silent = folder / "silent.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *picture, str(silent)], check=True)
+    with pytest.raises(StepFailed):
+        worker._probe_file(real_tools, silent)  # no sound: nothing to transcribe
+
+
+def test_file_without_link_files_under_other_titled_from_name(ctx, line, repo, video_file, ytdlp_calls, steps):
+    outcome = process(add_file(line, video_file, topic="Python, n8n"), ctx)
+    assert outcome == Outcome("filed", repo / FILE_NOTE, f"Filed {FILE_NOTE}", "Course week 3", "other",
+                              ("python", "n8n"))
+    assert repo_files(repo) == [FILE_NOTE]
+    text = (repo / FILE_NOTE).read_text(encoding="utf-8")
+    meta = front_matter(repo / FILE_NOTE)
+    assert rules.check(meta) == [] and check_note(FILE_NOTE, text) == []  # through the real checker
+    assert (meta["platform"], meta["url"], meta["source_file"], meta["video_id"]) == (
+        "other", "", "Course week 3.mp4", FILE_ID)
+    assert (meta["title"], meta["creator"], meta["duration_seconds"], meta["review"], meta["tags"]) == (
+        "Course week 3", "unknown", 84, "new", ["python", "n8n"])
+    assert "Source:" not in text and "Hello and welcome." in text and str(video_file) not in text
+    assert ytdlp_calls() == []  # no link, so yt-dlp was never asked anything
+    assert steps == [("file", None), ("transcribe", None), ("transcribe", 84), ("check", None), ("write", None)]
+    assert line.outbox_pending() == [(FILE_NOTE, hashlib.sha256(text.encode("utf-8")).hexdigest())]
+    assert current(line).step == "write"
+
+
+def test_a_file_name_from_a_stranger_cannot_break_the_note(ctx, line, repo, tmp_path):
+    folder = tmp_path / "strange"
+    folder.mkdir()
+    path = folder / "a_![p](https;e.invalid) #tag [[wiki]]_%%c%% `code` $m$ ^b ~s~ =h=.mp4"  # valid on Windows
+    path.write_bytes(b"x")
+    outcome = process(add_file(line, path), ctx)
+    assert outcome.kind == "filed"
+    text = outcome.note.read_text(encoding="utf-8")
+    assert check_note(outcome.note.relative_to(repo).as_posix(), text) == []
+    body = text.partition("\n---\n")[2]
+    assert "![" not in body and "](" not in body and "[[wiki]]" not in body and "#tag" not in body.replace("\\#tag", "")
+    assert front_matter(outcome.note)["source_file"] == path.name
+
+
+def test_file_with_link_files_under_site_and_dedups(ctx, line, repo, home, video_file, ytdlp_calls, engine_calls, steps):
+    outcome = process(add_file(line, video_file, LINK, "ai"), ctx)
+    assert outcome == Outcome("filed", repo / NOTE, f"Filed {NOTE}", "A talk", "youtube", ("ai",))
+    meta = front_matter(repo / NOTE)
+    assert rules.check(meta) == []
+    assert (meta["video_id"], meta["creator"], meta["url"], meta["duration_seconds"]) == (
+        "abc123", "A speaker", "https://www.youtube.com/watch?v=abc123", 84)
+    assert "source_file" not in meta  # a link's own details are the note's; the file is only its sound
+    assert len(metadata_calls(ytdlp_calls())) == 1 and downloads(ytdlp_calls()) == []  # no download of the video
+    assert steps == [("file", None), ("details", None), ("transcribe", None), ("transcribe", 84), ("check", None),
+                     ("write", None)]
+    line.done(current(line).id)
+    before = (repo / NOTE).read_bytes()
+    again = process(add_file(line, video_file, "https://youtu.be/abc123?si=x", file_id="file-ffffffffffff"), ctx)
+    assert again == Outcome("duplicate", repo / NOTE, f"Already filed as {NOTE}", "A talk", "youtube", ())
+    assert (repo / NOTE).read_bytes() == before and repo_files(repo) == [NOTE]
+    assert len(engine_calls()) == 1 and len(runs_of(home)) == 1  # the duplicate made no copy and ran no engine
+
+
+def test_same_file_twice_with_link_files_once(ctx, line, repo, video_file, engine_calls):
+    first = process(add_file(line, video_file, LINK), ctx)
+    line.done(current(line).id)
+    second = process(add_file(line, video_file, LINK, file_id="file-aaaaaaaaaaaa"), ctx)
+    assert (first.kind, second.kind) == ("filed", "duplicate") and repo_files(repo) == [NOTE]
+    assert len(engine_calls()) == 1
+
+
+def test_same_file_twice_without_link_files_two_notes(ctx, line, repo, video_file, engine_calls):
+    first = process(add_file(line, video_file), ctx)
+    line.done(current(line).id)
+    second = process(add_file(line, video_file, file_id="file-aaaaaaaaaaaa"), ctx)
+    assert (first.kind, second.kind) == ("filed", "filed")
+    assert repo_files(repo) == [FILE_NOTE, "other/2026-11-02-course-week-3-file-aaaaaaaaaaaa.md"]
+    assert len(engine_calls()) == 2
+
+
+def test_file_with_link_whose_details_fail_is_still_filed(ctx, line, repo, video_file, ytdlp_calls, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [facebook] 777: The video is not available, Facebook said")
+    outcome = process(add_file(line, video_file, DEAD_LINK, "ai"), ctx)
+    assert outcome == Outcome("filed", repo / DEAD_NOTE, f"Filed {DEAD_NOTE}", "Course week 3", "facebook", ("ai",))
+    text = (repo / DEAD_NOTE).read_text(encoding="utf-8")
+    meta = front_matter(repo / DEAD_NOTE)
+    assert rules.check(meta) == [] and check_note(DEAD_NOTE, text) == []
+    assert (meta["platform"], meta["title"], meta["creator"], meta["video_id"], meta["url"]) == (
+        "facebook", "Course week 3", "unknown", FILE_ID, DEAD_LINK_CLEAN)  # the cleaned link, not the share codes
+    assert "source_file" not in meta and f"Source: <{DEAD_LINK_CLEAN}>" in text and "utm_source" not in text
+    assert len(ytdlp_calls()) == 1 and downloads(ytdlp_calls()) == []  # only the details call, which failed
+
+
+@pytest.mark.parametrize("link, platform", [
+    ("https://example.org/clips/9?id=3#top", "other"), ("https://x.com/pennyfield/status/55?s=20", "x"),
+    ("https://www.tiktok.com/@a/video/5?is_from_webapp=1", "tiktok"), ("https://youtu.be/zzz?si=q", "youtube"),
+])
+def test_a_dead_link_files_under_the_site_its_host_names(ctx, line, repo, video_file, monkeypatch, link, platform):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    outcome = process(add_file(line, video_file, link), ctx)
+    assert outcome.platform == platform and outcome.note.parent.name == platform
+    text = outcome.note.read_text(encoding="utf-8")
+    assert check_note(outcome.note.relative_to(repo).as_posix(), text) == []
+    assert "watch?v=file-" not in text  # no time link into a video the tool could not identify
+
+
+def test_dead_link_file_dropped_twice_filed_once(ctx, line, repo, home, video_file, monkeypatch, engine_calls):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    first = process(add_file(line, video_file, DEAD_LINK), ctx)
+    line.done(current(line).id)
+    again = process(add_file(line, video_file, DEAD_LINK_CLEAN + "&fbclid=zz", file_id="file-aaaaaaaaaaaa"), ctx)
+    assert first.kind == "filed"
+    assert again == Outcome("duplicate", repo / DEAD_NOTE, f"Already filed as {DEAD_NOTE}", "Course week 3", "facebook", ())
+    assert repo_files(repo) == [DEAD_NOTE] and len(engine_calls()) == 1 and len(runs_of(home)) == 1
+    line.done(current(line).id)
+    other = process(add_file(line, video_file, "https://www.facebook.com/watch/?v=778", file_id="file-bbbbbbbbbbbb"), ctx)
+    assert other.kind == "filed" and len(repo_files(repo)) == 2  # another link is another video
+
+
+def test_a_dead_link_never_matches_a_note_filed_without_a_link(ctx, line, repo, video_file, monkeypatch):
+    process(add_file(line, video_file), ctx)
+    line.done(current(line).id)
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    outcome = process(add_file(line, video_file, DEAD_LINK, file_id="file-aaaaaaaaaaaa"), ctx)
+    assert outcome.kind == "filed" and len(repo_files(repo)) == 2
+
+
+def test_an_x_link_with_a_file_makes_no_embed_call_and_files_no_words(ctx, line, repo, video_file, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", X_VIDEO_JSON)
+    ctx, embed = x_ctx(ctx)
+    outcome = process(add_file(line, video_file, X_LINK), ctx)
+    assert outcome.kind == "filed" and outcome.platform == "x" and embed.asked == []
+    assert X_WORDS not in outcome.note.read_text(encoding="utf-8").partition("\n---\n")[2].replace(
+        "pennyfield - " + X_WORDS, "")
+
+
+def test_failed_row_leaves_once_file_filed(ctx, line, repo, video_file):
+    line.add(LINK, "")
+    failed_link = line.next()
+    line.fail(failed_link.id, "download", "Could not download that video: it was removed or is private.")
+    line.add("https://other.example/keep", "")
+    kept_link = line.next()
+    line.fail(kept_link.id, "download", "Gone.")
+    line.add(LINK, "", source="file", file_path=str(video_file.parent / "missing.mp4"), file_id="file-cccccccccccc")
+    failed_file = line.next()
+    line.fail(failed_file.id, "transcribe", NOT_FOUND)  # a failed *file* row with the same link is not a link row
+    item = add_file(line, video_file, LINK)
+    assert sorted(i.id for i in line.snapshot().failed) == sorted([failed_link.id, kept_link.id, failed_file.id])
+    process(item, ctx)
+    assert sorted(i.id for i in line.snapshot().failed) == sorted([kept_link.id, failed_file.id])
+
+
+def test_failed_row_leaves_when_the_dead_link_file_is_filed_and_not_before(ctx, line, video_file, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    line.add(DEAD_LINK, "")
+    failed = line.next()
+    line.fail(failed.id, "download", "Gone.")
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit30")
+    with pytest.raises(StepFailed):
+        process(add_file(line, video_file, DEAD_LINK), ctx)
+    assert [i.id for i in line.snapshot().failed] == [failed.id]  # the file failed: the link row stays
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
+    line.done(current(line).id)
+    process(add_file(line, video_file, DEAD_LINK, file_id="file-aaaaaaaaaaaa"), ctx)
+    assert line.snapshot().failed == []
+
+
+def test_a_file_without_a_link_clears_no_failed_row(ctx, line, video_file):
+    line.add("", "")  # even a failed row with an empty link (never made by the tool) is not taken for the file's
+    odd = line.next()
+    line.fail(odd.id, "download", "Gone.")
+    process(add_file(line, video_file), ctx)
+    assert [i.id for i in line.snapshot().failed] == [odd.id]
+
+
+def test_a_failure_while_clearing_the_failed_row_does_not_fail_a_filed_note(ctx, line, repo, video_file, monkeypatch):
+    line.add(LINK, "")
+    failed = line.next()
+    line.fail(failed.id, "download", "Gone.")
+    item = add_file(line, video_file, LINK)
+
+    def broken(id):
+        raise OSError("disk")
+
+    monkeypatch.setattr(line, "clear", broken)
+    assert process(item, ctx).kind == "filed" and repo_files(repo) == [NOTE]
+
+
+def test_unreadable_file_fails_at_transcribe(ctx, line, repo, video_file, monkeypatch, engine_calls):
+    monkeypatch.setenv("FAKE_FFPROBE_STREAMS", "none")  # FFprobe finds no audio stream
+    assert failure(process, add_file(line, video_file), ctx) == ("transcribe", UNREADABLE)
+    assert repo_files(repo) == [] and engine_calls() == []
+    assert current(line).audio is None  # an unreadable copy is not recorded as one to reuse
+
+
+def test_a_file_ffprobe_cannot_open_fails_at_transcribe(ctx, line, repo, video_file, monkeypatch, engine_calls):
+    monkeypatch.setenv("FAKE_FFPROBE_EXIT", "1")
+    assert failure(process, add_file(line, video_file), ctx) == ("transcribe", UNREADABLE)
+    assert repo_files(repo) == [] and engine_calls() == []
+
+
+def test_a_stuck_ffprobe_is_stopped_and_the_file_is_unreadable(ctx, line, video_file, monkeypatch):
+    monkeypatch.setattr(worker, "_PROBE_SECONDS", 1)
+    monkeypatch.setenv("FAKE_FFPROBE_SLEEP", "20")
+    started = time.monotonic()
+    assert failure(process, add_file(line, video_file), ctx) == ("transcribe", UNREADABLE)
+    assert time.monotonic() - started < 10
+
+
+def test_missing_file_message(ctx, line, repo, home, video_file, ytdlp_calls, engine_calls):
+    item = add_file(line, video_file, LINK)
+    video_file.unlink()
+    assert failure(process, item, ctx) == ("transcribe", NOT_FOUND)
+    assert repo_files(repo) == [] and engine_calls() == [] and ytdlp_calls() == [] and runs_of(home) == []
+
+
+def test_a_file_that_goes_missing_during_the_copy_says_so(ctx, line, video_file, monkeypatch):
+    def vanished(source, dest, **kwargs):
+        raise FileNotFoundError(source)
+
+    monkeypatch.setattr(worker.shutil, "copyfile", vanished)
+    assert failure(process, add_file(line, video_file), ctx) == ("transcribe", NOT_FOUND)
+
+
+def test_a_copy_that_fails_is_an_unreadable_file_and_leaves_no_part_copy(ctx, line, home, video_file, monkeypatch):
+    def partial(source, dest, **kwargs):
+        Path(dest).write_bytes(b"half")
+        raise OSError("the cloud file is not downloaded")
+
+    monkeypatch.setattr(worker.shutil, "copyfile", partial)
+    assert failure(process, add_file(line, video_file), ctx) == ("transcribe", UNREADABLE)
+    assert [p for run in runs_of(home) for p in run.iterdir()] == []
+    assert current(line).audio is None
+
+
+def test_a_bug_in_the_file_route_is_reported_at_its_step(ctx, line, video_file, monkeypatch):
+    def bug(source, dest, **kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(worker.shutil, "copyfile", bug)
+    assert failure(process, add_file(line, video_file), ctx) == (
+        "transcribe", "Something unexpected went wrong (RuntimeError).")
+
+
+@pytest.mark.parametrize("recorded", [
+    "Videos\\talk.mp4", "talk.mp4", "\\Videos\\talk.mp4", "C:talk.mp4", "C:\\a\\b?.mp4", "C:\\x\\CON",
+    "C:\\a.mp4:stream",
+])
+def test_a_recorded_path_that_is_not_a_plain_full_path_is_never_opened(ctx, line, home, recorded, monkeypatch):
+    opened = []
+    monkeypatch.setattr(worker.shutil, "copyfile", lambda *a, **k: opened.append(a))
+    line.add("", "", source="file", file_path=recorded, file_id=FILE_ID)
+    assert failure(process, line.next(), ctx) == ("transcribe", UNREADABLE)
+    assert opened == [] and runs_of(home) == []  # refused as text: nothing copied, no run folder made
+
+
+@pytest.mark.parametrize("recorded", ["\\\\server\\share\\a.mp4", "//server/share/a.mp4", "\\\\?\\C:\\a.mp4",
+                                      "\\\\.\\COM1"])
+def test_a_recorded_network_path_is_refused_as_text_before_any_disk_call(ctx, line, home, recorded, monkeypatch):
+    touched = []
+    for name in ("is_file", "exists", "is_dir"):
+        monkeypatch.setattr(Path, name, lambda self, *a, **k: touched.append(self) or False)
+    monkeypatch.setattr(worker.shutil, "copyfile", lambda *a, **k: touched.append(a))
+    monkeypatch.setattr(worker, "repo_problem", lambda *a, **k: touched.append("repo") or None)
+    line.add("https://a.example/1", "", source="file", file_path=recorded, file_id=FILE_ID)
+    item = line.next()
+    assert failure(process, item, ctx) == ("transcribe", NETWORK)
+    assert touched == []
+
+
+def test_a_folder_in_place_of_the_file_is_unreadable_not_missing(ctx, line, home, tmp_path):
+    folder = tmp_path / "Videos" / "now a folder.mp4"
+    folder.mkdir(parents=True)
+    assert failure(process, add_file(line, folder), ctx) == ("transcribe", UNREADABLE)
+    assert runs_of(home) == []
+
+
+def test_a_retry_reuses_the_copy_even_when_the_original_is_gone(ctx, line, repo, home, video_file, monkeypatch,
+                                                                  engine_calls):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit30")
+    item = add_file(line, video_file)
+    with pytest.raises(StepFailed) as raised:
+        process(item, ctx)
+    line.fail(item.id, raised.value.step, raised.value.message)
+    [first_run] = runs_of(home)
+    assert Path(line.snapshot().failed[0].audio).is_file()
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
+    video_file.unlink()  # the original has been moved since
+    assert line.retry(item.id)
+    outcome = process(line.next(), ctx)
+    assert outcome.kind == "filed" and runs_of(home) == [first_run]  # no second copy, no second folder
+    assert len(engine_calls()) == 2 and engine_calls()[1]["argv"][0] == engine_calls()[0]["argv"][0]
+
+
+def test_a_retry_copies_again_when_the_old_copy_is_gone(ctx, line, repo, home, video_file, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit30")
+    item = add_file(line, video_file)
+    with pytest.raises(StepFailed) as raised:
+        process(item, ctx)
+    line.fail(item.id, raised.value.step, raised.value.message)
+    [first_run] = runs_of(home)
+    Path(line.snapshot().failed[0].audio).unlink()
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
+    line.retry(item.id)
+    outcome = process(line.next(), ctx)
+    [second_run] = runs_of(home)
+    assert outcome.kind == "filed" and second_run != first_run and not first_run.exists()
+
+
+def test_a_retry_after_a_file_was_moved_back_works(ctx, line, repo, video_file):
+    item = add_file(line, video_file)
+    moved = video_file.with_name("moved.mp4")
+    video_file.rename(moved)
+    assert failure(process, item, ctx) == ("transcribe", NOT_FOUND)
+    line.fail(item.id, "transcribe", NOT_FOUND)
+    moved.rename(video_file)
+    line.retry(item.id)
+    assert process(line.next(), ctx).kind == "filed"
+
+
+def test_file_info_goes_to_the_window_and_the_item(ctx, line, video_file, monkeypatch):
+    heard = []
+    ctx2 = replace(ctx, on_info=lambda title, platform: heard.append((title, platform)))
+    process(add_file(line, video_file), ctx2)
+    assert heard == [("Course week 3", "other")]
+    assert (current(line).title, current(line).platform) == ("Course week 3", "other")
+    line.done(current(line).id)
+    process(add_file(line, video_file, LINK, file_id="file-aaaaaaaaaaaa"), ctx2)
+    assert heard[-1] == ("A talk", "youtube")
+    line.done(current(line).id)
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    process(add_file(line, video_file, DEAD_LINK, file_id="file-bbbbbbbbbbbb"), ctx2)
+    assert heard[-1] == ("Course week 3", "facebook")
+
+
+def test_duration_comes_from_the_file_and_falls_back_to_the_sites_or_zero(ctx, line, repo, video_file, monkeypatch):
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "oops")  # FFprobe cannot say how long it is
+    process(add_file(line, video_file), ctx)
+    assert front_matter(repo / FILE_NOTE)["duration_seconds"] == 0
+    line.done(current(line).id)
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "1000.7")
+    process(add_file(line, video_file, LINK, file_id="file-aaaaaaaaaaaa"), ctx)
+    assert front_matter(repo / NOTE)["duration_seconds"] == 1000  # the file's own length, not the site's 84
+
+
+def test_repo_problem_stops_a_file_before_anything_is_copied(ctx, line, repo, home, video_file):
+    (repo / MARKER).unlink()
+    step, message = failure(process, add_file(line, video_file), ctx)
+    assert step == "write" and "not a transcripts repo" in message and runs_of(home) == []
+
+
+def test_work_one_records_a_file_failure_and_reports_it_with_the_empty_link(ctx, line, video_file):
+    failed = []
+    ctx3 = replace(ctx, on_failed=lambda url, step, message: failed.append((url, step, message)))
+    line.add("", "", source="file", file_path=str(video_file.with_name("gone.mp4")), file_id=FILE_ID)
+    work_one(ctx3, lambda outcome: None)
+    assert failed == [("", "transcribe", NOT_FOUND)]
+    [row] = line.snapshot().failed
+    assert (row.step, row.message, row.file_path) == ("transcribe", NOT_FOUND, str(video_file.with_name("gone.mp4")))
+
+
+# ---- round 6 join: a dropped file whose link is on the deleted list (Tasks 10 and 12) ------------------------------
+
+_DELETED_ENTRY = {"platform": "youtube", "video_id": "abc123", "title": "How to tie a bowline knot",
+                  "deleted_on": "2026-11-03"}
+
+
+def _write_deleted(repo, entries):
+    path = repo / "deleted.json"
+    path.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return path
+
+
+def test_a_dropped_file_whose_link_was_deleted_is_refused_before_any_copy(ctx, line, repo, home, video_file,
+                                                                           engine_calls):
+    path = _write_deleted(repo, [_DELETED_ENTRY])
+    outcome = process(add_file(line, video_file, LINK, "ai"), ctx)
+    assert (outcome.kind, outcome.url, outcome.topic, outcome.deleted_on) == ("deleted", LINK, "ai", date(2026, 11, 3))
+    assert outcome.file_path == str(video_file)  # File it anyway adds the file again, not the (usually dead) link
+    assert engine_calls() == [] and runs_of(home) == [] and repo_files(repo) == ["deleted.json"]  # no note, no copy
+    assert json.loads(path.read_text(encoding="utf-8")) == [_DELETED_ENTRY]  # a refusal changes nothing
+
+
+def test_a_dropped_file_already_filed_takes_its_video_off_the_list(ctx, line, repo, video_file):
+    first = process(add_file(line, video_file, LINK), ctx)  # filed before the session listed it as deleted
+    line.done(current(line).id)
+    assert first.kind == "filed"
+    path = _write_deleted(repo, [_DELETED_ENTRY])
+    line.add(LINK, "", source="file", file_path=str(video_file), file_id="file-aaaaaaaaaaaa", again=True)
+    outcome = process(line.next(), ctx)
+    assert outcome.kind == "duplicate"
+    assert json.loads(path.read_text(encoding="utf-8")) == []  # no entry may outlive its note
+    assert "deleted.json" in [rel for rel, _ in line.outbox_pending()]
+
+
+def test_a_dropped_file_with_no_link_is_never_checked_against_the_list(ctx, line, repo, video_file, monkeypatch):
+    _write_deleted(repo, [_DELETED_ENTRY])
+    asked = []
+    monkeypatch.setattr(worker, "find_deleted", lambda *a: asked.append(a))
+    assert process(add_file(line, video_file), ctx).kind == "filed"
+    assert asked == []
+
+
+def test_a_dropped_file_marked_again_is_filed_and_comes_off_the_list(ctx, line, repo, video_file):
+    path = _write_deleted(repo, [_DELETED_ENTRY])
+    line.add(LINK, "", source="file", file_path=str(video_file), file_id=FILE_ID, again=True)
+    outcome = process(line.next(), ctx)
+    assert outcome.kind == "filed" and outcome.note == repo / NOTE
+    assert json.loads(path.read_text(encoding="utf-8")) == []
+    assert [rel for rel, _ in line.outbox_pending()] == [NOTE, "deleted.json"]

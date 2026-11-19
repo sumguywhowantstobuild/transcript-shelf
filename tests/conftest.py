@@ -1,6 +1,12 @@
-import pytest
+import os
 
-from study_transcriber.line import MemoryLine
+# No screen is needed (or wanted) to test the window: Qt draws into memory. Set before any Qt import, and left to
+# an environment that sets it already (CI does).
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+
+from study_transcriber.line import MemoryLine  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

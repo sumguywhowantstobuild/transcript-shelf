@@ -16,6 +16,7 @@ import ctypes
 import os
 import queue
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -23,8 +24,15 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 
+from study_transcriber import opener
+
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9  # the information class for SetInformationJobObject
 _KILL_ON_JOB_CLOSE = 0x2000
+# The job also allows breakaway, so that only a process started with CREATE_BREAKAWAY_FROM_JOB (``start_outside``)
+# leaves it; every other child still dies with the tool.
+_BREAKAWAY_OK = 0x800
+_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+_ERROR_ACCESS_DENIED = 5
 _DRAIN_SECONDS = 5  # how long to wait for the output after a timed-out program was killed
 _KILL_SECONDS = 10
 _MAX_LINE = 65536  # a line longer than this reaches the caller in pieces, so a program that never ends a line cannot fill memory
@@ -69,7 +77,7 @@ _job: int | None = None  # the handle stays open for the life of the process: cl
 
 def contain_self() -> None:
     """Put this process in a job object that kills all of it when the tool ends. Raises OSError
-    when Windows refuses, and the tool then does not start (``app.main``)."""
+    when Windows refuses, and the tool then does not start (``app.main_window``)."""
     global _job
     if _job is not None:
         return
@@ -86,7 +94,7 @@ def contain_self() -> None:
     if not job:
         raise ctypes.WinError(ctypes.get_last_error())
     limits = _ExtendedLimits()
-    limits.BasicLimitInformation.LimitFlags = _KILL_ON_JOB_CLOSE
+    limits.BasicLimitInformation.LimitFlags = _KILL_ON_JOB_CLOSE | _BREAKAWAY_OK
     if (not kernel32.SetInformationJobObject(job, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
                                              ctypes.byref(limits), ctypes.sizeof(limits))
             or not kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess())):
@@ -128,6 +136,31 @@ def run(cmd: list[str], env: dict | None = None, cwd: Path | None = None, input_
             out, err = None, None
     code = process.poll()
     return Result(-1 if code is None else code, _text(out), _text(err), timed_out)
+
+
+def start_outside(cmd: list[str]) -> subprocess.Popen:
+    """Start a program that must outlive the tool (the person's own app): it leaves the job object, so quitting the
+    tool does not close it. If Windows refuses the breakaway (the tool itself was started inside a job that forbids
+    it), the program starts again without it and then closes with the tool, rather than not opening at all."""
+    handles = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    try:
+        return subprocess.Popen(cmd, shell=False, **handles,
+                                creationflags=_CREATE_BREAKAWAY_FROM_JOB | subprocess.CREATE_NO_WINDOW)
+    except OSError as error:
+        if getattr(error, "winerror", None) != _ERROR_ACCESS_DENIED:
+            raise
+    return subprocess.Popen(cmd, shell=False, **handles, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def open_outside(target: str | Path) -> None:
+    """Open a note, a folder, an ``obsidian://`` or ``https://`` address in the person's own app, outside the job
+    (so quitting the tool does not close it). Does not wait. ValueError when ``opener.allowed`` refuses the target;
+    OSError when the helper cannot start. This is the only way the tool opens the person's apps."""
+    if not opener.allowed(target):
+        raise ValueError("That target is not one the tool opens.")
+    helper = [sys.executable, "--open-outside"] if getattr(sys, "frozen", False) else [
+        sys.executable, "-m", "study_transcriber.opener"]
+    start_outside([*helper, "--", str(target)])
 
 
 def _text(raw: bytes | None) -> str:

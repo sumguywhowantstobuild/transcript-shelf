@@ -1,14 +1,19 @@
 """The line of links: what an entry looks like and how the window and worker share it.
 
-``Line`` is the protocol both sides use; ``MemoryLine`` keeps it in memory (Task 3 adds
-a version that keeps it on disk). An ``Item`` never changes after it is made: every
-change makes a new one, so a ``Snapshot`` handed to the window is safe to read while
-the worker keeps going.
+``Line`` is the protocol both sides use; ``MemoryLine`` keeps it in memory and ``LineStore`` (``linestore.py``)
+keeps it on disk. An ``Item`` never changes after it is made: every change makes a new one, so a ``Snapshot`` handed
+to the window is safe to read while the worker keeps going.
 """
 
 import threading
+import time
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from datetime import time as clock_time
+from pathlib import Path
 from typing import Protocol
+
+from study_transcriber.cleanup import remove_run
 
 WAITING = "waiting"
 IN_PROGRESS = "in_progress"
@@ -26,7 +31,22 @@ class Item:
     run_dir: str | None
     audio: str | None  # set only after a download finished successfully
     attempts: int  # only ever grows; names the engine's folder (engine-<attempts>)
-    interrupted: int  # restarts that found it in progress; reset by a requeue or retry_failed
+    interrupted: int  # restarts that found it in progress; reset by a requeue or retry
+    source: str = "paste"  # paste, phone, command or file
+    file_path: str | None = None
+    file_id: str | None = None
+    again: int = 0
+    title: str = ""  # set once the details are known (``set_info``)
+    platform: str = ""
+
+
+@dataclass(frozen=True)
+class FiledNote:
+    rel: str  # the note's path inside the transcripts repo, "/" between parts
+    title: str
+    platform: str
+    tags: tuple[str, ...]
+    filed_at: float  # time.time()
 
 
 @dataclass(frozen=True)
@@ -38,38 +58,69 @@ class Snapshot:
 
 
 class Line(Protocol):
-    def add(self, url: str, topic: str) -> str: ...  # "added", "already in the line", "requeued"
+    # "added", "already in the line", "needs you". A file item (``file_path`` set) is always added. A link matches
+    # only a link row (never a file item); with ``again`` a failed match goes back in the line marked again (its topic
+    # replaced when one is given) and a waiting or running match is marked again.
+    def add(self, url: str, topic: str, *, source: str = "paste", file_path: str | None = None,
+            file_id: str | None = None, again: bool = False) -> str: ...
     def next(self) -> Item | None: ...  # marks it in_progress, attempts += 1
     def set_step(self, id: int, step: str) -> None: ...
-    def done(self, id: int) -> None: ...
+    def set_info(self, id: int, title: str, platform: str) -> None: ...
+    def done(self, id: int, filed: FiledNote | None = None) -> None: ...  # the filed row goes in with it
     def fail(self, id: int, step: str, message: str) -> None: ...
     def set_run_dir(self, id: int, path: str) -> None: ...
     def set_audio(self, id: int, path: str) -> None: ...
+    def remove(self, id: int) -> Item | None: ...  # a waiting row only
+    def retry(self, id: int, again: bool = False) -> bool: ...  # a failed row only, to the back; ``again`` marks it
+    def clear(self, id: int) -> Item | None: ...  # a failed row only; its run folder goes too
     def retry_failed(self) -> int: ...
     def clear_failed(self) -> list[Item]: ...
+    # The running link back to the front of the line, step cleared, ``interrupted`` unchanged (a deliberate quit is
+    # never counted as a stop); False, with nothing changed, for any other state or id.
+    def put_back(self, id: int) -> bool: ...
     def snapshot(self) -> Snapshot: ...
+    def filed_today(self, now: float | None = None) -> list[FiledNote]: ...  # newest first
+    def filed_since(self, at: float) -> int: ...
+    def meta_get(self, key: str) -> str | None: ...
+    def meta_set(self, key: str, value: str) -> None: ...
+
+
+def day_bounds(now: float | None = None) -> tuple[float, float]:
+    """The start of the local calendar day of ``now`` (default: the present) and the start of the next one."""
+    day = datetime.fromtimestamp(time.time() if now is None else now).date()
+    return (datetime.combine(day, clock_time.min).timestamp(),
+            datetime.combine(day + timedelta(days=1), clock_time.min).timestamp())
 
 
 class MemoryLine:
-    """The line in memory. Every method takes the lock, so the window and the worker can share it."""
+    """The line in memory. Every method takes the lock, so the window and the worker can share it. ``home`` is the
+    working folder whose ``runs`` folder holds the run folders; None removes no folder."""
 
-    def __init__(self) -> None:
+    def __init__(self, home: Path | None = None) -> None:
+        self._home = home
         self._lock = threading.Lock()
         self._items: dict[int, Item] = {}  # waiting, in progress and failed; done ones are removed
         self._queue: list[int] = []  # ids of waiting items, in the order they will run
+        self._filed: list[FiledNote] = []
+        self._meta: dict[str, str] = {}
         self._next_id = 1
         self._done = 0
 
-    def add(self, url: str, topic: str) -> str:
+    def add(self, url: str, topic: str, *, source: str = "paste", file_path: str | None = None,
+            file_id: str | None = None, again: bool = False) -> str:
         with self._lock:
-            for item in self._items.values():
-                if item.url != url:
-                    continue
-                if item.state != FAILED:
-                    return "already in the line"
-                self._requeue(item)
-                return "requeued"
-            item = Item(self._next_id, url, topic, WAITING, "", "", None, None, 0, 0)
+            if file_path is None:
+                match = next((i for i in self._items.values() if i.url == url and i.file_path is None), None)
+                if match is not None:
+                    if not again:
+                        return "needs you" if match.state == FAILED else "already in the line"
+                    if match.state != FAILED:
+                        self._items[match.id] = replace(match, again=1)
+                        return "already in the line"
+                    self._requeue(replace(match, again=1, topic=topic or match.topic))
+                    return "added"
+            item = Item(self._next_id, url, topic, WAITING, "", "", None, None, 0, 0, source=source,
+                        file_path=file_path, file_id=file_id, again=int(again))
             self._next_id += 1
             self._items[item.id] = item
             self._queue.append(item.id)
@@ -87,10 +138,17 @@ class MemoryLine:
     def set_step(self, id: int, step: str) -> None:
         self._update(id, step=step)
 
-    def done(self, id: int) -> None:
+    def set_info(self, id: int, title: str, platform: str) -> None:
+        with self._lock:
+            if id in self._items:
+                self._items[id] = replace(self._items[id], title=title, platform=platform)
+
+    def done(self, id: int, filed: FiledNote | None = None) -> None:
         with self._lock:
             del self._items[id]
             self._done += 1
+            if filed is not None:
+                self._filed.append(filed)
 
     def fail(self, id: int, step: str, message: str) -> None:
         self._update(id, state=FAILED, step=step, message=message)
@@ -100,6 +158,41 @@ class MemoryLine:
 
     def set_audio(self, id: int, path: str) -> None:
         self._update(id, audio=path)
+
+    def remove(self, id: int) -> Item | None:
+        with self._lock:
+            item = self._items.get(id)
+            if item is None or item.state != WAITING:
+                return None
+            del self._items[id]
+            self._queue.remove(id)
+            return item
+
+    def retry(self, id: int, again: bool = False) -> bool:
+        with self._lock:
+            item = self._items.get(id)
+            if item is None or item.state != FAILED:
+                return False
+            self._requeue(replace(item, again=1) if again else item)
+            return True
+
+    def clear(self, id: int) -> Item | None:
+        with self._lock:
+            item = self._items.get(id)
+            if item is None or item.state != FAILED:
+                return None
+            del self._items[id]
+        self._remove_folder(item)
+        return item
+
+    def put_back(self, id: int) -> bool:
+        with self._lock:
+            item = self._items.get(id)
+            if item is None or item.state != IN_PROGRESS:
+                return False
+            self._items[id] = replace(item, state=WAITING, step="")
+            self._queue.insert(0, id)  # it was the first in the line when it was taken
+            return True
 
     def retry_failed(self) -> int:
         with self._lock:
@@ -113,7 +206,9 @@ class MemoryLine:
             failed = [i for i in self._items.values() if i.state == FAILED]
             for item in failed:
                 del self._items[item.id]
-            return failed
+        for item in failed:
+            self._remove_folder(item)
+        return failed
 
     def snapshot(self) -> Snapshot:
         with self._lock:
@@ -121,6 +216,24 @@ class MemoryLine:
             waiting = [self._items[i] for i in self._queue]
             failed = [i for i in self._items.values() if i.state == FAILED]
             return Snapshot(self._done, current, waiting, failed)
+
+    def filed_today(self, now: float | None = None) -> list[FiledNote]:
+        start, end = day_bounds(now)
+        with self._lock:
+            today = [(note.filed_at, n, note) for n, note in enumerate(self._filed) if start <= note.filed_at < end]
+        return [note for _, _, note in sorted(today, reverse=True)]
+
+    def filed_since(self, at: float) -> int:
+        with self._lock:
+            return sum(1 for note in self._filed if note.filed_at >= at)
+
+    def meta_get(self, key: str) -> str | None:
+        with self._lock:
+            return self._meta.get(key)
+
+    def meta_set(self, key: str, value: str) -> None:
+        with self._lock:
+            self._meta[key] = value
 
     def _update(self, id: int, **changes) -> None:
         with self._lock:
@@ -130,3 +243,7 @@ class MemoryLine:
         """Put a failed item at the back of the line; it keeps its audio and attempts. Lock held."""
         self._items[item.id] = replace(item, state=WAITING, step="", message="", interrupted=0)
         self._queue.append(item.id)
+
+    def _remove_folder(self, item: Item) -> None:
+        if self._home is not None:
+            remove_run(self._home, item.run_dir)

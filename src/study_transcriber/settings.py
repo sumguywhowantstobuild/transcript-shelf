@@ -11,9 +11,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_WORD_LIST = "Claude Code, Claude, Anthropic, n8n, Make, Zapier, GitHub, Python."
-NAMES = ("HUB_PATH", "HUB_PYTHON", "TRANSCRIPTS_PATH", "TRANSCRIPTS_REMOTE", "ENGINE_PATH", "YTDLP_PATH", "WORD_LIST")
-# Names an earlier version read. A settings file that still holds one gets its own message, not the unknown-name one.
-REMOVED_NAMES = ("BUZZ_PATH", "BUZZ_MODEL_SIZE")
+NAMES = ("TRANSCRIPTS_PATH", "TRANSCRIPTS_REMOTE", "ENGINE_PATH", "YTDLP_PATH", "WORD_LIST")
+# Names an earlier version read, each with why it is gone. A settings file that still holds one gets its own
+# message, not the unknown-name one.
+REMOVED_NAMES = {
+    "BUZZ_PATH": "the tool no longer uses Buzz",
+    "BUZZ_MODEL_SIZE": "the tool no longer uses Buzz",
+    "HUB_PATH": "the tool checks notes itself now",
+    "HUB_PYTHON": "the tool checks notes itself now",
+}
 
 
 class SettingsError(Exception):
@@ -22,8 +28,6 @@ class SettingsError(Exception):
 
 @dataclass(frozen=True)
 class Settings:
-    hub: Path  # only the home of the note checker; notes are not written here
-    hub_python: Path
     transcripts: Path  # the transcripts repo, where notes are written
     transcripts_remote: str  # its GitHub copy; empty means the tool never pushes
     engine: Path  # the speech engine folder the engine setup builds (python\, libs\, model\, engine.json)
@@ -42,10 +46,7 @@ def home_dir(env: Mapping[str, str]) -> Path:
 def load_settings(home: Path, env: Mapping[str, str]) -> Settings:
     values = _read(home / "settings.env")
     profile = Path(env.get("USERPROFILE") or Path.home())
-    hub =Path(values.get("HUB_PATH") or profile / "projects" / "notes")
     return Settings(
-        hub=hub,
-        hub_python=Path(values.get("HUB_PYTHON") or hub / ".venv" / "Scripts" / "python.exe"),
         transcripts=Path(values.get("TRANSCRIPTS_PATH") or profile / "projects" / "transcripts"),
         transcripts_remote=values.get("TRANSCRIPTS_REMOTE", ""),
         engine=Path(values.get("ENGINE_PATH") or home / "engine"),
@@ -75,7 +76,7 @@ def _read(path: Path) -> dict[str, str]:
             raise SettingsError(f"settings.env line {number} is not NAME=value")
         if name in REMOVED_NAMES:
             raise SettingsError(f"settings.env line {number} has {name}, which is no longer used: "
-                                "the tool no longer uses Buzz. Remove that line.")
+                                f"{REMOVED_NAMES[name]}. Remove that line.")
         if name not in NAMES:
             raise SettingsError(f"settings.env line {number} has an unknown name {name}; "
                                 f"the names are {', '.join(NAMES)}")

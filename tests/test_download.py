@@ -15,12 +15,12 @@ import pytest
 
 from study_transcriber import download as download_module
 from study_transcriber import proc
-from study_transcriber.app import ProgressBox
-from study_transcriber.console import Progress, render
+from study_transcriber.progress import Progress, ProgressBox, now_view
 from study_transcriber.download import (
-    FAILED_MESSAGE, LOGIN_MESSAGE, REMOVED_MESSAGE, RETRY_WAIT_SECONDS, SITE_CHANGED_MESSAGE,
-    StepFailed, VideoInfo, download, download_command, download_reason, fetch_info, inside_run_dir,
-    metadata_command, parse_metadata, platform_for, probe_duration, update_command, update_ytdlp,
+    FAILED_MESSAGE, LOGIN_MESSAGE, NO_VIDEO_MESSAGE, REMOVED_MESSAGE, RETRY_WAIT_SECONDS, SITE_CHANGED_MESSAGE,
+    NoVideo, StepFailed, VideoInfo, download, download_command, download_reason, fetch_info, inside_run_dir,
+    check_length, format_length, length_mismatch, metadata_command, parse_metadata, platform_for, probe_duration,
+    update_command, update_ytdlp,
 )
 from study_transcriber.line import MemoryLine
 from study_transcriber.startup import Tools
@@ -43,13 +43,17 @@ UNSTOPPABLE = ("The stuck download could not be stopped. Close this window and o
 DOWNLOAD_FLAGS = [["-f", "ba/b"], ["-x"], ["--audio-format", "mp3"], ["--restrict-filenames"],
                   ["--progress"], ["--newline"],
                   ["--progress-template", "download:[st-bytes] %(progress.downloaded_bytes)s"]]
+# TikTok's own audio-only format is the post's attached song, so TikTok asks for the video stream with its sound
+# first, and for sound only just when the web offers nothing else (the length check guards that case).
+TIKTOK_DOWNLOAD_FLAGS = [["-f", "b/ba"], *DOWNLOAD_FLAGS[1:]]
+LENGTH = "The sound the site sent ({sound}) doesn't match the video's length ({video}), so it wasn't transcribed."
 INFO = VideoInfo("youtube", "abc123", "A talk", "A speaker", 84, URL, False)
 
 
 @pytest.fixture
 def tools():
     return Tools(ytdlp=[sys.executable, str(FAKES / "fake_ytdlp.py")], engine=["engine"], engine_dir=Path("engine"),
-                 ffprobe=[sys.executable, str(FAKES / "fake_ffprobe.py")], hub_python=["python"])
+                 ffprobe=[sys.executable, str(FAKES / "fake_ffprobe.py")])
 
 
 @pytest.fixture
@@ -103,6 +107,38 @@ def test_download_command_name_and_format(tools, tmp_path):
     assert template == str(tmp_path / "youtube-abc123") + ".%(ext)s"
 
 
+def format_of(command: list[str]) -> list[str]:
+    return [command[i + 1] for i, word in enumerate(command) if word == "-f"]
+
+
+def test_tiktok_downloads_the_video_stream_not_a_song(tools, tmp_path):
+    info = VideoInfo("tiktok", "7706938234302893318", "t", "c", 68, URL, False)
+    command = download_command(tools, URL, tmp_path, info)
+    # one format request: the best with video and sound first; audio-only only after it, never first
+    assert format_of(command) == ["b/ba"]
+    for flag in TIKTOK_DOWNLOAD_FLAGS:
+        assert has_flag(command, flag), flag  # the mp3 conversion and every other flag stay as they were
+    assert command[-2:] == ["--", URL] and command.count(URL) == 1
+
+
+@pytest.mark.parametrize("platform", ["youtube", "instagram", "facebook", "x", "other", "", "TikTok", "tiktok2"])
+def test_other_platforms_keep_sound_only(tools, tmp_path, platform):
+    """Only the exact name ``tiktok`` (as ``platform_for`` gives it) gets the video stream."""
+    info = VideoInfo(platform, "abc123", "t", "c", 84, URL, False)
+    command = download_command(tools, URL, tmp_path, info)
+    assert format_of(command) == ["ba/b"]
+    for flag in DOWNLOAD_FLAGS:
+        assert has_flag(command, flag), flag
+
+
+def test_the_format_follows_the_platform_yt_dlp_names(tools, tmp_path):
+    """From extractor key to command: TikTok's extractors (and only those) ask for the video stream."""
+    for key, expected in [("TikTok", ["b/ba"]), ("TikTokUser", ["b/ba"]), ("Youtube", ["ba/b"]),
+                          ("Instagram", ["ba/b"]), ("Facebook", ["ba/b"]), ("Twitter", ["ba/b"]), ("", ["ba/b"])]:
+        info = VideoInfo(platform_for(key), "abc123", "t", "c", 84, URL, False)
+        assert format_of(download_command(tools, URL, tmp_path, info)) == expected, key
+
+
 def test_download_commands_keep_every_flag(tools, tmp_path):
     command = download_command(tools, URL, tmp_path, INFO)
     for flag in GLOBAL_FLAGS + DOWNLOAD_FLAGS:
@@ -140,7 +176,7 @@ def test_update_failure_ignored(tools, calls, monkeypatch):
 
 
 def test_update_ignores_a_missing_program():
-    update_ytdlp(Tools(ytdlp=[r"C:\no\such\yt-dlp.exe"], engine=[], engine_dir=Path("engine"), ffprobe=[], hub_python=[]))
+    update_ytdlp(Tools(ytdlp=[r"C:\no\such\yt-dlp.exe"], engine=[], engine_dir=Path("engine"), ffprobe=[]))
 
 
 def test_parse_metadata_reads_the_fields():
@@ -217,7 +253,7 @@ def test_download_failure_message(tools, tmp_path, monkeypatch):
 
 
 def test_a_missing_ytdlp_is_a_download_failure(tmp_path):
-    gone = Tools(ytdlp=[str(tmp_path / "nope.exe")], engine=[], engine_dir=tmp_path, ffprobe=[], hub_python=[])
+    gone = Tools(ytdlp=[str(tmp_path / "nope.exe")], engine=[], engine_dir=tmp_path, ffprobe=[])
     assert failure(fetch_info, gone, URL) == ("download", FAILED)
     assert failure(download, gone, URL, tmp_path, INFO) == ("download", FAILED)
 
@@ -320,7 +356,8 @@ def test_download_progress_reaches_the_box(tools, tmp_path, monkeypatch):
     assert path == tmp_path / "youtube-abc123.mp3"
     assert counts == [1024, 3400000]
     assert box.get() == Progress("download", 0.0, None, 3400000)
-    assert "  download, 0:12, 3.4 MB so far" in render(ln.snapshot(), box.get(), [], "", now=12, width=80)
+    view = now_view(box.get(), ("", ""), 12.0, False)
+    assert (view.elapsed, view.detail) == ("download · 0:12", "3.4 MB so far")
 
 
 def test_download_stall_fails_with_message(tools, tmp_path, monkeypatch):
@@ -501,7 +538,9 @@ def test_download_result_messages_in_order(tools, tmp_path, monkeypatch, answer,
 
 def test_probe_duration(tools, tmp_path, monkeypatch):
     audio = tmp_path / "a.mp3"
-    assert probe_duration(tools, audio) == 64  # the fake prints 64.9
+    assert probe_duration(tools, audio) == 84  # the fake prints 84.4, the length the fake yt-dlp's video has
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "64.9")
+    assert probe_duration(tools, audio) == 64
     monkeypatch.setenv("FAKE_FFPROBE_EXIT", "1")
     assert probe_duration(tools, audio) is None
     monkeypatch.setenv("FAKE_FFPROBE_EXIT", "0")
@@ -510,9 +549,76 @@ def test_probe_duration(tools, tmp_path, monkeypatch):
         assert probe_duration(tools, audio) is None, printed
 
 
+def test_a_probe_that_hangs_is_stopped_and_gives_no_length(tools, tmp_path, monkeypatch):
+    assert download_module._PROBE_SECONDS == 30  # the agreed limit
+    monkeypatch.setattr(download_module, "_PROBE_SECONDS", 1)
+    monkeypatch.setenv("FAKE_FFPROBE_SLEEP", "30")
+    started = time.monotonic()
+    assert probe_duration(tools, tmp_path / "a.mp3") is None
+    assert time.monotonic() - started < 20  # stopped near the limit, not after the 30 s the fake sleeps
+
+
 def test_probe_duration_with_a_missing_program(tmp_path):
-    gone = Tools(ytdlp=[], engine=[], engine_dir=tmp_path, ffprobe=[str(tmp_path / "nope.exe")], hub_python=[])
+    gone = Tools(ytdlp=[], engine=[], engine_dir=tmp_path, ffprobe=[str(tmp_path / "nope.exe")])
     assert probe_duration(gone, tmp_path / "a.mp3") is None
+
+
+# --- Task 6a: the downloaded sound must be about as long as the video ----------------------------
+
+# (video seconds, sound seconds, does the check refuse it): the allowed gap is max(5 s, 15 % of the video), and a
+# gap exactly that big is still allowed.
+LENGTH_CASES = [
+    (68, 120, True),     # Ariel's TikTok: a 2 minute song for a 68 s video
+    (68, 68, False), (68, 72, False), (68, 64, False),
+    (20, 25, False), (20, 26, True), (20, 15, False), (20, 14, True),   # short video: the 5 s floor decides
+    (33, 38, False), (33, 39, True),                                    # 15 % is 4.95 s, so the floor is still 5
+    (34, 39, False), (34, 40, True),                                    # 15 % is 5.1 s: a gap of 5 passes, 6 fails
+    (40, 46, False), (40, 47, True), (40, 34, False), (40, 33, True),   # 15 % is 6 s exactly
+    (100, 115, False), (100, 116, True), (100, 85, False), (100, 84, True),   # 15 s exactly
+    (3600, 4140, False), (3600, 4141, True), (3600, 3060, False), (3600, 3059, True),
+    (68, 0, True),       # an empty file for a real video
+]
+
+
+@pytest.mark.parametrize("video, sound, refused", LENGTH_CASES)
+def test_length_check_boundaries(video, sound, refused):
+    assert length_mismatch(video, sound) is refused
+
+
+def test_length_check_follows_the_rule_everywhere():
+    """Every pair in a grid against max(5 s, 15 %) worked out in whole numbers; the count proves the grid ran."""
+    checked = refused = 0
+    for video in range(1, 301):
+        for sound in range(0, 2 * video + 12):
+            expected = abs(sound - video) * 100 > max(500, 15 * video)
+            assert length_mismatch(video, sound) is expected, (video, sound)
+            checked += 1
+            refused += expected
+    assert checked > 50000 and refused > 10000 and checked - refused > 10000
+
+
+@pytest.mark.parametrize("video, sound", [(None, 120), (68, None), (None, None), (0, 120), (0, 0)])
+def test_length_check_is_skipped_when_a_length_is_unknown(video, sound):
+    assert length_mismatch(video, sound) is False
+    assert check_length(video, sound) is None
+
+
+@pytest.mark.parametrize("seconds, words", [
+    (0, "0:00"), (5, "0:05"), (68, "1:08"), (120, "2:00"), (599, "9:59"), (600, "10:00"), (3599, "59:59"),
+    (3600, "1:00:00"), (3723, "1:02:03"), (36000, "10:00:00"),
+])
+def test_length_is_shown_as_minutes_and_seconds_or_from_an_hour_as_hours(seconds, words):
+    assert format_length(seconds) == words
+
+
+def test_a_sound_of_the_wrong_length_fails_the_download_step_with_the_agreed_words():
+    assert download_module.LENGTH_MESSAGE == LENGTH
+    assert failure(check_length, 68, 120) == (
+        "download", "The sound the site sent (2:00) doesn't match the video's length (1:08), so it wasn't transcribed.")
+    assert failure(check_length, 3723, 68) == (
+        "download", "The sound the site sent (1:08) doesn't match the video's length (1:02:03), "
+                    "so it wasn't transcribed.")
+    assert check_length(68, 72) is None
 
 
 # --- Task 4: clearer failures and the one retry --------------------------------------------------
@@ -595,7 +701,6 @@ def test_download_reason_login(stderr):
     "ERROR: [youtube] abc123: Requested format is not available. Use --list-formats for a list of available formats",
     "ERROR: [twitter] 1: Could not retrieve guest token",
     "ERROR: [TikTok] 7696244076152229151: Unable to solve JS challenge",
-    "ERROR: [Instagram] DRk3xYzAbCd: There is no video in this post",
     "ERROR: [generic] Something nobody has seen before" + BUG_REPORT,
     # a page that came back but would not parse is the site's doing, not the network's (no colon after the note)
     "ERROR: [TikTok] 7696244076152229151: Unable to download API page (caused by JSONDecodeError('Expecting "
@@ -856,7 +961,7 @@ def test_other_failures_are_not_retried(tools, calls, tmp_path, monkeypatch, sle
 
 
 def test_a_missing_program_is_not_retried(tmp_path, sleeps):
-    gone = Tools(ytdlp=[str(tmp_path / "nope.exe")], engine=[], engine_dir=tmp_path, ffprobe=[], hub_python=[])
+    gone = Tools(ytdlp=[str(tmp_path / "nope.exe")], engine=[], engine_dir=tmp_path, ffprobe=[])
     assert failure(fetch_info, gone, URL, sleeps.append) == ("download", FAILED)
     assert sleeps == []
 
@@ -875,3 +980,101 @@ def test_a_live_stream_after_a_retry_is_still_refused(tools, tmp_path, monkeypat
 
 def test_the_default_wait_is_the_real_sleep():
     assert fetch_info.__defaults__ == (time.sleep,)
+
+
+# -- X: written posts, and sites with no video ---------------------------------------------------------------
+
+NO_VIDEO = "No video in this post; only X's written posts are saved as text."
+X_URL = "https://x.com/pennyfield/status/1234567890123"
+# The two sentences, as yt-dlp 2026.10.26 prints them (twitter.py line 1377, instagram.py line 530)
+TWEET_NO_VIDEO = "ERROR: [twitter] 1234567890123: No video could be found in this tweet"
+INSTAGRAM_NO_VIDEO = "ERROR: [Instagram] DRk3xYzAbCd: There is no video in this post"
+FACEBOOK_CANNOT_PARSE = "ERROR: [facebook] 123: Cannot parse data" + BUG_REPORT
+
+
+def test_no_video_message_is_the_frozen_words():
+    assert NO_VIDEO_MESSAGE == NO_VIDEO
+
+
+@pytest.mark.parametrize("key, platform", [
+    ("Twitter", "x"), ("TwitterBroadcast", "x"), ("TwitterSpaces", "x"), ("twitter", "x"), ("TWITTERCARD", "x"),
+    ("TikTok", "tiktok"), ("Facebook", "facebook"), ("Instagram", "instagram"), ("Youtube", "youtube"),
+    ("XHamster", "other"), ("Vimeo", "other"), ("", "other"), ("MyTwitter", "other"),
+])
+def test_platform_x_for_twitter_extractors(key, platform):
+    assert platform_for(key) == platform
+
+
+def test_parse_metadata_gives_platform_x_for_a_twitter_post():
+    info = parse_metadata(json.dumps({"id": "1234567890123", "extractor_key": "Twitter", "title": "pennyfield - words"}))
+    assert info.platform == "x"
+
+
+@pytest.mark.parametrize("stderr", [
+    TWEET_NO_VIDEO,
+    TWEET_NO_VIDEO + BUG_REPORT,
+    INSTAGRAM_NO_VIDEO,
+    "ERROR: [twitter] 1234567890123: no video could be found in this tweet",
+    "WARNING: [twitter] 1234567890123: something\nERROR: [twitter] 1234567890123: No video could be found in this tweet",
+    "No video could be found in this tweet",
+])
+def test_a_post_with_no_video_gets_the_no_video_reason(stderr):
+    assert download_reason(stderr) == NO_VIDEO_MESSAGE
+
+
+def test_instagram_no_video_message(tools, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", INSTAGRAM_NO_VIDEO)
+    assert failure(fetch_info, tools, "https://www.instagram.com/p/DRk3xYzAbCd/") == ("download", NO_VIDEO)
+    assert download_reason(INSTAGRAM_NO_VIDEO) == NO_VIDEO_MESSAGE != SITE_CHANGED_MESSAGE
+
+
+def test_facebook_cannot_parse_stays_site_changed(tools, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", FACEBOOK_CANNOT_PARSE)
+    assert failure(fetch_info, tools, "https://www.facebook.com/someone/posts/123") == ("download", SITE_CHANGED)
+    assert download_reason(FACEBOOK_CANNOT_PARSE) == SITE_CHANGED_MESSAGE
+
+
+def test_fetch_info_raises_no_video_for_a_post_with_no_video(tools, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", TWEET_NO_VIDEO)
+    with pytest.raises(NoVideo) as raised:
+        fetch_info(tools, X_URL)
+    assert (raised.value.step, raised.value.message) == ("download", NO_VIDEO)
+    assert isinstance(raised.value, StepFailed)  # so a caller that knows nothing of it still reports a failure
+
+
+def test_only_the_no_video_reason_raises_no_video(tools, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    for stderr, expected in [("ERROR: [twitter] 1234567890123: Requested tweet is unavailable", REMOVED),
+                             ("ERROR: [twitter] 1234567890123: Could not retrieve guest token", SITE_CHANGED),
+                             ("ERROR: [twitter] 1234567890123: NSFW tweet requires authentication", LOGIN),
+                             (OFFLINE, FAILED), ("", FAILED), (FACEBOOK_CANNOT_PARSE, SITE_CHANGED)]:
+        monkeypatch.setenv("FAKE_YTDLP_STDERR", stderr)
+        with pytest.raises(StepFailed) as raised:
+            fetch_info(tools, X_URL)
+        assert not isinstance(raised.value, NoVideo), stderr
+        assert raised.value.message == expected, stderr
+
+
+def test_no_video_wins_over_the_network_and_site_changed_groups_and_loses_to_removed_and_login():
+    assert download_reason(TWEET_NO_VIDEO + BUG_REPORT + " <urlopen error timed out>") == NO_VIDEO_MESSAGE
+    assert download_reason("ERROR: [twitter] 1234567890123: Private video. " + TWEET_NO_VIDEO) == REMOVED_MESSAGE
+    assert download_reason("ERROR: [twitter] 1234567890123: Sign in. " + TWEET_NO_VIDEO) == LOGIN_MESSAGE
+
+
+def test_a_link_cannot_choose_the_no_video_reason():
+    stderr = ("ERROR: [generic] Unsupported URL: https://example.org/no-video-could-be-found-in-this-tweet"
+              "?there is no video in this post")
+    assert download_reason(stderr) == FAILED_MESSAGE
+    # the video id before the colon is not read either
+    assert download_reason("ERROR: [twitter] thereisnovideointhispost: the network dropped") == FAILED_MESSAGE
+
+
+def test_the_download_call_keeps_a_plain_step_failed_for_the_no_video_words(tools, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", TWEET_NO_VIDEO)
+    with pytest.raises(StepFailed) as raised:
+        download(tools, X_URL, tmp_path, INFO)
+    assert not isinstance(raised.value, NoVideo) and raised.value.message == NO_VIDEO

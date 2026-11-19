@@ -32,8 +32,7 @@ def make_settings(tmp_path: Path) -> Settings:
     ytdlp, engine = tmp_path / "yt-dlp.exe", tmp_path / "engine"
     ytdlp.write_bytes(b"")
     make_engine(engine)
-    return Settings(hub=tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe",
-                    transcripts=tmp_path / "transcripts", transcripts_remote="", engine=engine, ytdlp=ytdlp,
+    return Settings(transcripts=tmp_path / "transcripts", transcripts_remote="", engine=engine, ytdlp=ytdlp,
                     word_list="Python.", home=tmp_path)
 
 
@@ -123,7 +122,7 @@ def test_tools_from_gives_command_prefixes(tmp_path):
     settings = make_settings(tmp_path)
     tools = tools_from(settings, which_without())
     assert tools.ytdlp == [str(settings.ytdlp)]
-    assert tools.hub_python == [str(settings.hub_python)]
+    assert not hasattr(tools, "hub_python")  # the tool checks notes itself
     assert tools.ffprobe == [FOUND["ffprobe"]]
 
 

@@ -9,16 +9,18 @@ from urllib.parse import unquote
 import pytest
 import yaml
 
-import transcript_rules
+from study_transcriber import rules
+from study_transcriber.checker import check_note
 from study_transcriber.download import VideoInfo
 from study_transcriber.linkline import tags_from_text
-from study_transcriber.note import escape_body, note_rel, render_note, safe_url, slug, yaml_text
+from study_transcriber.note import escape_body, note_rel, render_note, render_post_note, safe_url, slug, yaml_text
 from study_transcriber.paragraphs import Paragraph
+from study_transcriber.xpost import XPost, post_title
 
 TODAY = date(2026, 10, 29)
 HOSTILE = "![p](https://e.invalid/p.png) [l](https://x) <img src=x> # h | t `c` %%hidden%% $x$"
 HOSTILE_TITLES = ['a: b', 'say "hi"', "back\\slash", "line\nbreak", "nul\x00x", "emoji 🎬🔥", " sep", ""]
-ESCAPED = set("\\`*_[]()#!|~=$%")
+ESCAPED = set("\\`*_[]()#!|~=$%^")
 ENTITIES = {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
 URL_ENCODED = set("()<>[]!\"'\\`")
 
@@ -115,14 +117,14 @@ def test_front_matter_parses_back():
     ]  # fmt: skip
     assert "topic" not in meta
     assert isinstance(meta["video_id"], str)  # an all-digit id stays text
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
 
 
 @pytest.mark.parametrize("title", HOSTILE_TITLES)
 def test_hostile_titles(title):
     note = render(make_info(title=title))
     meta, head, body = split_note(note)
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
     expected = cleaned(title) or "(untitled)"
     assert meta["title"] == expected
     assert meta["summary"] == expected
@@ -136,13 +138,13 @@ def test_hostile_titles(title):
 def test_missing_creator_and_duration():
     meta, _, _ = split_note(render(make_info(creator="", duration_seconds=None)))
     assert (meta["creator"], meta["duration_seconds"]) == ("(unknown)", 0)
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
 
 
 def test_missing_video_id_text_gets_a_placeholder():
     meta, _, _ = split_note(render(make_info(video_id="\x00")))
     assert meta["video_id"] == "(unknown)"
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
 
 
 def test_tags_hold_subjects_only():
@@ -156,7 +158,7 @@ def test_no_tags_written_as_empty_list():
     meta, head, _ = split_note(render(tags=[]))
     assert "tags: []" in head.splitlines()
     assert meta["tags"] == []
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
 
 
 def test_url_is_page_link_from_ytdlp():
@@ -175,7 +177,7 @@ def test_note_url_is_clean():
     assert meta["url"] == "https://www.instagram.com/reel/DRk3xYzAbCd/"
     assert "Source: <https://www.instagram.com/reel/DRk3xYzAbCd/>" in body.splitlines()
     assert "rpxt" not in note
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
 
 
 def test_note_url_keeps_what_addresses_the_video():
@@ -218,7 +220,7 @@ def test_pasted_link_cannot_add_an_image():
     assert source == ["Source: <https://x/a%29%21%5Bp%5D%28https://t.example/p.png%29>"]
     assert "![" not in note and "](" not in note
     assert meta["url"] == source[0][len("Source: <") : -1]
-    assert transcript_rules.check(meta) == []
+    assert rules.check(meta) == []
 
 
 def test_a_page_link_cannot_add_an_image_either():
@@ -253,6 +255,17 @@ def test_leading_list_markers_escaped(text, escaped):
     assert escape_body(text) == escaped
     body = split_note(render(paragraphs=[Paragraph(0.0, text)]))[2]
     assert f"[0:00] {escaped}" in body.splitlines()
+
+
+@pytest.mark.parametrize("text", ["see this ^abc", "^abc", "a ^abc-123", "x ^ABC", "line ^block-id", "two ^a ^b"])
+def test_a_trailing_caret_marker_stays_literal_text_not_an_obsidian_block_id(text):
+    escaped = escape_body(text)
+    assert "\\^" in escaped and not re.search(r"(?<!\\)\^", escaped)  # no caret is left bare
+    assert unescape(escaped) == text
+    # in a note body, for a caption line and for a post's lines and a video's lead alike
+    assert f"[0:00] {escaped}" in body_lines(render(paragraphs=[Paragraph(0.0, text)]))
+    assert escaped in body_lines(render_post(make_post(text=text)))
+    assert escaped in body_lines(render_lead(text))
 
 
 def test_a_marker_after_a_line_break_cannot_start_a_line():
@@ -438,7 +451,7 @@ def test_yaml_text_empty_and_blank_stay_empty_strings():
     assert yaml_value("") == "" and yaml_value("  \n ") == ""
 
 
-# --- the rules copy catches what the hub catches ------------------------------------------------------------------
+# --- the transcript rules catch what the note check must refuse ---------------------------------------------------
 
 
 def good_meta():
@@ -463,9 +476,9 @@ def good_meta():
         ({"type": "doc"}, "type"),
     ],
 )  # fmt: skip
-def test_rules_copy_rejects_bad_notes(change, fragment):
+def test_rules_reject_bad_notes(change, fragment):
     meta = {**good_meta(), **change}
-    assert any(fragment in problem for problem in transcript_rules.check(meta))
+    assert any(fragment in problem for problem in rules.check(meta))
 
 
 # --- fuzz -------------------------------------------------------------------------------------------------------
@@ -505,7 +518,7 @@ def test_fuzz_escaping_yaml_urls_slugs_and_tags_are_safe_and_fast():
         assert re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name) and len(name) <= 50
 
         tags = timed("tags_from_text", tags_from_text, text)
-        assert len(tags) == len(set(tags)) and all(transcript_rules.obsidian_tag(tag) for tag in tags)
+        assert len(tags) == len(set(tags)) and all(rules.obsidian_tag(tag) for tag in tags)
 
     # Far longer than any title or paragraph (a paragraph is at most 90 s of speech).
     big = ["a" * 200_000, "[" * 100_000, "\n- " * 50_000, "\ud800" * 50_000, "é" * 100_000, "&<>" * 50_000,
@@ -519,3 +532,233 @@ def test_fuzz_escaping_yaml_urls_slugs_and_tags_are_safe_and_fast():
         timed("tags_from_text", tags_from_text, text)
     print("slowest call (s):", {k: round(v, 4) for k, v in slowest.items()})
     assert max(slowest.values()) < 1.0, slowest
+
+
+# --- written X posts ---------------------------------------------------------------------------------------------
+
+X_LINK = "https://x.com/pennyfield/status/1234567890123"
+X_NOTE = "x/2026-10-29-testing-my-little-notebook-1234567890123.md"
+
+
+def make_post(**changes) -> XPost:
+    fields = dict(text="testing my little notebook", author="pennyfield", author_url="https://x.com/pennyfield", posted="June 9, 2031")
+    fields.update(changes)
+    return XPost(**fields)
+
+
+def render_post(post=None, status="1234567890123", tags=(), pasted=X_LINK) -> str:
+    return render_post_note(post or make_post(), status, list(tags), TODAY, pasted)
+
+
+def test_post_note_front_matter_parses_back():
+    meta, head, _ = split_note(render_post(tags=["ai", "tools"]))
+    assert meta == {
+        "type": "transcript",
+        "tags": ["ai", "tools"],
+        "summary": "testing my little notebook",
+        "updated": TODAY,
+        "platform": "x",
+        "url": "https://x.com/pennyfield/status/1234567890123",
+        "title": "testing my little notebook",
+        "creator": "pennyfield",
+        "video_id": "1234567890123",
+        "duration_seconds": 0,
+        "transcribed": TODAY,
+        "review": "new",
+    }
+    assert list(meta) == list(split_note(render())[0])  # the same fields in the same order as a video note
+    assert isinstance(meta["video_id"], str) and len(head.splitlines()) == 12
+    assert rules.check(meta) == []
+
+
+def test_post_note_body_is_heading_source_posted_then_each_line_as_a_block():
+    text = render_post(make_post(text="first line\nsecond line\n\nthird line"))
+    assert body_lines(text) == [
+        "# first line", "", "Source: <https://x.com/pennyfield/status/1234567890123>", "", "Posted: June 9, 2031", "",
+        "first line", "", "second line", "", "third line"]  # fmt: skip
+
+
+def test_post_note_has_no_posted_line_without_a_posted_text():
+    lines = body_lines(render_post(make_post(posted="")))
+    assert not [line for line in lines if line.startswith("Posted:")]
+    assert lines[:3] == ["# testing my little notebook", "", "Source: <https://x.com/pennyfield/status/1234567890123>"]
+
+
+def test_post_note_creator_falls_back_and_title_follows_the_words():
+    meta = split_note(render_post(make_post(author="")))[0]
+    assert meta["creator"] == "(unknown)" and rules.check(meta) == []
+    meta = split_note(render_post(make_post(text="", author="pennyfield")))[0]
+    assert (meta["title"], meta["summary"]) == ("X post by pennyfield", "X post by pennyfield")
+    meta = split_note(render_post(make_post(text="", author="")))[0]
+    assert meta["title"] == "X post" and meta["creator"] == "(unknown)"
+    assert body_lines(render_post(make_post(text="", author="")))[0] == "# X post"
+
+
+def test_post_note_url_is_the_clean_pasted_link():
+    pasted = "https://twitter.com/pennyfield/status/1234567890123?s=20&t=abc#frag"
+    meta = split_note(render_post(pasted=pasted))[0]
+    assert meta["url"] == "https://twitter.com/pennyfield/status/1234567890123"
+    source = [line for line in body_lines(render_post(pasted=pasted)) if line.startswith("Source:")]
+    assert source == ["Source: <https://twitter.com/pennyfield/status/1234567890123>"]
+
+
+def test_post_note_url_cannot_add_an_image():
+    note = render_post(pasted='https://x.com/pennyfield/status/1234567890123?s=)![p](https://t.example/p.png)">')
+    meta, _, body = split_note(note)
+    assert "![" not in note and "](" not in note and '">' not in note
+    assert rules.check(meta) == []
+
+
+def test_the_post_notes_path_is_note_rel_of_its_values():
+    post = make_post()
+    info = VideoInfo("x", "1234567890123", post_title(post), post.author, 0, X_LINK, False)
+    assert note_rel(info, TODAY) == X_NOTE
+
+
+def test_markdown_in_post_escaped_in_note():
+    first = "![p](https://x/p.png) <img src=x> # h | `c` %%h%% $x$"  # short enough to be the whole title
+    words = [first, "- not a list", "1. not numbered", "> not a quote", "<script>alert(1)</script> & more",
+             "$$x$$ ![i](https://e.invalid/i.png)"]
+    note = render_post(make_post(text="\n".join(words), author="[a](https://evil.example) *bold*",
+                                 posted="![p](https://e.invalid/p.png)"))
+    meta, _, body = split_note(note)
+    assert rules.check(meta) == []
+    assert "![" not in body and "](" not in body and "<script" not in body and "<img" not in body
+    assert not re.search(r"(?<!\\)%%", body)
+    lines = body.splitlines()
+    blocks = [line for line in lines if line]
+    # heading, Source, Posted, then one block per line of the post, in order, each reading back as the words
+    assert len(blocks) == 3 + len(words)
+    assert blocks[1] == f"Source: <{X_LINK}>" and blocks[2].startswith("Posted: ")
+    assert unescape(blocks[2][len("Posted: ") :]) == "![p](https://e.invalid/p.png)"
+    assert [unescape(block) for block in blocks[3:]] == [cleaned(word) for word in words]
+    assert unescape(blocks[0][2:]) == cleaned(words[0])
+    # the front matter keeps the author and the words as one quoted line each
+    assert meta["creator"] == "[a](https://evil.example) *bold*" and len(note.split("\n---\n")[0].splitlines()) == 13
+
+
+def test_a_long_first_line_cuts_the_heading_and_the_title_but_keeps_every_word_in_the_body():
+    words = "word " * 60 + "end"
+    note = render_post(make_post(text=words + "\nsecond"))
+    meta, _, body = split_note(note)
+    assert meta["title"] == post_title(make_post(text=words)) and meta["title"].endswith("…")
+    assert len(meta["title"]) <= 81
+    assert unescape(body_lines(note)[0][2:]) == meta["title"]
+    assert body.splitlines()[-3] == cleaned(words) and body.splitlines()[-1] == "second"
+
+
+def test_note_passes_checker_for_x():
+    for post in (make_post(), make_post(text="", author=""), make_post(text=HOSTILE, author=HOSTILE),
+                 make_post(text="a\n" * 50), make_post(text="日本語のテキスト", author="日本語")):
+        rel = note_rel(VideoInfo("x", "1234567890123", post_title(post), post.author, 0, X_LINK, False), TODAY)
+        text = render_post(post)
+        assert rel.startswith("x/")
+        assert check_note(rel, text) == [], (rel, post)
+
+
+def test_the_checker_still_refuses_an_x_note_in_the_wrong_folder():
+    text = render_post()
+    assert check_note("tiktok/2026-10-29-a-20.md", text) == ["platform must match the note's folder"]
+    assert check_note("x/2026-10-29-a-20.md", text.replace('platform: "x"', 'platform: "tiktok"')) == [
+        "platform must match the note's folder"]
+    assert check_note("x/2026-10-29-a-20.md", text.replace("duration_seconds: 0", "duration_seconds: -1"))
+
+
+# -- the words of a post above a video's transcript ---------------------------------------------------------------
+
+
+def render_lead(lead, paragraphs=(Paragraph(0.0, "hello there"), Paragraph(5.0, "again")), **info):
+    return render_note(make_info(platform="x", video_id="1234567890123", page_url=X_LINK, **info), [], list(paragraphs), TODAY,
+                       X_LINK, lead=lead)
+
+
+def test_the_lead_goes_between_the_source_line_and_the_first_timed_paragraph():
+    lines = body_lines(render_lead("the post\nsecond line\n\nthird line"))
+    assert lines == [
+        "# How to X", "", "Source: <https://x.com/pennyfield/status/1234567890123>", "", "the post", "", "second line", "",
+        "third line", "", "[0:00] hello there", "", "[0:05] again"]  # fmt: skip
+
+
+@pytest.mark.parametrize("lead", [None, "", "  \n \n"])
+def test_no_lead_leaves_the_note_as_it_was(lead):
+    assert render_lead(lead) == render_lead(None)
+    assert render_lead(None) == render_note(make_info(platform="x", video_id="1234567890123", page_url=X_LINK), [],
+                                            [Paragraph(0.0, "hello there"), Paragraph(5.0, "again")], TODAY, X_LINK)
+    assert body_lines(render_lead(lead))[2:] == ["Source: <https://x.com/pennyfield/status/1234567890123>", "", "[0:00] hello there",
+                                                 "", "[0:05] again"]  # fmt: skip
+
+
+def test_the_lead_is_escaped_like_every_other_stranger_text():
+    note = render_lead("\n".join([HOSTILE, "- item", "1. item"]))
+    body = split_note(note)[2]
+    assert "![" not in body and "](" not in body and "<img" not in body
+    lead = [line for line in body_lines(note)[4:] if line and not line.startswith("[0:")]
+    assert [unescape(line) for line in lead] == [cleaned(HOSTILE), "- item", "1. item"]
+    assert check_note("x/2026-10-29-how-to-x-1234567890123.md", note) == []
+
+
+def test_a_video_note_for_x_passes_the_checker_with_and_without_the_lead():
+    for lead in (None, "words of the post"):
+        text = render_lead(lead)
+        assert check_note("x/2026-10-29-how-to-x-1234567890123.md", text) == []
+        assert split_note(text)[0]["platform"] == "x"
+
+
+# -- a note made from a file with no link (Task 10) --------------------------------------------------------------
+
+
+def file_info(**changes) -> VideoInfo:
+    return make_info(platform="other", video_id="file-0123456789ab", title="Course week 3", creator="unknown",
+                     duration_seconds=90, page_url="", **changes)
+
+
+def render_file(source_file="Course week 3.mp4", info=None, tags=()):
+    return render_note(info or file_info(), list(tags), [Paragraph(0.0, "hello there")], TODAY, "",
+                       source_file=source_file)
+
+
+def test_a_file_note_has_no_source_link_and_names_the_file():
+    text = render_file(tags=["ai"])
+    meta, head, body = split_note(text)
+    assert meta["url"] == "" and meta["source_file"] == "Course week 3.mp4"
+    assert meta["platform"] == "other" and meta["creator"] == "unknown" and meta["video_id"] == "file-0123456789ab"
+    assert "Source:" not in body and "http" not in text
+    assert body_lines(text) == ["# Course week 3", "", "[0:00] hello there"]
+    assert rules.check(meta) == []
+    assert check_note(note_rel(file_info(), TODAY), text) == []
+
+
+def test_a_file_name_from_a_stranger_stays_one_plain_line_in_the_front_matter():
+    name = 'a <b>x</b> ![p](https://e.invalid/p.png)\n"q" \\ \x00.mp4'
+    text = render_file(source_file=name)
+    meta, head, body = split_note(text)
+    assert meta["source_file"] == cleaned(name)
+    assert len([line for line in head.splitlines() if line.startswith("source_file:")]) == 1
+    assert "![" not in body and "<img" not in body
+    assert check_note(note_rel(file_info(), TODAY), text) == []
+
+
+def test_a_note_with_a_link_and_no_source_file_is_written_as_before():
+    text = render()
+    meta = split_note(text)[0]
+    assert "source_file" not in meta and meta["url"].startswith("https://")
+    assert any(line.startswith("Source: <https://") for line in body_lines(text))
+
+
+def test_stamps_carry_no_site_link_when_the_id_is_the_files_own():
+    info = make_info(platform="youtube", video_id="file-0123456789ab", page_url="https://youtu.be/zzz")
+    paragraphs = [Paragraph(5.0, "x")]
+    linked = render_note(info, [], paragraphs, TODAY, "https://youtu.be/zzz")
+    plain = render_note(info, [], paragraphs, TODAY, "https://youtu.be/zzz", stamp_links=False)
+    assert "watch?v=file-0123456789ab" in linked  # the default is unchanged
+    assert "watch?v=" not in plain and body_lines(plain)[-1] == "[0:05] x"
+    assert check_note(note_rel(info, TODAY), plain) == []
+
+
+def test_a_dead_link_file_note_keeps_the_link_as_its_source():
+    info = make_info(platform="facebook", video_id="file-0123456789ab", title="T", creator="unknown",
+                     page_url="https://www.facebook.com/watch/?v=1")
+    text = render_note(info, [], [Paragraph(0.0, "x")], TODAY, "https://www.facebook.com/watch/?v=1")
+    assert "Source: <https://www.facebook.com/watch/?v=1>" in text
+    assert split_note(text)[0]["url"] == "https://www.facebook.com/watch/?v=1" and "source_file" not in split_note(text)[0]
+    assert check_note(note_rel(info, TODAY), text) == []

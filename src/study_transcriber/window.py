@@ -1,0 +1,1751 @@
+"""The main window: the add box with what happened since it was last opened, the reply line, the notices with their
+fixes, Now (what is running) and the three lists (Waiting, Needs you and Filed today) with their buttons; below
+``NARROW_BELOW`` pixels wide, the counts drop to their own line, Now shortens and the lists become tabs.
+
+Only the Qt main thread touches a widget. The worker reaches the window through the ``ProgressBox`` and the line
+alone; a ``QTimer`` reads them every ``poll_ms`` and draws what it finds, and the window never waits on the worker.
+Every piece of outside text (titles, links, sites, tags, reasons, replies, notice words) is set through
+``ui.plain`` and its tooltip through ``ui.tip``, so markup in a title is shown as the characters it is.
+"""
+
+import re
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from PySide6.QtCore import (
+    QDir, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, Qt, QTimer, Signal,
+)
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QApplication, QCompleter, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QPushButton,
+    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+)
+
+from study_transcriber import notices as notice_words
+from study_transcriber import progress, theme, ui
+from study_transcriber.commit import is_note_path
+from study_transcriber.line import Line
+from study_transcriber.notices import LastOpen, Notice, Recheck
+from study_transcriber.progress import ProgressBox, Reply
+from study_transcriber.tray import (
+    CloseQuestion, Notifier, StillWorking, TrayIcon, Watcher, is_busy, status_line, tray_state,
+)
+
+NARROW_BELOW = 880  # narrower than this, the window takes the narrow layout (the design draws it at 400 to 480)
+_BAR_BLOCKS = 48
+_BAR_BLOCKS_NARROW = 24
+_BAR_GAP = 3
+_NO_REPLY_CLEAR = progress.EMPTY_BOX  # the one reply that leaves the typed text in the box
+_PLACEHOLDER = "Paste a link, then tags · or drop a video file"
+_PLACEHOLDER_NARROW = "Paste a link or drop a file"
+_DROPPED = "A file was dropped on the window. Press Add, or type tags after it."
+DROP_FILE_TITLE = "Choose the video or audio file"
+DROP_FILE_FILTER = ("Video and audio files (*.mp4 *.mkv *.webm *.mov *.avi *.m4v *.mp3 *.m4a *.wav *.aac *.ogg "
+                    "*.opus *.flac);;All files (*)")
+_MAX_TAG_ROWS = 8
+_TAG_POPUP_WIDTH = 220
+# What is being typed after the link: the link, whitespace, then the tags. The part being typed is what follows the
+# last space or comma.
+_AFTER_LINK = re.compile(r"\s*\S+\s+(.*)", re.DOTALL)
+_TAG_PART = re.compile(r"[^,\s]*\Z")
+_LIST_KEYS = ("needs", "waiting", "filed")  # the narrow tabs, in their order (Needs you first, as drawn)
+
+
+def _draw_tick(painter: QPainter, rect: QRectF, colour: str, stroke: float) -> None:
+    """The design's check mark (a 24-unit drawing: 4.5,12.5 to 9,17 to 19.5,7), scaled into ``rect``."""
+    scale = min(rect.width(), rect.height()) / 24
+    origin = rect.topLeft()
+    points = [QPointF(origin.x() + x * scale, origin.y() + y * scale) for x, y in ((4.5, 12.5), (9, 17), (19.5, 7))]
+    pen = QPen(QColor(colour), stroke * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+               Qt.PenJoinStyle.RoundJoin)
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(pen)
+    painter.drawPolyline(points)
+    painter.restore()
+
+
+class _ElidedLabel(QLabel):
+    """A one-line label that shows "..." where the text does not fit and never asks for more width than it has,
+    so a long title or link cannot widen the window. ``text()`` is always the whole text."""
+
+    def __init__(self, name: str, font: QFont) -> None:
+        super().__init__()
+        self.setObjectName(name)
+        self.setFont(font)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        area = self.contentsRect()
+        painter.setFont(self.font())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        shown = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, area.width())
+        painter.drawText(area, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), shown)
+
+
+class _Chip(QLabel):
+    """A step chip. A done chip draws the design's green tick in the space its style reserves on the left."""
+
+    def __init__(self, name: str, text: str) -> None:
+        super().__init__()
+        self.setObjectName(name)
+        self.setProperty("role", "chip")
+        self.setProperty("state", "waiting")
+        self.setFont(theme.mono(11.5, spacing_em=0.04))
+        self.setFixedHeight(22)
+        ui.plain(self, text)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.property("state") == "done":
+            painter = QPainter(self)
+            top = (self.height() - 10) / 2
+            _draw_tick(painter, QRectF(8, top, 10, 10), theme.tokens()["ok"], 3)
+
+
+class _Tick(QWidget):
+    """The green tick in front of a filed row: a 12 px mark in a 16 px slot."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFixedSize(16, 16)
+
+    def paintEvent(self, event) -> None:
+        _draw_tick(QPainter(self), QRectF(2, 2, 12, 12), theme.tokens()["ok"], 2.6)
+
+
+class _Mark(QWidget):
+    """The backup chip's mark, drawn: the green tick (up to date), the clock (waits for the line) or a dot (the
+    backup waits, goes out or is paused)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFixedSize(12, 12)
+        self._kind = ""
+
+    def set_kind(self, kind: str) -> None:
+        if kind != self._kind:
+            self._kind = kind
+            self.update()
+
+    def paintEvent(self, event) -> None:
+        t = theme.tokens()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._kind == "tick":
+            _draw_tick(painter, QRectF(0, 0, 12, 12), t["ok"], 2.6)
+        elif self._kind == "clock":  # the design's 24-unit clock: a circle of radius 9 and hands to 12,6 and 16,14
+            scale = 12 / 24
+            pen = QPen(QColor(t["muted"]), 2.6 * scale, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                       Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.drawEllipse(QPointF(6, 6), 9 * scale, 9 * scale)
+            hands = QPainterPath(QPointF(12 * scale, 6 * scale))
+            hands.lineTo(12 * scale, 12 * scale)
+            hands.lineTo(16 * scale, 14 * scale)
+            painter.drawPath(hands)
+        elif self._kind == "dot":
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(t["warn"]))
+            painter.drawEllipse(QRectF(2, 2, 8, 8))
+
+
+class _ShrinkingRow(QWidget):
+    """A row of chips that asks for no width of its own, so it never holds the window wider than its minimum
+    (the narrow layout replaces it before it would be squeezed)."""
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+
+class _FlowLayout(QLayout):
+    """Puts its widgets on one line while they fit and starts a new line for the next one when not (the narrow
+    counts line: the backup's sentence wraps under the counts on a window too narrow for both)."""
+
+    def __init__(self, parent: QWidget, hspacing: int = 8, vspacing: int = 2) -> None:
+        super().__init__(parent)
+        self._items = []
+        self._h = hspacing
+        self._v = vspacing
+
+    def addItem(self, item) -> None:
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self) -> Qt.Orientation:
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._arrange(QRect(0, 0, width, 0), place=False)
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        self._arrange(rect, place=True)
+
+    @staticmethod
+    def _size(item, room: int) -> QSize:
+        """An item's size on a line ``room`` wide: never wider than the line; a word-wrapping label takes its text's
+        own width when that fits, else the line's width and the height of its wrapped lines."""
+        widget = item.widget()
+        hint = item.sizeHint()
+        if isinstance(widget, QLabel) and widget.wordWrap():
+            natural = widget.fontMetrics().horizontalAdvance(widget.text()) + 2
+            width = max(1, min(natural, room))
+            return QSize(width, max(widget.heightForWidth(width), widget.fontMetrics().height()))
+        return QSize(min(hint.width(), room), hint.height())
+
+    def sizeHint(self) -> QSize:
+        margins = self.contentsMargins()
+        shown = [self._size(item, 1 << 20) for item in self._items if not item.isEmpty()]
+        width = sum(s.width() for s in shown) + self._h * max(0, len(shown) - 1)
+        height = max((s.height() for s in shown), default=0)
+        return QSize(width + margins.left() + margins.right(), height + margins.top() + margins.bottom())
+
+    def minimumSize(self) -> QSize:
+        margins = self.contentsMargins()
+        size = QSize()
+        for item in self._items:
+            if not item.isEmpty():
+                size = size.expandedTo(item.minimumSize())
+        return size + QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+
+    def _arrange(self, rect: QRect, place: bool) -> int:
+        margins = self.contentsMargins()
+        area = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
+        x, y, line = area.x(), area.y(), 0
+        rows: list[list[tuple[object, QSize, int]]] = [[]]
+        for item in self._items:
+            if item.isEmpty():
+                continue
+            hint = self._size(item, max(1, area.width()))
+            if x + hint.width() > area.right() + 1 and line > 0:
+                x, y, line = area.x(), y + line + self._v, 0
+                rows.append([])
+            rows[-1].append((item, hint, x))
+            x += hint.width() + self._h
+            line = max(line, hint.height())
+        if place:  # each line's widgets centred on the line, so a smaller font sits level with a larger one
+            top = area.y()
+            for row in rows:
+                tallest = max((hint.height() for _, hint, _ in row), default=0)
+                for item, hint, left in row:
+                    item.setGeometry(QRect(QPoint(left, top + (tallest - hint.height()) // 2), hint))
+                top += tallest + self._v
+        return y + line - rect.y() + margins.bottom()
+
+
+class BlockBar(QWidget):
+    """The progress bar of blocks: done blocks, one brighter leading block, then the empty ones."""
+
+    def __init__(self, count: int = _BAR_BLOCKS) -> None:
+        super().__init__()
+        self.setObjectName("nowBar")
+        self._count = count
+        self._fraction: float | None = None
+        self.setFixedHeight(10)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_count(self, count: int) -> None:
+        if count != self._count:
+            self._count = count
+            self.update()
+
+    def set_fraction(self, fraction: float | None) -> None:
+        if fraction != self._fraction:
+            self._fraction = fraction
+            self.update()
+
+    def fraction(self) -> float | None:
+        return self._fraction
+
+    def block_kinds(self) -> list[str]:
+        return progress.blocks(self._fraction or 0.0, self._count)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        t = theme.tokens()
+        colours = {"fill": QColor(t["fill"]), "lead": QColor(t["lead"]), "track": QColor(t["track"])}
+        width = (self.width() - _BAR_GAP * (self._count - 1)) / self._count
+        for index, kind in enumerate(self.block_kinds()):
+            painter.setBrush(colours[kind])
+            painter.drawRoundedRect(QRectF(index * (width + _BAR_GAP), 0, width, self.height()), 2, 2)
+
+
+def _label(name: str, font: QFont, wrap: bool = False) -> QLabel:
+    label = QLabel()
+    label.setObjectName(name)
+    label.setFont(font)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    if wrap:
+        label.setWordWrap(True)
+        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+    return label
+
+
+def _set_property(widget: QWidget, name: str, value: str) -> None:
+    """Change a property a style rule reads, and have the style read it again."""
+    if widget.property(name) != value:
+        widget.setProperty(name, value)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+        widget.update()
+
+
+def _set_text(label: QLabel, text: str) -> None:
+    if label.text() != text:
+        ui.plain(label, text)
+
+
+def _ask_for_file(parent: QWidget) -> str:
+    """The file picker of Drop file…: the path chosen, or ``""`` when it was cancelled. Kept apart so a test can answer
+    for it (a real dialog is never opened in a test)."""
+    path, _filter = QFileDialog.getOpenFileName(parent, DROP_FILE_TITLE, "", DROP_FILE_FILTER)
+    return path
+
+
+def _outlined_button(name: str, text: str, height: int = 28, accent: bool = False) -> QPushButton:
+    """An outlined button (the design's neutral one; ``accent`` is the amber one, such as Retry)."""
+    button = QPushButton()
+    button.setObjectName(name)
+    button.setProperty("role", "outlined")
+    if accent:
+        button.setProperty("tone", "accent")
+    ui.plain(button, text)
+    button.setFont(theme.sans(12, QFont.Weight.Medium if accent else QFont.Weight.Normal))
+    button.setFixedHeight(height)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    # Reached by Tab, not taken by a click: a click on a row's button redraws the list, and a focused button that is
+    # then deleted would send the focus (and the scroll place) somewhere else.
+    button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+    return button
+
+
+def _link_button(name: str, text: str, accent: bool, weight: QFont.Weight) -> QPushButton:
+    """A borderless button that reads as a link (Retry all, Clear all, Open in Obsidian)."""
+    button = QPushButton()
+    button.setObjectName(name)
+    button.setProperty("role", "link")
+    button.setProperty("tone", "accent" if accent else "plain")
+    ui.plain(button, text)
+    button.setFont(theme.sans(12, weight))
+    button.setFixedHeight(24)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    return button
+
+
+class _CountChip(QFrame):
+    """One of the heading's counts: the number, then its word (``chipNumber``, ``chipWord``)."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self.setObjectName(name)
+        self.setProperty("role", "countChip")
+        self.setProperty("tone", "plain")
+        self.setFixedHeight(26)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(9, 0, 9, 0)
+        row.setSpacing(6)
+        self.number = _label("chipNumber", theme.mono(12, QFont.Weight.Medium))
+        self.word = _label("chipWord", theme.sans(12))
+        row.addWidget(self.number)
+        row.addWidget(self.word)
+
+    def set(self, number: str, word: str, tone: str) -> None:
+        """``tone``: "plain", "danger" (need you above zero) or "quiet" (need you at zero: a muted number)."""
+        _set_text(self.number, number)
+        _set_text(self.word, word)
+        _set_property(self, "tone", tone)
+        _set_property(self.number, "tone", tone)
+
+
+class _BackupChip(QFrame):
+    """The backup's chip: its mark and word, with the full sentence as its tooltip."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("sinceBackup")
+        self.setProperty("role", "countChip")
+        self.setProperty("mark", "")
+        self.setFixedHeight(26)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(9, 0, 9, 0)
+        row.setSpacing(6)
+        self.mark = _Mark()
+        self.word = _label("chipWord", theme.sans(12))
+        row.addWidget(self.mark)
+        row.addWidget(self.word)
+
+    def set(self, chip: tuple[str, str, str] | None) -> None:
+        if chip is None:
+            self.hide()
+            return
+        mark, word, sentence = chip
+        _set_property(self, "mark", mark)
+        self.mark.set_kind(mark)
+        _set_text(self.word, word)
+        if self.toolTip() != sentence:
+            self.setToolTip(sentence)  # the tool's own words, never outside text
+        self.show()
+
+
+class _NoticeStack(QWidget):
+    """The notices under the reply line, one per key: those with steps, a note or two buttons as boxes of their own
+    (first), then the one-button ones as rows in one shared box. A notice set again unchanged is left as it is, so
+    steps opened by "How to fix" stay open while the timer redraws. A button press is sent as ``acted(notice,
+    action)`` (a signal, so the stack holds no reference back to the window and the window is freed when let go)."""
+
+    acted = Signal(object, str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("notices")
+        self._shown: dict[str, tuple[Notice, QFrame]] = {}
+        self._column = QVBoxLayout(self)
+        self._column.setContentsMargins(0, 0, 0, 0)
+        self._column.setSpacing(8)
+        self._rows = QFrame()
+        self._rows.setObjectName("noticeRows")
+        self._row_column = QVBoxLayout(self._rows)
+        self._row_column.setContentsMargins(1, 1, 1, 1)
+        self._row_column.setSpacing(0)
+        self._column.addWidget(self._rows)
+        self._rows.hide()
+        self.hide()
+
+    def keys(self) -> list[str]:
+        return list(self._shown)
+
+    def count(self, level: str) -> int:
+        return sum(1 for notice, _ in self._shown.values() if notice.level == level)
+
+    def set(self, key: str, notice: Notice) -> None:
+        held = self._shown.get(key)
+        if held is not None and held[0] == notice:
+            return
+        if held is not None:
+            self._drop(held[1])
+        self._shown[key] = (notice, self._frame(notice))
+        self._place()
+
+    def clear(self, key: str) -> None:
+        held = self._shown.pop(key, None)
+        if held is not None:
+            self._drop(held[1])
+            self._place()
+
+    def _drop(self, frame: QFrame) -> None:
+        frame.hide()
+        frame.setParent(None)
+        frame.deleteLater()
+
+    def _place(self) -> None:
+        """Lay the frames out again in their order: the boxes, then the shared box of rows."""
+        boxes = [frame for notice, frame in self._shown.values() if notice.stacked]
+        rows = [frame for notice, frame in self._shown.values() if not notice.stacked]
+        for index, frame in enumerate(boxes):
+            self._column.insertWidget(index, frame)
+        for index, frame in enumerate(rows):
+            self._row_column.insertWidget(index, frame)
+            _set_property(frame, "last", "true" if index == len(rows) - 1 else "false")
+        for frame in boxes + rows:
+            frame.show()
+        self._rows.setVisible(bool(rows))
+        self.setVisible(bool(self._shown))
+
+    def _frame(self, notice: Notice) -> QFrame:
+        frame = QFrame(self)
+        frame.setObjectName("notice" if notice.stacked else "noticeRow")
+        frame.setProperty("level", notice.level)
+        frame.setProperty("noticeKey", notice.key)
+        row = QHBoxLayout(frame)
+        row.setSpacing(10 if not notice.stacked else 8)
+        row.setContentsMargins(*((12, 12, 12, 12) if notice.stacked else (12, 8, 12, 8)))
+        tag = _label("noticeTag", theme.mono(11, QFont.Weight.Medium))
+        tag.setProperty("level", notice.level)
+        tag.setFixedWidth(52)
+        ui.plain(tag, notice.level)
+        words = QHBoxLayout()
+        words.setSpacing(5)
+        if notice.title:
+            title = _label("noticeTitle", theme.sans(13, QFont.Weight.DemiBold))
+            ui.plain(title, notice.title + ".")
+            words.addWidget(title, 0, Qt.AlignmentFlag.AlignTop)
+        text = _label("noticeText", theme.sans(13), wrap=True)
+        text.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)  # level with the title's first line
+        ui.plain(text, notice.text)
+        words.addWidget(text, 1)
+        fix = self._button(notice, "noticeFix", notice.fix_label, notice.fix, tone="accent" if notice.stacked else "")
+        if not notice.stacked:
+            row.addWidget(tag, 0, Qt.AlignmentFlag.AlignVCenter)
+            block = QWidget()  # the words as one block, centred on the row like the tag and the button
+            words.setContentsMargins(0, 0, 0, 0)
+            block.setLayout(words)
+            block.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            row.addWidget(block, 1, Qt.AlignmentFlag.AlignVCenter)
+            if fix is not None:
+                fix.setProperty("level", notice.level)  # the row's button takes the level's colours
+                row.addWidget(fix, 0, Qt.AlignmentFlag.AlignVCenter)
+            return frame
+        row.addWidget(tag, 0, Qt.AlignmentFlag.AlignTop)
+        column = QVBoxLayout()
+        column.setSpacing(8)
+        column.addLayout(words)
+        if notice.note:
+            note = _label("noticeNote", theme.sans(12), wrap=True)
+            ui.plain(note, notice.note)
+            column.addWidget(note)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(6)
+        if notice.steps:
+            steps = _label("noticeSteps", theme.sans(13), wrap=True)
+            ui.plain(steps, "\n".join(f"{n}. {step}" for n, step in enumerate(notice.steps, start=1)))
+            steps.hide()
+            column.addWidget(steps)
+            how = _outlined_button("noticeHow", "How to fix")
+            how.setCheckable(True)
+            how.setAccessibleName(f"How to fix: {notice.title or notice.text}")
+            how.toggled.connect(steps.setVisible)
+            buttons.addWidget(how)
+        other = self._button(notice, "noticeOther", notice.other_label, notice.other)
+        if other is not None:
+            buttons.addWidget(other)
+        if fix is not None:
+            buttons.addWidget(fix)
+        buttons.addStretch(1)
+        column.addLayout(buttons)
+        row.addLayout(column, 1)
+        return frame
+
+    def _button(self, notice: Notice, name: str, label: str, action: str, tone: str = "") -> QPushButton | None:
+        if not label:
+            return None
+        button = _outlined_button(name, label, accent=tone == "accent")
+        button.clicked.connect(lambda _checked=False, n=notice, a=action: self.acted.emit(n, a))
+        return button
+
+
+class _ListBox(QFrame):
+    """One of the three lists: a header strip (the label with its count, and room for buttons on the right) over a
+    scrolling body of rows, with a sentence for when there are none. The three share their look and their parts."""
+
+    def __init__(self, key: str, empty_text: str) -> None:
+        super().__init__()
+        self.setObjectName(f"{key}Box")
+        # Equal columns: the width a box asks for is ignored, so a long title cannot make one wider than the rest.
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(1, 1, 1, 1)
+        column.setSpacing(0)
+        strip = QFrame()
+        strip.setObjectName(f"{key}HeaderStrip")
+        strip.setFixedHeight(33)
+        self.strip = strip
+        self.narrow = False  # on a narrow window the count is in the tab, so the header shows no words
+        self._header_text = ""
+        self.stripRow = QHBoxLayout(strip)
+        self.stripRow.setContentsMargins(12, 0, 12, 0)
+        self.stripRow.setSpacing(12)
+        self.header = _ElidedLabel(f"{key}Header", theme.mono(11.5, QFont.Weight.Medium, 0.08))
+        self.header.setProperty("role", "listHeader")
+        self.header.setProperty("tone", "muted")
+        self.stripRow.addWidget(self.header, 1)
+        column.addWidget(strip)
+
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName(f"{key}Scroll")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # where focus rests when its button's row has gone
+        self.body = QWidget()
+        self.body.setObjectName(f"{key}List")
+        self._rows_layout = QVBoxLayout(self.body)
+        self._rows_layout.setContentsMargins(0, 0, 0, 0)
+        self._rows_layout.setSpacing(0)
+        self.empty = _label(f"{key}Empty", theme.sans(13))
+        ui.plain(self.empty, empty_text)
+        self.empty.setContentsMargins(12, 10, 12, 10)
+        self._rows_layout.addWidget(self.empty)
+        self._rows_layout.addStretch(1)
+        self.scroll.setWidget(self.body)
+        column.addWidget(self.scroll, 1)
+
+        self.rows: list[QFrame] = []
+        self.signature: list | None = None
+        self._place = 0
+        # The scroll range follows the new rows a moment later, so the old place is put back from a timer.
+        self._restore = QTimer(self)
+        self._restore.setSingleShot(True)
+        self._restore.setInterval(0)
+        self._restore.timeout.connect(self._restore_place)
+
+    def set_header(self, text: str, danger: bool = False) -> None:
+        self._header_text = text
+        _set_text(self.header, "" if self.narrow else text)
+        _set_property(self.header, "tone", "danger" if danger else "muted")
+
+    def set_narrow(self, narrow: bool) -> None:
+        self.narrow = narrow
+        _set_text(self.header, "" if narrow else self._header_text)
+
+    def set_rows(self, rows: list[QFrame], acted: object = None) -> None:
+        """Replace the rows, keeping the place the person had scrolled to and, for the keyboard, the focus.
+
+        Focus goes back to the same button (by its name) of the row with the same key (the link's id). If that row
+        is gone, focus moves to the same button of the row that takes its place only when ``acted`` (the key of the
+        row the person pressed Remove, Retry or Clear on) is that row; otherwise it goes to the list itself, never to
+        another link's button."""
+        self._place = self.scroll.verticalScrollBar().value()
+        held = QApplication.focusWidget()
+        again: tuple[int, object, str] | None = None
+        if held is not None:
+            again = next(((i, old.property("rowKey"), held.objectName())
+                          for i, old in enumerate(self.rows) if old.isAncestorOf(held)), None)
+        old_rows, self.rows = self.rows, rows
+        for index, row in enumerate(rows):  # the new rows go in ahead of the old ones, which are taken out below
+            self._rows_layout.insertWidget(index, row)
+            row.show()  # shown now, not a turn later, so the scroll range counts it straight away
+        if again is not None:
+            # Decided before the old rows go: taking out a row that holds the focus would hand it to some other
+            # button for a moment.
+            index, key, name = again
+            row = next((r for r in rows if r.property("rowKey") == key), None)
+            if row is None and key == acted and rows:
+                row = rows[min(index, len(rows) - 1)]
+            target = row.findChild(QPushButton, name) if row is not None else None
+            if target is not None:
+                target.setFocus(Qt.FocusReason.TabFocusReason)
+            else:
+                self.scroll.setFocus(Qt.FocusReason.OtherFocusReason)
+        for old in old_rows:
+            self._rows_layout.removeWidget(old)
+            old.setParent(None)
+            old.deleteLater()
+        self.empty.setVisible(not rows)
+        if self._place:
+            self._restore.start()
+
+    def _restore_place(self) -> None:
+        # Let the new rows be laid out first (the scroll range grows with them), then go back to the old place.
+        QApplication.sendPostedEvents(self.body, QEvent.Type.LayoutRequest)
+        self.scroll.verticalScrollBar().setValue(self._place)
+
+
+def _slot_width(highest: int) -> int:
+    """The width of the number column: 16 px, or wider when the biggest number needs more room."""
+    return max(16, QFontMetrics(theme.mono(12)).horizontalAdvance("9" * len(str(max(highest, 1)))) + 2)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, line: Line, box: ProgressBox, notices: list[Notice], blocked: bool,
+                 open_outside: Callable[[str | Path], None], home: Path, repo: Path | None,
+                 tags: Callable[[], list[str]] = list, clock: Callable[[], float] = time.monotonic,
+                 wall: Callable[[], float] = time.time, poll_ms: int = 250, last_open: LastOpen | None = None,
+                 recheck: Callable[[], Recheck] | None = None) -> None:
+        super().__init__()
+        self._line = line
+        self._box = box
+        self._blocked = blocked
+        self._open_outside = open_outside
+        self._home = home
+        self._repo = repo
+        # When the window was last opened (read and marked by the start-up), for the heading's counts.
+        self._last_open = last_open if last_open is not None else LastOpen(None, "", wall())
+        self._recheck = recheck  # Check again: the start-up checks once more (and the worker starts once fixed)
+        self._narrow = False
+        self._tab = "needs"  # the list shown on a narrow window
+        self._many_failed = False
+        # The tags already used, read once at open (the scan of the transcripts repo is not repeated while the window
+        # is open); a newly filed row then adds its own tags (``_draw_filed``).
+        self._tags: list[str] = list(tags())
+        self._tag_source = tags  # read again once Check again finds the repo a bad settings file hid
+        self._board = progress.Board([], [])  # what the lists last drew: typed numbers are read against it
+        # The board as it was when the add box went from empty to holding text: a typed ``clear 3`` keeps meaning the
+        # link that was drawn as 3 then, however many redraws come before Enter. Dropped when the box is emptied or
+        # its text submitted.
+        self._typing_board: progress.Board | None = None
+        self._acted: int | None = None  # the row whose Remove, Retry or Clear the person just pressed
+        self._clock = clock
+        self._wall = wall
+        self._reply_note: Path | None = None
+        self._reply_again: tuple[str, str] | None = None
+        self._reply_again_file: str | None = None  # a refused dropped file: File it anyway adds the file again
+        self._now_tip = ""
+        self._filed_key: list | None = None
+
+        self.setWindowTitle("Transcriber")
+        self.setAcceptDrops(True)  # a video file dropped anywhere on the window is typed into the add box
+        self.resize(1040, 760)
+        self.setMinimumSize(400, 520)
+        central = QWidget()
+        central.setObjectName("central")
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self._build_heading())
+        root.addWidget(self._build_since_line())
+        root.addWidget(self._build_reply_row())
+        self._body = QVBoxLayout()
+        self._body.setContentsMargins(16, 14, 16, 14)
+        self._body.setSpacing(12)
+        self.notices = _NoticeStack()
+        self.notices.acted.connect(self._notice_action)
+        for notice in notices:
+            self.notices.set(notice.key, notice)
+        self._body.addWidget(self.notices)
+        self._body.addWidget(self._build_now())
+        self._body.addLayout(self._build_lists(), 1)
+        root.addLayout(self._body, 1)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(poll_ms)
+        self._timer.timeout.connect(self._poll)
+        self._timer.start()
+        self._poll()
+
+    # ---- building ------------------------------------------------------------------------------------------
+
+    def _build_heading(self) -> QFrame:
+        heading = QFrame()
+        heading.setObjectName("heading")
+        row = QHBoxLayout(heading)
+        row.setContentsMargins(16, 10, 16, 10)
+        row.setSpacing(8)
+        self._heading_row = row
+        self.addBox = QLineEdit()
+        self.addBox.setObjectName("addBox")
+        self.addBox.setAccessibleName("Link or video file")
+        self.addBox.setPlaceholderText(_PLACEHOLDER)
+        self.addBox.setAcceptDrops(False)  # so a drop on it reaches the window, never typed in as an address
+        self.addBox.setProperty("dropping", False)  # the amber border from a drop until Add or until it is emptied
+        self.addBox.setFont(theme.sans(13))
+        self.addBox.setFixedHeight(34)
+        self.addBox.returnPressed.connect(self._add)
+        self.addBox.textChanged.connect(self._typing_changed)  # typed, pasted or set: any way text arrives
+        self._build_tag_completer()
+        self.addButton = QPushButton()
+        self.addButton.setObjectName("addButton")
+        ui.plain(self.addButton, "Add")
+        self.addButton.setFont(theme.sans(13, QFont.Weight.Medium))
+        self.addButton.setFixedHeight(34)
+        self.addButton.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.addButton.clicked.connect(self._add)
+        row.addWidget(self.addBox, 1)
+        row.addWidget(self.addButton)
+        row.addWidget(self._build_since_chips())
+        return heading
+
+    def _build_since_chips(self) -> QWidget:
+        """What happened since the window was last opened, as chips after Add (the time is their tooltip)."""
+        self.sinceChips = _ShrinkingRow()
+        self.sinceChips.setObjectName("sinceChips")
+        chips = QHBoxLayout(self.sinceChips)
+        chips.setContentsMargins(4, 0, 0, 0)
+        chips.setSpacing(6)
+        self._count_chips: dict[str, _CountChip] = {}
+        for key in ("phone", "filed", "needYou", "waiting"):
+            chip = _CountChip(f"since{key[0].upper()}{key[1:]}")
+            chip.hide()  # shown once there is a count for it (the phone's only with a phone route: Task 14)
+            self._count_chips[key] = chip
+            chips.addWidget(chip)
+        self.backupChip = _BackupChip()
+        self.backupChip.hide()  # until the worker has said how the backup stands
+        chips.addWidget(self.backupChip)
+        return self.sinceChips
+
+    def _build_since_line(self) -> QFrame:
+        """The narrow window's counts line under the add box: SINCE and the time, the need-you count, the rest, and
+        the backup's sentence, which wraps under the counts when the line is too short for it."""
+        self.sinceLine = QFrame()
+        self.sinceLine.setObjectName("sinceLine")
+        flow = _FlowLayout(self.sinceLine, hspacing=8, vspacing=2)
+        flow.setContentsMargins(12, 6, 12, 6)
+        self.sinceLead = _label("sinceLead", theme.mono(11.5, spacing_em=0.08))
+        self.sinceNeed = _label("sinceNeed", theme.sans(13, QFont.Weight.DemiBold))
+        self.sinceRest = _label("sinceRest", theme.mono(12))
+        self.sinceBackupText = _label("sinceBackupText", theme.sans(12), wrap=True)  # wraps on a 400 px window
+        for each in (self.sinceLead, self.sinceNeed, self.sinceRest, self.sinceBackupText):
+            flow.addWidget(each)
+        self.sinceLine.hide()  # the wide window shows the chips instead
+        return self.sinceLine
+
+    def _build_reply_row(self) -> QFrame:
+        self.replyRow = QFrame()
+        self.replyRow.setObjectName("replyRow")
+        self.replyRow.setMinimumHeight(35)
+        row = QHBoxLayout(self.replyRow)
+        row.setContentsMargins(16, 5, 16, 5)
+        row.setSpacing(10)
+        self.replyLine = _ElidedLabel("replyLine", theme.mono(12))
+        self.replyLine.setProperty("kind", "plain")
+        # One action button for the line: Open note, or File it anyway on a deleted video's refusal (``show_reply``).
+        self.replyButton = _outlined_button("replyButton", "Open note", height=24, accent=True)
+        self.replyButton.clicked.connect(self._reply_action)
+        self.replyButton.hide()
+        row.addWidget(self.replyLine)
+        row.addWidget(self.replyButton)
+        row.addStretch(1)
+        self.replyRow.hide()  # hidden until there is a reply
+        return self.replyRow
+
+    # ---- the notices' buttons --------------------------------------------------------------------------------
+
+    def _notice_action(self, notice: Notice, action: str) -> None:
+        if action == "check_again":
+            self._check_again()
+        elif action == "backup_now":
+            self._backup_now()
+        elif action == "dismiss":
+            self.notices.clear(notice.key)
+            self.show_reply(Reply("plain", "Dismissed."))
+        elif action == "open_settings":
+            self._open(self._home / "settings.env", "The settings file could not be opened.")
+        elif action == "hand_deleted_help":
+            self.show_reply(Reply("plain", notice_words.HAND_DELETED_HELP))
+        elif action == "open_hand_note":
+            self._open_hand_note(notice_words.hand_rel(notice))
+
+    def _check_again(self) -> None:
+        """Run the start-up checks again: the problems that are gone leave, what still stands is shown, and once
+        nothing holds links back the worker starts (the start-up's ``recheck`` starts it) and the waiting links run."""
+        if self._recheck is None:
+            return
+        found = self._recheck()
+        was_blocked = self._blocked
+        keys = {notice.key for notice in found.notices}
+        for key in self.notices.keys():
+            if key.startswith("check:") and key not in keys:
+                self.notices.clear(key)
+        for notice in found.notices:
+            self.notices.set(notice.key, notice)
+        self._blocked = found.blocked
+        if found.repo is not None and found.repo != self._repo:
+            self._repo = found.repo
+            self.obsidianButton.setVisible(True)
+            self._filed.signature = None  # the rows' Open note buttons now have a repo to open notes in
+            self._tags = sorted(set(self._tags) | set(self._tag_source()))
+            self._show_lists()  # a narrow window's Filed strip holds Open in Obsidian
+        if was_blocked and not found.blocked:
+            count = len(self._line.snapshot().waiting)
+            words = ("Fixed." if count == 0 else "Fixed. 1 waiting link starts now." if count == 1
+                     else f"Fixed. {count} waiting links start now.")
+        elif found.notices:
+            words = "Still a problem; see the notice."
+        else:
+            words = "Fixed."
+        self.show_reply(Reply("plain", words))
+        self._poll()
+
+    def _backup_now(self) -> None:
+        """The backup's Try now (or Check again on a pause): the worker tries once the line is idle."""
+        self._box.request_backup()
+        busy = self._box.get() is not None or bool(self._line.snapshot().waiting)
+        self.show_reply(Reply("plain", "The backup is tried once the line empties." if busy
+                              else "Trying the backup now."))
+
+    def _build_now(self) -> QFrame:
+        self.nowPanel = QFrame()
+        self.nowPanel.setObjectName("nowPanel")
+        self.nowPanel.setMinimumHeight(112)
+        panel = QVBoxLayout(self.nowPanel)
+        panel.setContentsMargins(16, 14, 16, 14)
+        panel.setSpacing(0)
+        self._now_layout = panel
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        label = _label("nowLabel", theme.mono(11.5, QFont.Weight.Medium, 0.08))
+        ui.plain(label, "NOW")
+        label.setMinimumHeight(22)  # the chips' height, so the row does not jump when they come and go
+        self.nowLabel = label
+        top.addWidget(label)
+        self.nowTag = QLabel()  # "STARTED AGAIN AFTER A STOP", right of NOW while the running link was restarted
+        self.nowTag.setObjectName("nowTag")
+        self.nowTag.setFont(theme.mono(11, spacing_em=0.04))
+        self.nowTag.setFixedHeight(20)
+        ui.plain(self.nowTag, "STARTED AGAIN AFTER A STOP")
+        self.nowTag.hide()
+        top.addWidget(self.nowTag)
+        self._now_top = top
+        self._tag_row = QHBoxLayout()  # where the tag goes on a narrow window: a row of its own under NOW
+        self._tag_row.setContentsMargins(0, 0, 0, 0)
+        self._tag_row.addStretch(1)  # the tag keeps its own width
+        self._tag_shown = False
+        self.nowChips = QWidget()
+        self.nowChips.setObjectName("nowChips")
+        self._chip_layout = QHBoxLayout(self.nowChips)
+        self._chip_layout.setContentsMargins(0, 0, 0, 0)
+        self._chip_layout.setSpacing(4)
+        self._chips: list[_Chip] = []
+        self._chip_names: tuple[str, ...] = ()
+        self._set_chips(progress.CHIPS)
+        top.addWidget(self.nowChips)
+        top.addStretch(1)
+        self.nowElapsed = _label("nowElapsed", theme.mono(12))
+        top.addWidget(self.nowElapsed)
+        panel.addLayout(top)
+        panel.addLayout(self._tag_row)
+
+        self._info_row = QWidget()
+        info = QHBoxLayout(self._info_row)
+        info.setContentsMargins(0, 10, 0, 0)
+        info.setSpacing(12)
+        self.nowSite = _label("nowSite", theme.mono(12))
+        self.nowSite.setContentsMargins(0, 0, 0, 3)  # the site and the title sit on one baseline (as drawn)
+        self.nowTitle = _ElidedLabel("nowTitle", theme.sans(17, QFont.Weight.Medium))
+        info.addWidget(self.nowSite, 0, Qt.AlignmentFlag.AlignBottom)
+        info.addWidget(self.nowTitle, 1)
+        panel.addWidget(self._info_row)
+
+        self._bar_row = QWidget()
+        bar = QVBoxLayout(self._bar_row)
+        bar.setContentsMargins(0, 12, 0, 0)
+        self.nowBar = BlockBar()
+        bar.addWidget(self.nowBar)
+        panel.addWidget(self._bar_row)
+
+        self._detail_row = QWidget()
+        self._detail_layout = QHBoxLayout(self._detail_row)
+        self._detail_layout.setContentsMargins(0, 10, 0, 0)
+        self.nowDetail = _label("nowDetail", theme.sans(13))
+        self.nowPercent = _label("nowPercent", theme.mono(12))
+        self._detail_layout.addWidget(self.nowDetail, 1)
+        self._detail_layout.addWidget(self.nowPercent)
+        panel.addWidget(self._detail_row)
+        panel.addStretch(1)
+        return self.nowPanel
+
+    def _build_lists(self) -> QVBoxLayout:
+        """Waiting, Needs you and Filed today: three equal columns under Now, a gap of 12, each scrolling alone. On
+        a narrow window, tabs above them (Needs you, Waiting, Filed, with their counts) show one at a time."""
+        outer = QVBoxLayout()
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
+        self.listTabs = QWidget()
+        self.listTabs.setObjectName("listTabs")
+        tabs = QHBoxLayout(self.listTabs)
+        tabs.setContentsMargins(0, 0, 0, 0)
+        tabs.setSpacing(0)
+        self._tabs: dict[str, QPushButton] = {}
+        for key in _LIST_KEYS:
+            button = QPushButton()
+            button.setObjectName(f"{key}Tab")
+            button.setProperty("role", "tab")
+            button.setProperty("selected", "true" if key == self._tab else "false")
+            button.setProperty("tone", "muted")
+            button.setFont(theme.mono(11, spacing_em=0.08))
+            button.setFixedHeight(30)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setProperty("tabKey", key)
+            button.clicked.connect(self._tab_clicked)  # a method, not a lambda holding the window: it can be freed
+            self._tabs[key] = button
+            tabs.addWidget(button)
+        self.listTabs.hide()  # the wide window shows the three side by side
+        outer.addWidget(self.listTabs)
+        lists = QHBoxLayout()
+        lists.setContentsMargins(0, 0, 0, 0)
+        lists.setSpacing(12)
+        outer.addLayout(lists, 1)
+        waiting = _ListBox("waiting", "Nothing waiting.")
+        needs = _ListBox("needs", "Nothing needs you.")
+        filed = _ListBox("filed", "Nothing filed today.")
+        self._waiting, self._needs, self._filed = waiting, needs, filed
+        # kept under their own names (the tests and the design call them these)
+        self.waitingBox, self.needsBox, self.filedBox = waiting, needs, filed
+        self.waitingHeader, self.needsHeader, self.filedHeader = waiting.header, needs.header, filed.header
+        self.waitingList, self.needsList, self.filedList = waiting.body, needs.body, filed.body
+        self.waitingEmpty, self.needsEmpty, self.filedEmpty = waiting.empty, needs.empty, filed.empty
+
+        self.retryAllButton = _link_button("retryAllButton", "Retry all", True, QFont.Weight.Medium)
+        self.retryAllButton.clicked.connect(self._retry_all)
+        self.clearAllButton = _link_button("clearAllButton", "Clear all", False, QFont.Weight.Normal)
+        self.clearAllButton.clicked.connect(self._clear_all)
+        needs.stripRow.addWidget(self.retryAllButton)
+        needs.stripRow.addWidget(self.clearAllButton)
+        self.retryAllButton.hide()  # shown only with two or more links under Needs you
+        self.clearAllButton.hide()
+
+        self.obsidianButton = _link_button("obsidianButton", "Open in Obsidian", True, QFont.Weight.Medium)
+        self.obsidianButton.clicked.connect(self._open_obsidian)
+        filed.stripRow.addWidget(self.obsidianButton)
+        self.obsidianButton.setVisible(self._repo is not None)
+
+        for box in (waiting, needs, filed):
+            lists.addWidget(box, 1)
+        self._lists_row = lists
+        return outer
+
+    def _tab_clicked(self) -> None:
+        self._select_tab(self.sender().property("tabKey"))
+
+    def _select_tab(self, key: str) -> None:
+        self._tab = key
+        for name, button in self._tabs.items():
+            _set_property(button, "selected", "true" if name == key else "false")
+        self._show_lists()
+
+    def _show_lists(self) -> None:
+        """Which lists and header strips show: all three on a wide window; the chosen tab's alone on a narrow one,
+        whose header strip shows only for its buttons (Retry all and Clear all with two or more failures, Open in
+        Obsidian)."""
+        boxes = {"needs": self._needs, "waiting": self._waiting, "filed": self._filed}
+        for key, box in boxes.items():
+            box.setVisible(not self._narrow or key == self._tab)
+            box.set_narrow(self._narrow)
+        self._waiting.strip.setVisible(not self._narrow)
+        self._needs.strip.setVisible(not self._narrow or self._many_failed)
+        self._filed.strip.setVisible(not self._narrow or self._repo is not None)
+
+    # ---- the narrow layout -----------------------------------------------------------------------------------
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._set_narrow(self.width() < NARROW_BELOW)
+
+    def _set_narrow(self, narrow: bool) -> None:
+        if narrow == self._narrow:
+            return
+        self._narrow = narrow
+        self.addBox.setPlaceholderText(_PLACEHOLDER_NARROW if narrow else _PLACEHOLDER)
+        side = 12 if narrow else 16
+        self._heading_row.setContentsMargins(side, 10, side, 10)
+        self._heading_row.setSpacing(6 if narrow else 8)
+        self._body.setContentsMargins(side, 12 if narrow else 14, side, 12 if narrow else 14)
+        self._body.setSpacing(10 if narrow else 12)
+        self.sinceChips.setVisible(not narrow)
+        self.sinceLine.setVisible(narrow)
+        self.listTabs.setVisible(narrow)
+        self._now_layout.setContentsMargins(*((12, 10, 12, 10) if narrow else (16, 14, 16, 14)))
+        self.nowPanel.setMinimumHeight(0 if narrow else 112)
+        self.nowBar.set_count(_BAR_BLOCKS_NARROW if narrow else _BAR_BLOCKS)
+        self._show_lists()
+        self._draw_now()
+
+    # ---- tag completions -------------------------------------------------------------------------------------
+
+    def _build_tag_completer(self) -> None:
+        """A popup under the add box offering the tags already used, for the part being typed after the link.
+        The list is filtered here (case-insensitive prefix, eight at most), so the popup shows exactly that."""
+        self._tag_model = QStringListModel(self)
+        self.tagCompleter = QCompleter(self._tag_model, self)
+        self.tagCompleter.setWidget(self.addBox)
+        self.tagCompleter.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self.tagCompleter.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.tagCompleter.setCompletionPrefix("")
+        self.tagCompleter.setMaxVisibleItems(_MAX_TAG_ROWS)
+        popup = self.tagCompleter.popup()
+        popup.setObjectName("tagPopup")
+        popup.setFont(theme.mono(12))
+        popup.installEventFilter(self)  # Enter and Tab accept the chosen tag without adding the link
+        self.tagCompleter.activated[str].connect(self._accept_tag)  # a click on a row
+        self.addBox.textEdited.connect(self._offer_tags)
+
+    @staticmethod
+    def tag_part(text: str) -> str | None:
+        """The part of the tags being typed (after the last space or comma), or None while the link is still being
+        typed or nothing of a tag is typed yet."""
+        after = _AFTER_LINK.match(text)
+        if after is None:
+            return None
+        part = _TAG_PART.search(after.group(1)).group(0)
+        return part or None
+
+    def _offer_tags(self, text: str) -> None:
+        popup = self.tagCompleter.popup()
+        part = self.tag_part(text)
+        matches = [t for t in self._tags if part is not None and t.lower().startswith(part.lower())]
+        matches = matches[:_MAX_TAG_ROWS]
+        if not matches:
+            popup.hide()
+            return
+        self._tag_model.setStringList(matches)
+        popup.setCurrentIndex(QModelIndex())  # nothing chosen yet: Down picks, Enter then accepts
+        # under the add box, starting where the part being typed starts
+        metrics = self.addBox.fontMetrics()
+        left = max(0, self.addBox.cursorRect().left() - metrics.horizontalAdvance(part) - 4)
+        self.tagCompleter.complete(QRect(left, 0, _TAG_POPUP_WIDTH, self.addBox.height()))
+
+    def _accept_tag(self, tag: str) -> None:
+        text = self.addBox.text()
+        start = _TAG_PART.search(text).start()
+        self.addBox.setText(text[:start] + tag)
+        self.addBox.setFocus()
+
+    def eventFilter(self, watched, event) -> bool:
+        popup = self.tagCompleter.popup()
+        if watched is popup and event.type() == QEvent.Type.KeyPress and popup.isVisible():
+            key = event.key()
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
+                index = popup.currentIndex()
+                if not index.isValid() and key == Qt.Key.Key_Tab:
+                    index = popup.model().index(0, 0)  # Tab with nothing chosen takes the top one
+                if index.isValid():
+                    popup.hide()
+                    self._accept_tag(index.data())
+                    return True  # accepted: this key is not also an Enter in the add box or a Tab to the next part
+        return super().eventFilter(watched, event)
+
+    # ---- the add box and the reply line ----------------------------------------------------------------------
+
+    def bring_to_front(self) -> None:
+        self._surface()  # also from the tray: a hidden window is shown, a minimised one restored
+        self.show_reply(Reply("plain", "Already open: brought to the front."))
+
+    def show_reply(self, reply: Reply) -> None:
+        self._reply_note = reply.note
+        self._reply_again = reply.again
+        self._reply_again_file = reply.again_file
+        ui.plain(self.replyLine, "› " + reply.text)
+        ui.tip(self.replyLine, reply.text)
+        _set_property(self.replyLine, "kind", reply.kind)
+        label = "File it anyway" if reply.again is not None else "Open note"
+        if self.replyButton.text() != label:
+            ui.plain(self.replyButton, label)
+        self.replyButton.setVisible(reply.note is not None or reply.again is not None)
+        self.replyRow.show()
+
+    def _typing_changed(self, text: str) -> None:
+        if not text:
+            self._typing_board = None
+            self._set_dropping(False)  # emptied: the border is the line colour again
+        elif self._typing_board is None:
+            self._typing_board = self._board  # the first keystroke or paste: this is what the person is looking at
+
+    def _set_dropping(self, on: bool) -> None:
+        """The add box's border is amber from a drop (or a chosen file) until it is submitted or emptied: no overlay,
+        no other change on the window. A rule of the box's own over the application's style sheet, in the colour of
+        the theme in use."""
+        if self.addBox.property("dropping") is on:
+            return
+        self.addBox.setProperty("dropping", on)
+        accent = theme.tokens()["accent"]
+        self.addBox.setStyleSheet(f"QLineEdit#addBox {{ border: 1px solid {accent}; }}" if on else "")
+
+    def _type_file(self, path: str, rest: str = "") -> None:
+        """Type ``"<path>"`` (always in quotes), then ``rest``, into the add box: amber border, ready for tags and
+        Enter."""
+        quoted = f'"{QDir.toNativeSeparators(path)}"'
+        self.addBox.setText(f"{quoted} {rest}" if rest else quoted)
+        self._set_dropping(True)
+        self.addBox.setFocus()
+
+    @staticmethod
+    def _dragged_files(event) -> list[str]:
+        """The files of a drag (their paths as text, Windows separators), or ``[]`` when it holds anything else, a web
+        address included. A file URL with a server name is a network path: it is written ``\\\\server\\...`` so that it
+        is told apart as text, without any call that would reach that server."""
+        data = event.mimeData()
+        urls = data.urls() if data.hasUrls() else []
+        if not urls or not all(url.isLocalFile() for url in urls):
+            return []
+        paths = []
+        for url in urls:
+            path = QDir.toNativeSeparators(url.toLocalFile())
+            if url.host() and not progress.is_network_path(path):
+                path = "\\\\" + url.host() + "\\" + path.lstrip("\\")
+            paths.append(path)
+        return paths
+
+    @staticmethod
+    def _copy_offered(event) -> bool:
+        """Only a copy is taken: the file is read from where it is and never moved, so a drag that offers nothing but
+        Move (a source that would delete its file once the drop 'succeeded') is refused."""
+        return bool(event.possibleActions() & Qt.DropAction.CopyAction)
+
+    def dragEnterEvent(self, event) -> None:
+        if self._dragged_files(event) and self._copy_offered(event):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()  # taken, so that a folder or several files can be refused on the drop
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:
+        paths = self._dragged_files(event)
+        if not paths or not self._copy_offered(event):
+            event.ignore()
+        elif any(progress.is_network_path(path) for path in paths):  # as text, before any call that touches the disk
+            event.ignore()
+            self.show_reply(Reply("bad", progress.NETWORK_REFUSED))
+        elif len(paths) != 1 or Path(paths[0]).is_dir():
+            event.ignore()
+            self.show_reply(Reply("bad", progress.FOLDER_REFUSED))
+        else:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self._type_file(paths[0])
+            self.show_reply(Reply("plain", _DROPPED))
+
+    def _drop_file(self, id: int) -> None:
+        """Drop file… on a failed link's row: pick the video or audio file and type it with that row's link and tags.
+        The row is read by its id now (the list may have moved); Cancel changes nothing."""
+        path = _ask_for_file(self)
+        if not path:
+            return
+        if progress.is_network_path(QDir.toNativeSeparators(path)):  # as text: the picker may hand back a share
+            self.show_reply(Reply("bad", progress.NETWORK_REFUSED))
+            return
+        row = next((i for i in self._line.snapshot().failed if i.id == id), None)
+        rest = " ".join(part for part in (row.url, row.topic) if part) if row is not None else ""
+        self._type_file(path, rest)
+
+    def _add(self) -> None:
+        self._set_dropping(False)  # submitted (the empty reply leaves text in the box, so the clear is not enough)
+        reply, action = progress.add_reply(self.addBox.text(), self._line, self._blocked, self._box.info()[0],
+                                           board=self._typing_board or self._board, drawn=self._board)
+        self._typing_board = None  # submitted
+        if reply is not None:
+            self.show_reply(reply)
+        if reply is None or reply.text != _NO_REPLY_CLEAR:
+            self.addBox.clear()
+        self._draw_lists()  # what was added, removed or put back shows at once
+        if action == "quit":
+            self.close()
+
+    def _open(self, target: str | Path, failure: str) -> None:
+        try:
+            self._open_outside(target)
+        except (OSError, ValueError):
+            self.show_reply(Reply("bad", failure))
+
+    def _open_note(self) -> None:
+        if self._reply_note is not None:
+            self._open(self._reply_note, "That note could not be opened.")
+
+    def _reply_action(self) -> None:
+        """The reply line's button: File it anyway on a deleted video's refusal, else Open note."""
+        if self._reply_again is not None:
+            self._file_anyway(*self._reply_again)
+        else:
+            self._open_note()
+
+    def _file_anyway(self, url: str, topic: str) -> None:
+        self._answer(progress.file_anyway_reply(self._line, url, topic, self._box.info()[0],
+                                                file_path=self._reply_again_file))
+
+    # ---- the buttons of the lists: each acts on the id of its row, never on a number ---------------------------
+
+    def _answer(self, reply: Reply) -> None:
+        self.show_reply(reply)
+        self._draw_lists()
+
+    def _act_on_row(self, id: int, reply: Callable[[Line, int], Reply]) -> None:
+        """Press Remove, Retry or Clear on a row: the redraw may then send the focus on to the next row, for this id
+        only (any other row that goes leaves the focus on the list)."""
+        self._acted = id
+        try:
+            self._answer(reply(self._line, id))
+        finally:
+            self._acted = None
+
+    def _remove(self, id: int) -> None:
+        self._act_on_row(id, progress.remove_reply)
+
+    def _retry(self, id: int) -> None:
+        self._act_on_row(id, progress.retry_reply)
+
+    def _clear(self, id: int) -> None:
+        self._act_on_row(id, progress.clear_reply)
+
+    def _retry_all(self) -> None:
+        self._answer(progress.retry_all_reply(self._line))
+
+    def _clear_all(self) -> None:
+        self._answer(progress.clear_all_reply(self._line))
+
+    def _open_filed_note(self, rel: str) -> None:
+        if self._repo is not None:
+            self._open(self._repo / rel, "That note could not be opened.")
+
+    def _open_obsidian(self) -> None:
+        if self._repo is not None:
+            self._open(progress.obsidian_url(self._repo), "Obsidian could not be opened.")
+
+    def _open_hand_note(self, rel: str) -> None:
+        """Open a note a "Left for you" notice names. Only a note's own path shape is opened (a platform folder, then the
+        note), so nothing the notice carries can lead out of the repo; the worker's scan has already checked it."""
+        if is_note_path(rel):
+            self._open_filed_note(rel)
+
+    def _hand_poll(self) -> None:
+        """Show the notes a person deleted or changed by hand and the deleted list's state as notices, and take away the
+        ones the worker's last good scan no longer finds. The other notices are not touched."""
+        wanted: dict[str, Notice] = {}
+        found = self._box.hand_changes()
+        if found is not None:
+            if found.deleted:
+                wanted["hand_deleted"] = notice_words.hand_deleted_notice(len(found.deleted))
+            for rel, title in found.changed:
+                notice = notice_words.hand_changed_notice(rel, title)
+                wanted[notice.key] = notice
+        if self._box.deleted_list_problem():
+            wanted["deleted_list"] = notice_words.deleted_list_notice()
+        for key in self.notices.keys():
+            if notice_words.is_hand_key(key) and key not in wanted:
+                self.notices.clear(key)
+        for key, notice in wanted.items():
+            self.notices.set(key, notice)
+
+    # ---- drawing what the worker left in the box and the line ------------------------------------------------
+
+    def closeEvent(self, event) -> None:
+        if not self._closing:
+            choice = self._close_choice()
+            if choice == "cancel":
+                event.ignore()
+                return
+            if choice == "keep":
+                event.ignore()
+                self._hide_to_tray()
+                return
+            self._shut_down()
+        super().closeEvent(event)
+
+    def _poll(self) -> None:
+        replies = self._box.take_replies()
+        if replies:  # the last one, but a refusal with its File it anyway is not lost to plain replies after it
+            self.show_reply(next((r for r in reversed(replies) if r.again is not None), replies[-1]))
+        stuck = self._box.take_stuck()  # taken once: the board's notice and the tray both get it
+        if stuck:
+            self.notices.set("stuck", notice_words.stuck_notice())
+        backup = self._box.backup()
+        backup_notice = notice_words.backup_notice(backup, self._repo)
+        if backup_notice is None:
+            self.notices.clear("backup")
+        else:
+            self.notices.set("backup", backup_notice)
+        self._hand_poll()
+        self._draw_now()
+        self._draw_lists()
+        self._draw_since(backup)
+        self._tray_poll(stuck)
+
+    def _draw_since(self, backup) -> None:
+        """The heading's counts (or, narrow, the counts line): filed since the last open, what needs you and what
+        waits now, and the backup."""
+        since = notice_words.count_since(self._last_open, self._line, len(self._board.waiting),
+                                         len(self._board.failed), self.notices.count("ERROR"), backup)
+        now = self._wall()
+        tip = notice_words.since_tip(self._last_open, now)
+        if self.sinceChips.toolTip() != tip:
+            self.sinceChips.setToolTip(tip)  # the tool's own words and a time: no outside text
+        shown = set()
+        for key, number, word, danger in notice_words.count_chips(since):
+            tone = "danger" if danger else "quiet" if key == "needYou" else "plain"
+            self._count_chips[key].set(number, word, tone)
+            self._count_chips[key].show()
+            shown.add(key)
+        for key, chip in self._count_chips.items():
+            if key not in shown:
+                chip.hide()
+        self.backupChip.set(notice_words.backup_chip(backup))
+        lead, need, rest, sentence = notice_words.narrow_words(since, self._last_open, now)
+        _set_text(self.sinceLead, lead)
+        _set_text(self.sinceNeed, need)
+        _set_property(self.sinceNeed, "tone", "danger" if since.need_you else "muted")
+        _set_text(self.sinceRest, rest)
+        _set_text(self.sinceBackupText, sentence)
+        self.sinceBackupText.setVisible(bool(sentence))
+
+    def _set_chips(self, names: tuple[str, ...]) -> None:
+        """Build the chip row from ``names`` (``chip0``, ``chip1``, ...), replacing the chips there were."""
+        for chip in self._chips:
+            self._chip_layout.removeWidget(chip)
+            chip.setParent(None)  # no longer a child, so it is not found by name while it waits to be deleted
+            chip.deleteLater()
+        self._chips = [_Chip(f"chip{i}", name) for i, name in enumerate(names)]
+        self._chip_names = names
+        for chip in self._chips:
+            self._chip_layout.addWidget(chip)
+
+    def _draw_now(self) -> None:
+        view = progress.now_view(self._box.get(), self._box.info(), self._clock(), self._blocked)
+        running = view.active is not None
+        if view.chips and view.chips != self._chip_names:  # idle has no chips: the row is left as it was
+            self._set_chips(view.chips)
+        for index, chip in enumerate(self._chips):
+            state = "waiting" if not running or index > view.active else "active" if index == view.active else "done"
+            _set_property(chip, "state", state)
+        narrow = self._narrow
+        # Narrow, Now is short: "NOW · TRANSCRIBE" with the percentage (or how far) on the right, the title, the bar.
+        _set_text(self.nowLabel, f"NOW · {self._chip_names[view.active]}" if narrow and running else "NOW")
+        self.nowChips.setVisible(running and not narrow)
+        self._info_row.setVisible(running)
+        self.nowSite.setVisible(not narrow)
+        _set_text(self.nowElapsed, (view.percent or view.detail) if narrow and running else view.elapsed)
+        _set_text(self.nowSite, view.site)
+        _set_text(self.nowTitle, view.title)
+        if view.title != self._now_tip:  # set only when it changes, so a tooltip being shown is not reset
+            self._now_tip = view.title
+            if view.title:
+                ui.tip(self.nowTitle, view.title)
+            else:
+                self.nowTitle.setToolTip("")
+        has_bar = view.fraction is not None
+        self.nowBar.set_fraction(view.fraction)
+        self._bar_row.setVisible(has_bar)
+        self.nowPercent.setVisible(has_bar and not narrow)
+        _set_text(self.nowPercent, view.percent)
+        _set_text(self.nowDetail, view.detail)
+        self.nowDetail.setFont(theme.mono(12) if running else theme.sans(13))
+        self._detail_row.setVisible(not (narrow and running))  # idle, the sentence still shows on a narrow window
+        self._detail_layout.setContentsMargins(0, 6 if has_bar else 12 if running else 10, 0, 0)
+        self._draw_tag()
+
+    def _draw_lists(self) -> None:
+        """Read the line once and draw the three lists; each is rebuilt only when what it shows has changed."""
+        current = progress.board(self._line.snapshot())
+        self._board = current
+        self._draw_waiting(current.waiting)
+        self._draw_needs(current.failed, len(current.waiting))
+        self._draw_filed()
+
+    def _draw_waiting(self, numbered: list) -> None:
+        box = self._waiting
+        shown = [(n, item.id, progress.row_title(item), progress.row_sub(item)) for n, item in numbered]
+        box.set_header(f"WAITING {len(shown)}")
+        _set_text(self._tabs["waiting"], f"WAITING {len(shown)}")
+        if shown == box.signature:
+            return
+        box.signature = shown
+        slot = _slot_width(len(shown))
+        box.set_rows([self._waiting_row(n, id, title, sub, slot) for n, id, title, sub in shown], self._acted)
+
+    def _waiting_row(self, number: int, id: int, title_text: str, sub_text: str, slot: int) -> QFrame:
+        row = QFrame()
+        row.setObjectName("waitingRow")
+        row.setProperty("rowKey", id)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(10)
+        digits = _label("rowNumber", theme.mono(12))
+        digits.setFixedWidth(slot)
+        ui.plain(digits, str(number))
+        layout.addWidget(digits, 0, Qt.AlignmentFlag.AlignVCenter)
+        middle = QVBoxLayout()
+        middle.setSpacing(2)
+        title = _ElidedLabel("rowTitle", theme.sans(13))
+        ui.plain(title, title_text)
+        ui.tip(title, title_text)
+        sub = _ElidedLabel("rowSub", theme.mono(12))
+        ui.plain(sub, sub_text)
+        ui.tip(sub, sub_text)
+        middle.addWidget(title)
+        middle.addWidget(sub)
+        layout.addLayout(middle, 1)
+        remove = _outlined_button("removeButton", "Remove")
+        remove.setAccessibleName(f"Remove number {number}")
+        remove.clicked.connect(lambda _checked=False, id=id: self._remove(id))
+        layout.addWidget(remove, 0, Qt.AlignmentFlag.AlignVCenter)
+        return row
+
+    def _draw_needs(self, numbered: list, waiting_count: int) -> None:
+        box = self._needs
+        snapshot = self._line.snapshot()
+        now = progress.board(snapshot)
+        shown = [(n, item.id, progress.row_title(item), progress.site_for(item),
+                  progress.STEP_TAGS.get(item.step, ""), item.message,
+                  item.step == "download" and item.file_path is None,  # Drop file… only on a link's download failure
+                  progress.file_note(item, now, snapshot.current)) for n, item in numbered]
+        box.set_header(f"NEEDS YOU {len(shown)}", danger=bool(shown))
+        _set_text(self._tabs["needs"], f"NEEDS YOU {len(shown)}")
+        _set_property(self._tabs["needs"], "tone", "danger" if shown else "muted")
+        many = len(shown) > 1
+        self.retryAllButton.setVisible(many)
+        self.clearAllButton.setVisible(many)
+        if many != self._many_failed:
+            self._many_failed = many
+            self._show_lists()
+        if shown == box.signature:
+            return
+        box.signature = shown
+        slot = _slot_width(waiting_count + len(shown))
+        box.set_rows([self._needs_row(*each, slot) for each in shown], self._acted)
+
+    def _needs_row(self, number: int, id: int, title_text: str, site_text: str, step_tag: str, reason_text: str,
+                   can_drop_file: bool, file_note_text: str, slot: int) -> QFrame:
+        row = QFrame()
+        row.setObjectName("needsRow")
+        row.setProperty("rowKey", id)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(12, 8, 12, 10)
+        layout.setSpacing(10)
+        digits = _label("rowNumber", theme.mono(12))
+        digits.setProperty("tone", "danger")
+        digits.setFixedWidth(slot)
+        digits.setContentsMargins(0, 1, 0, 0)
+        ui.plain(digits, str(number))
+        layout.addWidget(digits, 0, Qt.AlignmentFlag.AlignTop)
+        right = QVBoxLayout()
+        right.setSpacing(0)
+        title = _ElidedLabel("rowTitle", theme.sans(13))
+        ui.plain(title, title_text)
+        ui.tip(title, title_text)
+        right.addWidget(title)
+        right.addSpacing(3)
+        site_row = QHBoxLayout()
+        site_row.setSpacing(6)
+        site = _ElidedLabel("rowSite", theme.mono(12))
+        ui.plain(site, site_text)
+        ui.tip(site, site_text)
+        tag = _label("stepTag", theme.mono(10.5, spacing_em=0.06))
+        tag.setFixedHeight(17)
+        tag.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        tag.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ui.plain(tag, step_tag)
+        if not step_tag:
+            tag.hide()  # a step with no tag shows none (never ``setVisible(True)`` before it has a parent: that
+            #             would open it as a window of its own)
+        site_row.addWidget(site)
+        site_row.addWidget(tag)
+        site_row.addStretch(1)
+        right.addLayout(site_row)
+        right.addSpacing(3)
+        reason = _label("rowReason", theme.sans(13), wrap=True)
+        ui.plain(reason, reason_text)
+        ui.tip(reason, reason_text)
+        right.addWidget(reason)
+        if file_note_text:  # a file that came with this link is in the line: the row leaves once it is filed
+            note = _label("rowFileNote", theme.mono(12), wrap=True)
+            note.setStyleSheet(f"color: {theme.tokens()['muted']};")  # muted, as the rows' other small notes
+            ui.plain(note, file_note_text)
+            right.addSpacing(3)
+            right.addWidget(note)
+        right.addSpacing(8)
+        buttons = QHBoxLayout()
+        buttons.setSpacing(6)
+        retry = _outlined_button("retryButton", "Retry", accent=True)
+        retry.setAccessibleName(f"Retry number {number}")
+        retry.clicked.connect(lambda _checked=False, id=id: self._retry(id))
+        drop = _outlined_button("dropFileButton", "Drop file…")
+        drop.setAccessibleName(f"Drop file for number {number}")
+        drop.clicked.connect(lambda _checked=False, id=id: self._drop_file(id))
+        if not can_drop_file:
+            drop.hide()  # (never ``setVisible(True)`` before it has a parent: that would open it as a window)
+        clear = _outlined_button("clearButton", "Clear")
+        clear.setAccessibleName(f"Clear number {number}")
+        clear.clicked.connect(lambda _checked=False, id=id: self._clear(id))
+        for each in (retry, drop, clear):
+            buttons.addWidget(each)
+        buttons.addStretch(1)
+        right.addLayout(buttons)
+        layout.addLayout(right, 1)
+        return row
+
+    def _draw_filed(self) -> None:
+        now = self._wall()
+        notes = self._line.filed_today(now)
+        # A newly filed row adds its tags to what the popup offers (sorted, unique); the repo is not scanned again.
+        key = [(n.rel, n.filed_at) for n in notes]
+        if key != self._filed_key:
+            self._filed_key = key
+            known = set(self._tags)
+            new = {tag for n in notes for tag in n.tags} - known
+            if new:
+                self._tags = sorted(known | new)
+        shown = [(n.rel, n.title, progress.site_name(n.platform), tuple(n.tags), progress.age_text(now - n.filed_at))
+                 for n in notes]
+        box = self._filed
+        box.set_header(f"FILED TODAY {len(shown)}")
+        _set_text(self._tabs["filed"], f"FILED {len(shown)}")
+        if shown == box.signature:
+            return
+        box.signature = shown
+        box.set_rows([self._filed_row(*each) for each in shown])
+
+    def _filed_row(self, rel: str, title_text: str, site: str, tags: tuple[str, ...], age: str) -> QFrame:
+        row = QFrame()
+        row.setObjectName("filedRow")
+        row.setProperty("rowKey", rel)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(10)
+        layout.addWidget(_Tick(), 0, Qt.AlignmentFlag.AlignVCenter)
+        middle = QVBoxLayout()
+        middle.setSpacing(2)
+        title = _ElidedLabel("filedTitle", theme.sans(13))
+        ui.plain(title, title_text)
+        ui.tip(title, title_text)
+        meta_text = site + (f" · {', '.join(tags)}" if tags else "")
+        meta = _ElidedLabel("filedMeta", theme.mono(12))
+        ui.plain(meta, meta_text)
+        ui.tip(meta, meta_text)
+        middle.addWidget(title)
+        middle.addWidget(meta)
+        layout.addLayout(middle, 1)
+        age_label = _label("filedAge", theme.mono(12))
+        ui.plain(age_label, age)
+        layout.addWidget(age_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        open_note = _outlined_button("openNoteButton", "Open note")
+        open_note.setAccessibleName(f"Open note: {title_text}")
+        if self._repo is None:
+            open_note.hide()  # nothing to open it in (and never ``setVisible(True)`` before it has a parent)
+        open_note.clicked.connect(lambda _checked=False, rel=rel: self._open_filed_note(rel))
+        layout.addWidget(open_note, 0, Qt.AlignmentFlag.AlignVCenter)
+        return row
+
+    # ---- the tray, the close question and quitting (Task 9) --------------------------------------------------
+    # The defaults are class attributes, so a window made without ``attach_tray`` (and the first ``_poll`` of the
+    # constructor, which runs before it) closes and quits the way it always did.
+
+    _tray: TrayIcon | None = None
+    _notifier: Notifier | None = None
+    _watcher: Watcher | None = None
+    _quitting: threading.Event | None = None
+    _quit_app: Callable[[], None] | None = None
+    _closing = False  # the window has decided to quit: its closing is no longer asked about
+    _asking = False  # the close question is on screen
+
+    def attach_tray(self, tray: TrayIcon | None, notifier: Notifier, quitting: threading.Event | None,
+                    quit_app: Callable[[], None]) -> None:
+        """Give the window its tray (None when the system has none: then closing never asks, there being nowhere to
+        keep working), the event the worker looks at once the app is quitting, and the way to end the app."""
+        self._tray, self._notifier, self._quitting, self._quit_app = tray, notifier, quitting, quit_app
+        if tray is not None:
+            self._watcher = Watcher(self._line.filed_since)
+            tray.openRequested.connect(self._surface)
+            tray.quitRequested.connect(self.request_quit)
+            tray.notificationClicked.connect(self.open_at)
+        self._tray_poll()
+
+    def _tray_poll(self, stuck: bool = False) -> None:
+        """Last in every poll: the tray's icon and words, and the notifications that are now due. ``stuck`` is the
+        box's ``take_stuck()`` of this poll, taken by ``_poll`` (it can be taken only once)."""
+        tray = self._tray
+        if tray is None:
+            return
+        snapshot = self._line.snapshot()
+        blocked = self._blocked
+        tray.set_state(tray_state(snapshot, blocked), status_line(snapshot, self._box.get(), blocked))
+        events = self._watcher.update(snapshot, blocked, self._box.backup().state, self._clock(), self._wall(),
+                                      stuck)
+        for event in events:
+            if self._notifier.should_notify(event, self._window_active()):
+                tray.popup(*self._notifier.words(event))
+
+    def _window_active(self) -> bool:
+        """The window is in front of the person: shown, not minimised and the active window."""
+        return self.isVisible() and not self.isMinimized() and self.isActiveWindow()
+
+    def _surface(self) -> None:
+        """Show the window and bring it to the front, from hidden (in the tray) or minimised."""
+        QApplication.setQuitOnLastWindowClosed(True)  # off only while hidden, so the tray keeps the app alive
+        if self.isMinimized():
+            self.showNormal()
+        elif not self.isVisible():
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def open_at(self, target: str) -> None:
+        """A click on a notification: the window, at the part that needs you when ``target`` is ``"needs"``
+        (the NEEDS YOU tab when narrow; the Needs you list scrolled to its top when wide)."""
+        self._surface()
+        if target == "needs":
+            if self._narrow:
+                self._select_tab("needs")
+            else:
+                self._needs.scroll.verticalScrollBar().setValue(0)
+
+    def request_quit(self) -> None:
+        """The tray's Quit: the same as closing the window (asks while links run or wait, else quits)."""
+        self.close()
+
+    def _close_choice(self) -> str:
+        """What closing does now: ``"quit"``, or what the person answers while links run or wait: ``"keep"``,
+        ``"quit"`` or ``"cancel"``. With no tray there is nowhere to keep working, so it quits."""
+        if self._tray is None:
+            return "quit"
+        if self._asking:  # a second close while the question is up (the tray's Quit): the first one is answered
+            return "cancel"
+        try:
+            snapshot = self._line.snapshot()
+        except Exception:  # a line that cannot be read must never stop the window closing
+            return "quit"
+        if not is_busy(snapshot, self._blocked):
+            return "quit"
+        self._asking = True
+        try:
+            return self._ask_close(1 if snapshot.current is not None else 0, len(snapshot.waiting))
+        finally:
+            self._asking = False
+
+    def _ask_close(self, running: int, waiting: int) -> str:
+        question = CloseQuestion(running, waiting, self if self.isVisible() else None)
+        question.exec()
+        return question.choice
+
+    def _hide_to_tray(self) -> None:
+        """Keep working in the tray: the window goes, the app stays (and keeps watching the line). The person is told
+        once per hide: only when the window was showing and now is not (Keep working chosen again from the tray's
+        Quit, with the window already hidden, says nothing more)."""
+        QApplication.setQuitOnLastWindowClosed(False)
+        was_showing = self.isVisible()
+        self.hide()
+        event = StillWorking()
+        if was_showing and self._notifier.should_notify(event, self._window_active()):
+            self._tray.popup(*self._notifier.words(event))
+
+    def _shut_down(self) -> None:
+        """Quit now, or an idle close: the worker is told first (it then records nothing and takes nothing), the
+        running link goes back to the front of the line, not counted as a stop, the close is marked clean, and the
+        app ends (which ends every program it started)."""
+        self._closing = True
+        self._timer.stop()
+        if self._quitting is not None:
+            self._quitting.set()
+        try:
+            running = self._line.snapshot().current
+            if running is not None:
+                self._line.put_back(running.id)
+        except Exception:  # whatever cannot be written is recovered as a stop at the next open
+            pass
+        try:
+            notice_words.mark_closed_cleanly(self._line)  # the next open then does not say "closed unexpectedly"
+        except Exception:  # a line that cannot be written must never stop the window closing
+            pass
+        if self._tray is not None:
+            self._tray.hide()
+        if self._quit_app is not None:
+            self._quit_app()
+
+    def _draw_tag(self) -> None:
+        """The tag on Now while the link running now was started again after a stop; right of NOW, or in a row of its
+        own under it when narrow."""
+        current = self._line.snapshot().current
+        shown = current is not None and current.interrupted >= 1
+        tag = self.nowTag
+        in_row = self._tag_row.indexOf(tag) >= 0
+        if self._narrow and not in_row:
+            self._now_top.removeWidget(tag)
+            self._tag_row.insertWidget(0, tag)
+        elif not self._narrow and in_row:
+            self._tag_row.removeWidget(tag)
+            self._now_top.insertWidget(1, tag)
+        self._tag_row.setContentsMargins(0, 8 if shown and self._narrow else 0, 0, 0)
+        if shown != self._tag_shown:
+            self._tag_shown = shown
+            tag.setVisible(shown)

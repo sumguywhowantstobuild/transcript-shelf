@@ -2,16 +2,19 @@
 this file covers what only the stored line does: surviving restarts, a killed writer,
 a damaged file, and waiting for another writer."""
 
+import json
 import re
 import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from study_transcriber.linestore import LineStore, _move_aside, open_line
+from study_transcriber.line import FiledNote
+from study_transcriber.linestore import LineStore, NewerFile, _move_aside, open_line
 
 HELPER = Path(__file__).parent / "helpers" / "line_writer.py"
 
@@ -31,6 +34,19 @@ def test_waiting_links_survive_reopen(db):
     second.close()
 
 
+def test_file_fields_and_again_survive_reopen(db):
+    first = LineStore(db)
+    first.add("", "t", source="file", file_path="C:/v/a b.mp4", file_id="file-0123456789ab")
+    first.add("https://a", "", again=True)
+    first.close()
+    second = LineStore(db)
+    file_item, link = second.snapshot().waiting
+    assert (file_item.source, file_item.file_path, file_item.file_id, file_item.again) == (
+        "file", "C:/v/a b.mp4", "file-0123456789ab", 0)
+    assert (link.source, link.file_path, link.again) == ("paste", None, 1)
+    second.close()
+
+
 def test_in_progress_retried_once(db):
     first = LineStore(db)
     first.add("https://a", ""); item = first.next(); first.set_step(item.id, "download")
@@ -40,7 +56,7 @@ def test_in_progress_retried_once(db):
     messages = second.recover()
     waiting = second.snapshot().waiting
     assert [(i.url, i.state, i.interrupted) for i in waiting] == [("https://a", "waiting", 1)]
-    assert messages and all(isinstance(m, str) for m in messages)
+    assert messages == []  # a restart is said by the window, with the link's title (Task 9); only a second stop here
     item = second.next(); second.set_step(item.id, "transcribe")  # in progress again, then the tool stops again
     second.close()
 
@@ -62,7 +78,7 @@ def test_recover_with_nothing_in_progress_says_nothing(db):
     store.close()
 
 
-@pytest.mark.parametrize("how", ["repaste", "retry_failed"])
+@pytest.mark.parametrize("how", ["retry_one", "retry_failed"])
 def test_manual_retry_resets_interruptions(db, how):
     s = LineStore(db)
     s.add("https://a", ""); item = s.next(); s.set_audio(item.id, "a.mp3")
@@ -72,8 +88,9 @@ def test_manual_retry_resets_interruptions(db, how):
     item = s.next(); s.fail(item.id, "transcribe", "x")  # then failed normally
     failed = s.snapshot().failed[0]
     assert (failed.interrupted, failed.attempts) == (1, 2)
-    if how == "repaste":
-        assert s.add("https://a", "") == "requeued"
+    if how == "retry_one":
+        assert s.add("https://a", "") == "needs you"  # pasting it again no longer puts it back
+        assert s.retry(failed.id) is True
     else:
         assert s.retry_failed() == 1
     again = s.next()
@@ -297,4 +314,300 @@ def test_outbox_is_shared_by_the_window_thread_and_the_worker_thread(db):
     store = LineStore(db)
     t = threading.Thread(target=store.outbox_add, args=("a.md", "1")); t.start(); t.join()
     assert store.outbox_pending() == [("a.md", "1")]
+    store.close()
+
+
+# -- Task 7: schema version 2, the filed table, the meta table ------------------------------------------
+
+# The file as every Transcriber before Task 7 made it (copied here: the tests must not follow the code under test).
+V1_LINKS = """
+CREATE TABLE links (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    url         TEXT    NOT NULL,
+    topic       TEXT    NOT NULL,
+    state       TEXT    NOT NULL,
+    step        TEXT    NOT NULL DEFAULT '',
+    message     TEXT    NOT NULL DEFAULT '',
+    run_dir     TEXT,
+    audio       TEXT,
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    interrupted INTEGER NOT NULL DEFAULT 0,
+    added_at    INTEGER NOT NULL
+)
+"""
+V1_OUTBOX = "CREATE TABLE outbox (rel TEXT PRIMARY KEY, sha256 TEXT NOT NULL)"
+V1_ROWS = [
+    # url, topic, state, step, message, run_dir, audio, attempts, interrupted, added_at
+    ("https://waiting", "python, n8n", "waiting", "", "", None, None, 0, 0, 1000),
+    ("https://kept-audio", "", "waiting", "", "", "runs/2-x", "runs/2-x/a.mp3", 1, 1, 1001),
+    ("https://running", "t", "in_progress", "transcribe", "", "runs/3-x", "runs/3-x/a.mp3", 1, 0, 1002),
+    ("https://failed", "t", "failed", "download", "Could not download that link.", "runs/4-x", None, 2, 1, 1003),
+    ("https://done", "", "done", "write", "", "runs/5-x", "runs/5-x/a.mp3", 1, 0, 1004),
+]
+LINK_COLUMNS = "id, url, topic, state, step, message, run_dir, audio, attempts, interrupted, added_at"
+
+
+def make_v1(db: Path) -> list[tuple]:
+    """A file at version 0 (``user_version`` never set), in WAL mode as the tool leaves it, with links and outbox
+    rows. Returns the link rows as stored."""
+    raw = sqlite3.connect(db, isolation_level=None)
+    raw.execute("PRAGMA journal_mode=WAL")
+    raw.execute(V1_LINKS); raw.execute(V1_OUTBOX)
+    for row in V1_ROWS:
+        raw.execute("INSERT INTO links (url, topic, state, step, message, run_dir, audio, attempts, interrupted, "
+                    "added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row)
+    raw.execute("INSERT INTO outbox VALUES ('youtube/a.md', 'hash-a'), ('tiktok/b.md', 'hash-b')")
+    stored = raw.execute(f"SELECT {LINK_COLUMNS} FROM links ORDER BY id").fetchall()
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 0
+    raw.close()
+    assert len(stored) == len(V1_ROWS) == 5
+    return stored
+
+
+def raw_read(db: Path, sql: str) -> list[tuple]:
+    raw = sqlite3.connect(db)
+    try:
+        return raw.execute(sql).fetchall()
+    finally:
+        raw.close()
+
+
+def test_migration_from_v1_keeps_every_link_and_outbox_row(db):
+    before = make_v1(db)
+    store = LineStore(db)
+    store.close()
+    assert raw_read(db, "PRAGMA user_version") == [(2,)]
+    assert raw_read(db, f"SELECT {LINK_COLUMNS} FROM links ORDER BY id") == before  # every old value, unchanged
+    assert raw_read(db, "SELECT rel, sha256 FROM outbox ORDER BY rowid") == [
+        ("youtube/a.md", "hash-a"), ("tiktok/b.md", "hash-b")]
+    assert raw_read(db, "SELECT source, file_path, file_id, again, title, platform FROM links") == [
+        ("paste", None, None, 0, "", "")] * 5
+    assert [row[1] for row in raw_read(db, "PRAGMA table_info(links)")][-6:] == [
+        "source", "file_path", "file_id", "again", "title", "platform"]
+    assert raw_read(db, "SELECT count(*) FROM filed") == [(0,)]
+    assert raw_read(db, "SELECT count(*) FROM meta") == [(0,)]
+    assert raw_read(db, "SELECT count(*) FROM inbox_receipts") == [(0,)]
+    columns = {row[1]: row for row in raw_read(db, "PRAGMA table_info(inbox_receipts)")}
+    assert list(columns) == ["id", "repo", "number", "received_at"] and columns["id"][5] == 1  # the primary key
+
+
+def test_a_migrated_file_works_as_the_line(db):
+    make_v1(db)
+    store = LineStore(db)
+    assert store.recover() == []  # the running link runs again once; the window says so (Task 9), not recover
+    assert [i.url for i in store.snapshot().waiting] == ["https://waiting", "https://kept-audio", "https://running"]
+    [failed] = store.snapshot().failed
+    assert (failed.url, failed.step, failed.message, failed.run_dir, failed.attempts, failed.interrupted) == (
+        "https://failed", "download", "Could not download that link.", "runs/4-x", 2, 1)
+    assert store.snapshot().done == 1 and store.outbox_pending() == [("youtube/a.md", "hash-a"),
+                                                                     ("tiktok/b.md", "hash-b")]
+    assert store.retry(failed.id) is True and store.add("https://new", "") == "added"
+    store.close()
+
+
+def test_migrating_again_changes_nothing(db):
+    make_v1(db)
+    LineStore(db).close()
+    again = LineStore(db)
+    again.add("https://added", "")
+    again.close()
+    assert raw_read(db, "PRAGMA user_version") == [(2,)]
+    assert raw_read(db, "SELECT count(*) FROM links") == [(6,)]
+
+
+def test_a_new_file_is_made_straight_at_version_2(db):
+    LineStore(db).close()
+    assert raw_read(db, "PRAGMA user_version") == [(2,)]
+    names = {row[0] for row in raw_read(db, "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert {"links", "outbox", "inbox_receipts", "filed", "meta"} <= names
+    columns = [row[1] for row in raw_read(db, "PRAGMA table_info(links)")]
+    assert columns == ["id", "url", "topic", "state", "step", "message", "run_dir", "audio", "attempts",
+                       "interrupted", "added_at", "source", "file_path", "file_id", "again", "title", "platform"]
+
+
+def test_a_migration_that_fails_changes_nothing(db):
+    before = make_v1(db)
+    raw = sqlite3.connect(db, isolation_level=None)
+    raw.execute("CREATE INDEX filed ON links (url)")  # the name a new table needs is taken, so that step fails
+    raw.close()
+    with pytest.raises(sqlite3.Error):
+        LineStore(db)
+    assert raw_read(db, "PRAGMA user_version") == [(0,)]
+    assert raw_read(db, f"SELECT {LINK_COLUMNS} FROM links ORDER BY id") == before
+    assert [row[1] for row in raw_read(db, "PRAGMA table_info(links)")] == [
+        "id", "url", "topic", "state", "step", "message", "run_dir", "audio", "attempts", "interrupted", "added_at"]
+    assert list(db.parent.glob("line.db.damaged-*")) == []
+
+
+def test_newer_schema_refused(db):
+    make_v1(db)
+    raw = sqlite3.connect(db, isolation_level=None)
+    raw.execute("PRAGMA user_version = 3")
+    raw.close()
+    before = db.read_bytes()
+    with pytest.raises(NewerFile):
+        LineStore(db)
+    with pytest.raises(NewerFile):
+        open_line(db)  # the start-up path does not treat it as damage either
+    assert db.read_bytes() == before  # never written
+    assert list(db.parent.glob("line.db.damaged-*")) == []  # never moved aside
+    assert raw_read(db, "PRAGMA user_version") == [(3,)] and raw_read(db, "SELECT count(*) FROM links") == [(5,)]
+
+
+def test_a_relative_line_path_is_created_reopened_and_still_refused_when_newer(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    first = LineStore(Path("line.db"))
+    first.add("https://a", "")
+    first.close()
+    assert (tmp_path / "line.db").is_file()
+    second = LineStore(Path("line.db"))  # the read-only probe needs an absolute path to make its address
+    assert [i.url for i in second.snapshot().waiting] == ["https://a"]
+    second.close()
+    raw = sqlite3.connect(tmp_path / "line.db", isolation_level=None)
+    raw.execute("PRAGMA user_version = 3")
+    raw.close()
+    with pytest.raises(NewerFile):
+        LineStore(Path("line.db"))
+
+
+def test_a_file_one_version_above_is_still_newer(db):
+    LineStore(db).close()
+    raw = sqlite3.connect(db, isolation_level=None)
+    raw.execute("PRAGMA user_version = 3")
+    raw.close()
+    with pytest.raises(NewerFile):
+        LineStore(db)
+
+
+def sidecars(db: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in db.parent.iterdir()}
+
+
+def test_a_newer_file_in_rollback_journal_mode_keeps_its_journal_mode(db):
+    raw = sqlite3.connect(db, isolation_level=None)  # the default journal: not WAL
+    raw.execute("CREATE TABLE links (id INTEGER PRIMARY KEY, url TEXT)")
+    raw.execute("PRAGMA user_version = 3")
+    raw.close()
+    before = sidecars(db)
+    assert raw_read(db, "PRAGMA journal_mode") == [("delete",)] and list(before) == ["line.db"]
+    with pytest.raises(NewerFile):
+        LineStore(db)
+    with pytest.raises(NewerFile):
+        open_line(db)
+    assert sidecars(db) == before  # not switched to WAL: same bytes, and no -wal or -shm made
+    assert raw_read(db, "PRAGMA journal_mode") == [("delete",)]
+
+
+@pytest.mark.parametrize("keep_shm", [True, False])
+def test_a_newer_file_whose_version_is_only_in_an_uncheckpointed_wal_is_refused_untouched(tmp_path, keep_shm):
+    """The writer stopped without a checkpoint: the database file still says version 0 and the newer version is only
+    in the -wal file. Copies of the three files taken while the writer is open stand for that state."""
+    live = tmp_path / "live"
+    live.mkdir()
+    raw = sqlite3.connect(live / "line.db", isolation_level=None)
+    raw.execute("PRAGMA journal_mode=WAL")
+    raw.execute("PRAGMA wal_autocheckpoint=0")
+    raw.execute("CREATE TABLE links (id INTEGER PRIMARY KEY, url TEXT)")
+    raw.execute("PRAGMA user_version = 3")
+    stopped = tmp_path / "stopped"
+    stopped.mkdir()
+    for suffix in ("", "-wal") + (("-shm",) if keep_shm else ()):
+        (stopped / f"line.db{suffix}").write_bytes((live / f"line.db{suffix}").read_bytes())
+    raw.close()
+    db = stopped / "line.db"
+    assert Path(f"{db}-wal").stat().st_size > 0  # the newer version really is only in the journal
+    header = db.read_bytes()[60:64]
+    assert header == bytes(4)  # the database file itself still says version 0
+    before = {name: data for name, data in sidecars(db).items() if not name.endswith("-shm")}
+    with pytest.raises(NewerFile):
+        LineStore(db)
+    with pytest.raises(NewerFile):
+        open_line(db)
+    after = sidecars(db)
+    assert {name: data for name, data in after.items() if not name.endswith("-shm")} == before  # db and -wal as they were
+    assert len(before) == 2 and list(db.parent.glob("line.db.damaged-*")) == []
+    if keep_shm:
+        assert "line.db-shm" in after  # the index is the reader's own scratch space; it may change but is not removed
+
+
+def test_a_file_that_does_not_exist_yet_is_made_not_refused(db):
+    assert not db.exists()
+    LineStore(db).close()
+    assert raw_read(db, "PRAGMA user_version") == [(2,)]
+
+
+def test_recover_says_it_in_the_words_of_the_needs_you_list(db):
+    first = LineStore(db)
+    first.add("https://a", ""); first.next()
+    first.close()
+    second = LineStore(db)
+    assert second.recover() == []  # the first stop is said by the window, with the link's title (Task 9)
+    second.next()
+    second.close()
+    third = LineStore(db)
+    assert third.recover() == ["1 link(s) were stopped twice and are now under Needs you."]
+    third.close()
+
+
+def note(rel="youtube/2026-11-19-a-talk-abc.md", filed_at=None, tags=("python",)):
+    return FiledNote(rel, "A talk", "youtube", tuple(tags), time.time() if filed_at is None else filed_at)
+
+
+def test_done_and_the_filed_row_are_one_transaction(db):
+    store = LineStore(db)
+    store.add("https://a", ""); item = store.next()
+    with pytest.raises(TypeError):
+        store.done(item.id, note(tags=(object(),)))  # the filed row cannot be stored (tags are a JSON list)
+    assert store.snapshot().current.id == item.id and store.snapshot().done == 0  # the link did not leave
+    assert store.filed_today() == []
+    store.done(item.id, note())
+    assert store.snapshot().done == 1 and len(store.filed_today()) == 1
+    store.close()
+
+
+def test_the_filed_row_keeps_its_values_with_the_tags_as_a_json_list(db):
+    store = LineStore(db)
+    store.add("https://a", ""); item = store.next()
+    store.done(item.id, FiledNote("youtube/x.md", "Title with \"quotes\"", "youtube", ("python", "n8n"), 1234.5))
+    store.close()
+    assert raw_read(db, "SELECT rel, title, platform, tags, filed_at FROM filed") == [
+        ("youtube/x.md", 'Title with "quotes"', "youtube", '["python", "n8n"]', 1234.5)]
+    assert json.loads(raw_read(db, "SELECT tags FROM filed")[0][0]) == ["python", "n8n"]
+
+
+def test_filed_today_kept_30_days(db):
+    day = 86400
+    store = LineStore(db)
+    for name, age in (("old", 31 * day), ("edge", 29.9 * day), ("recent", 2 * day), ("now", 0)):
+        store.add(f"https://{name}", ""); item = store.next()
+        store.done(item.id, note(rel=f"youtube/{name}.md", filed_at=time.time() - age))
+    store.close()
+    assert raw_read(db, "SELECT count(*) FROM filed") == [(4,)]  # all four are there before the next start
+    reopened, _ = open_line(db)
+    assert sorted(r[0] for r in raw_read(db, "SELECT rel FROM filed")) == [
+        "youtube/edge.md", "youtube/now.md", "youtube/recent.md"]
+    assert [f.rel for f in reopened.filed_today()] == ["youtube/now.md"]
+    reopened.close()
+
+
+def test_filed_rows_and_meta_survive_a_restart_and_the_start_up_clean_up(db):
+    store = LineStore(db)
+    store.add("https://a", ""); store.done(store.next().id, note())
+    store.meta_set("last_opened_at", "55")
+    store.close()
+    again, _ = open_line(db)  # clears finished links; the filed list and meta are not the line
+    assert again.recover() == [] and len(again.filed_today()) == 1 and again.meta_get("last_opened_at") == "55"
+    again.close()
+
+
+def test_remove_clear_and_retry_are_shared_by_the_window_thread_and_the_worker_thread(db):
+    store = LineStore(db)
+    store.add("https://a", ""); store.add("https://b", "")
+    a = store.next(); store.fail(a.id, "download", "x")
+    results = []
+    t = threading.Thread(target=lambda: results.append((store.retry(a.id), store.remove(a.id))))
+    t.start(); t.join()
+    [(retried, removed)] = results
+    assert retried is True and (removed.id, removed.url, removed.state) == (a.id, "https://a", "waiting")
+    assert [i.url for i in store.snapshot().waiting] == ["https://b"]
     store.close()

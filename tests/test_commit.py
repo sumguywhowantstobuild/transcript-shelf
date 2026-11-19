@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -66,7 +67,7 @@ def remote(tmp_path, repo):
 
 @pytest.fixture
 def settings(tmp_path, repo):
-    return Settings(hub=tmp_path / "hub", hub_python=tmp_path / "hub" / "python.exe", transcripts=repo,
+    return Settings(transcripts=repo,
                     transcripts_remote="", engine=tmp_path / "engine", ytdlp=tmp_path / "yt-dlp.exe",
                     word_list="x.", home=tmp_path / "home")
 
@@ -363,7 +364,7 @@ def test_a_repo_with_no_commits_and_no_origin_main_has_nothing_to_push(tmp_path)
     empty.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(empty)], check=True, capture_output=True)
     git(empty, "remote", "add", "origin", str(bare))
-    settings = Settings(hub=tmp_path, hub_python=tmp_path, transcripts=empty, transcripts_remote=str(bare),
+    settings = Settings(transcripts=empty, transcripts_remote=str(bare),
                         engine=tmp_path, ytdlp=tmp_path, word_list="x.", home=tmp_path)
     assert push_backup(settings) == PushResult("nothing", 0, "")
 
@@ -501,3 +502,82 @@ def test_the_environment_is_passed_on_with_the_two_settings(pushing, monkeypatch
     push_backup(pushing, git=spy)
     env = next(kw["env"] for cmd, kw in spy.calls if "push" in cmd)
     assert env["PATH_SENTINEL"] == "kept" and env.get("PATH") == os.environ.get("PATH")
+
+
+# -- what the window is told: the notes GitHub lacks, why a push needs you, why a commit waits --------------------
+
+OFFLINE = "fatal: unable to access 'https://github.com/x/t.git/': Could not resolve host: github.com"
+
+
+def offline_git():
+    return Spy(lambda cmd, kw: Result(128, "", OFFLINE) if "push" in cmd else None)
+
+
+def test_the_notes_github_lacks_are_counted(store, pushing, remote, repo):
+    git(repo, "push", "-q", "origin", "main")  # GitHub has the first commit (the README)
+    file_note(store, repo)
+    file_note(store, repo, OTHER)
+    assert sorted(flush_outbox(store, pushing).committed) == sorted([NOTE, OTHER])
+    result = push_backup(pushing, git=offline_git())
+    assert (result.state, result.ahead, result.notes) == ("pending", 1, 2)
+
+
+def test_before_the_first_push_every_note_counts_and_other_files_do_not(store, pushing, repo):
+    file_note(store, repo)
+    flush_outbox(store, pushing)
+    result = push_backup(pushing, git=offline_git())
+    assert (result.ahead, result.notes) == (2, 1)  # the README's commit and the batch; a README is no note
+
+
+def test_the_count_is_said_just_before_the_push(store, pushing, repo):
+    file_note(store, repo)
+    flush_outbox(store, pushing)
+    sending: list[int] = []
+    assert push_backup(pushing, on_sending=sending.append).state == "pushed"
+    assert sending == [1]
+    assert push_backup(pushing, on_sending=sending.append).state == "nothing" and sending == [1]  # nothing to send
+
+
+def test_why_a_push_needs_you_is_named(pushing, settings, remote, repo, tmp_path):
+    refused = Spy(lambda cmd, kw: Result(1, "", "remote: Invalid username or password.") if "push" in cmd else None)
+    assert push_backup(pushing, git=refused).reason == "refused"
+    other = make_bare(tmp_path / "other.git")
+    assert push_backup(replace(settings, transcripts_remote=str(other))).reason == "address"
+    git(repo, "remote", "remove", "origin")
+    assert push_backup(pushing).reason == "no_origin"
+
+
+def test_a_merge_or_another_branch_is_named_as_a_pause(store, settings, repo):
+    merge = repo / ".git" / "MERGE_HEAD"
+    merge.write_text("abc", encoding="utf-8")
+    file_note(store, repo)
+    assert flush_outbox(store, settings).paused == ("merge", "")
+    merge.unlink()
+    git(repo, "checkout", "-q", "-b", "scratch")
+    assert flush_outbox(store, settings).paused == ("branch", "scratch")
+    git(repo, "checkout", "-q", "main")
+    result = flush_outbox(store, settings)
+    assert result.paused is None and result.committed == [NOTE]
+
+
+def test_a_failed_commit_is_no_pause(store, settings, repo):
+    hook = Spy(lambda cmd, kw: Result(1, "", "error: pre-commit hook said no") if "commit" in cmd else None)
+    file_note(store, repo)
+    result = flush_outbox(store, settings, git=hook)
+    assert result.refused and result.paused is None
+
+
+def test_every_git_call_takes_no_optional_lock(tmp_path):
+    """The tool looks at the repo in the background (the hand-change scan after every batch): a ``git status`` there
+    must never hold the index lock a session's own commit needs, so every call runs with ``GIT_OPTIONAL_LOCKS=0``."""
+    seen = []
+
+    def git(cmd, env=None, timeout=None):
+        seen.append(env)
+        return Result(0, "", "")
+
+    commit.hand_changes(tmp_path, git)
+    assert len(seen) == 1 and seen[0]["GIT_OPTIONAL_LOCKS"] == "0"  # the scan's own status call, through _git
+    commit._git(git, tmp_path, ["rev-parse", "HEAD"], 5, extra_env={"GIT_EDITOR": "true"})
+    assert all(env["GIT_OPTIONAL_LOCKS"] == "0" for env in seen)
+    assert seen[-1]["GIT_EDITOR"] == "true" and seen[-1]["GIT_TERMINAL_PROMPT"] == "0"

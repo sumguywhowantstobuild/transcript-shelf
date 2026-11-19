@@ -5,14 +5,18 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "study-transcriber"
 version = "0.1.0"
-description = "Turns pasted video links into transcript notes filed in a notes hub."
+description = "Turns pasted video links into transcript notes filed in their own git repository."
 requires-python = ">=3.14"
-# Runtime imports the standard library only. pytest and PyYAML are development
-# dependencies, pinned with hashes in requirements-dev.txt.
-dependencies = []
+# The runtime pins, with hashes, are in requirements.txt (compiled from requirements.in); the development
+# ones (pytest, pytest-qt) are in requirements-dev.txt.
+dependencies = ["PySide6-Essentials==6.12.0", "PyYAML==6.0.3"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+study_transcriber = ["fonts/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+qt_api = "pyside6"

@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber.app import main
 from study_transcriber.lock import acquire
 
 HELPER = Path(__file__).parent / "helpers" / "hold_lock.py"
@@ -47,9 +46,3 @@ def test_lock_released_can_be_taken_again(tmp_path):
     second = acquire(tmp_path)
     assert second is not None
     second.release()
-
-
-def test_main_refuses_a_second_copy(tmp_path, holder, monkeypatch, capsys):
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(tmp_path))
-    assert main([]) == 1
-    assert capsys.readouterr().out.strip() == "Study transcriber is already open in another window."

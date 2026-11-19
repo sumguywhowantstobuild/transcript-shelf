@@ -24,15 +24,21 @@ FAILED_MESSAGE = "Could not download that video. It may be private, removed, or 
 REMOVED_MESSAGE = "Could not download that video: it was removed or is private."
 LOGIN_MESSAGE = "Could not download that video: it needs a login."
 SITE_CHANGED_MESSAGE = "Could not download that video: the site changed; try again tomorrow."
+NO_VIDEO_MESSAGE = "No video in this post; only X's written posts are saved as text."
 RETRY_WAIT_SECONDS = 5  # TikTok passes a 503 now and then; one more try after this wait is enough
 DOWNLOAD_STALL_SECONDS = 300  # a download that shows no progress for this long is stopped
 STALL_MESSAGE = "No new data for 5 minutes, so the download was stopped."
 UNSTOPPABLE_MESSAGE = ("The stuck download could not be stopped. Close this window and open it again; "
                        "if links still fail, restart the laptop.")
+LENGTH_MESSAGE = ("The sound the site sent ({sound}) doesn't match the video's length ({video}), "
+                  "so it wasn't transcribed.")
+LENGTH_FLOOR_SECONDS = 5  # a downloaded sound may differ from the video's length by this much, or by 15 %, if more
+LENGTH_PERCENT = 15
 PROGRESS_PREFIX = "[st-bytes] "  # starts each progress line yt-dlp prints, so it cannot be taken for the path
 _STDERR_NAME = "ytdlp-download.err"  # yt-dlp's stderr, kept in the run folder for diagnosis
 _MAX_BYTE_DIGITS = 15  # a count with more digits than this (a thousand terabytes) is rubbish, not progress
 _UPDATE_SECONDS = 120  # a stuck update must not hold up the line for ever
+_PROBE_SECONDS = 30  # FFprobe reads a header in a moment; one that takes longer is stuck and must not hold up the line
 
 # Controlled settings on every call: no outside configuration or plugins, only Deno as a
 # JavaScript runtime, no components fetched from the internet, one video, never a live stream.
@@ -41,8 +47,14 @@ _GLOBAL_FLAGS = [
     "--no-remote-components", "--no-playlist", "--playlist-items", "1", "--impersonate", "chrome",
     "--match-filters", "!is_live",
 ]
+# The format asked for (-f) comes from the platform, only the exact names listed here get anything but sound-only.
+# TikTok's web extraction adds the post's attached song as its one audio-only format, so ``ba`` there is the
+# song, not the video's sound: TikTok asks for the best format holding video and sound first, and sound only
+# when the web offers nothing else (the length check then guards against a song). Everything else prefers sound only.
+_SOUND_ONLY = "ba/b"
+_FORMAT_FOR = {"tiktok": "b/ba"}
 # --progress is needed because --print makes yt-dlp quiet; --newline gives each report its own line on stdout.
-_DOWNLOAD_FLAGS = ["-f", "ba/b", "-x", "--audio-format", "mp3", "--restrict-filenames",
+_DOWNLOAD_FLAGS = ["-x", "--audio-format", "mp3", "--restrict-filenames",
                    "--progress", "--newline", "--progress-template",
                    "download:" + PROGRESS_PREFIX + "%(progress.downloaded_bytes)s"]
 
@@ -54,6 +66,11 @@ class StepFailed(Exception):
         super().__init__(message)
         self.step = step
         self.message = message
+
+
+class NoVideo(StepFailed):
+    """yt-dlp found no video in the post (``fetch_info`` only). The worker may still save an X post as text; for
+    any other link it is an ordinary download failure."""
 
 
 @dataclass(frozen=True)
@@ -73,7 +90,7 @@ def platform_for(extractor_key: str) -> str:
     for platform in ("tiktok", "facebook", "instagram", "youtube"):
         if key.startswith(platform):
             return platform
-    return "other"
+    return "x" if key.startswith("twitter") else "other"  # yt-dlp still names X's extractors Twitter*
 
 
 def metadata_command(tools: Tools, url: str) -> list[str]:
@@ -83,7 +100,8 @@ def metadata_command(tools: Tools, url: str) -> list[str]:
 def download_command(tools: Tools, url: str, run_dir: Path, info: VideoInfo) -> list[str]:
     # yt-dlp reads % in an output name as a template field, so a % in the folder is doubled.
     name = str(run_dir / f"{info.platform}-{safe_id(info.video_id)}").replace("%", "%%")
-    return [*tools.ytdlp, *_GLOBAL_FLAGS, *_DOWNLOAD_FLAGS, "-o", name + ".%(ext)s",
+    return [*tools.ytdlp, *_GLOBAL_FLAGS, "-f", _FORMAT_FOR.get(info.platform, _SOUND_ONLY), *_DOWNLOAD_FLAGS,
+            "-o", name + ".%(ext)s",
             "--print", "after_move:filepath", "--", url]
 
 
@@ -143,15 +161,38 @@ def probe_duration(tools: Tools, audio: Path) -> int | None:
     command = [*tools.ffprobe, "-v", "error", "-show_entries", "format=duration",
                "-of", "default=noprint_wrappers=1:nokey=1", str(audio)]
     try:
-        result = run(command)
+        result = run(command, timeout=_PROBE_SECONDS)
     except OSError:
         return None
-    if result.code != 0:
+    if result.timed_out or result.code != 0:  # a stuck probe is stopped and the length is simply not known
         return None
     try:
         return _seconds(float(result.out.strip()))
     except ValueError:
         return None
+
+
+def length_mismatch(video_seconds: int | None, sound_seconds: int | None) -> bool:
+    """True when the downloaded sound's length differs from the video's by more than ``max(5 s, 15 %)`` of the
+    video (a gap of exactly that is allowed). Unknown on either side (None, or 0 for the video: yt-dlp's gap
+    filler, which the note and the transcribe estimate also read as "not known") is never a mismatch."""
+    if not video_seconds or sound_seconds is None:
+        return False
+    return abs(sound_seconds - video_seconds) * 100 > max(LENGTH_FLOOR_SECONDS * 100, LENGTH_PERCENT * video_seconds)
+
+
+def format_length(seconds: int) -> str:
+    """``m:ss`` below an hour, ``h:mm:ss`` from an hour."""
+    minutes, secs = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def check_length(video_seconds: int | None, sound_seconds: int | None) -> None:
+    """Fails the download step when the sound is not about as long as the video (see ``length_mismatch``)."""
+    if length_mismatch(video_seconds, sound_seconds):
+        raise StepFailed("download", LENGTH_MESSAGE.format(sound=format_length(sound_seconds),
+                                                           video=format_length(video_seconds)))
 
 
 # What yt-dlp says when a download fails, matched to a reason the person can act on. The text is matched, never
@@ -177,14 +218,18 @@ def probe_duration(tools: Tools, audio: Path) -> int | None:
 #   tiktok.py           "TikTok is requiring login for access to this content", "Log in for access"
 #   instagram.py        "You need to log in to access this content", "... without being logged-in"
 #   twitter.py          "NSFW tweet requires authentication"
+# NO VIDEO (the post is real and has no video; only an X post can still be saved, as its words)
+#   twitter.py line 1377  "No video could be found in this tweet" (raise_no_formats: an ERROR line, exit 1)
+#   instagram.py line 530 "There is no video in this post"
+#   (facebook.py ends a post with no video in "Cannot parse data", line 843: the very words of a broken extractor,
+#   so Facebook cannot be told apart from a site change and stays in SITE CHANGED)
 # SITE CHANGED (an extractor that no longer fits the site)
 #   utils/_utils.py     bug_reports_message(): "please report this issue" (added to every error yt-dlp did not
 #                       expect, so any broken extractor carries it)
 #   extractor/common.py "Unable to extract <thing>"; tiktok.py "Unable to extract aweme detail info",
 #                       "Unexpected response from webpage request", "Unable to solve JS challenge";
 #                       facebook.py "Cannot parse data"; twitter.py "Could not retrieve guest token";
-#                       instagram.py "There is no video in this post"; YoutubeDL.py "Requested format is not
-#                       available" and "No video formats found"
+#                       YoutubeDL.py "Requested format is not available" and "No video formats found"
 # NETWORK (the connection failed: the general message, never "the site changed")
 #   extractor/common.py _request_webpage: "Unable to download webpage: <the network error>", and the same shape
 #                       for its other notes ("Unable to download XML", "Unable to download JSON metadata", ...);
@@ -200,8 +245,9 @@ def probe_duration(tools: Tools, audio: Path) -> int | None:
 #   yt-dlp marks a network error as expected, so its text has no "please report this issue" -- except the SSL,
 #   proxy and incomplete-read subclasses, which do carry it, hence this group is checked before site changed.
 # Order matters: YouTube's private message says "Sign in if you've been granted access", so removed or private
-# is checked before login (and both before network text, so "HTTP Error 404" stays a removed video); every
-# extractor's break carries "please report this issue", so site changed is last.
+# is checked before login (and both before network text, so "HTTP Error 404" stays a removed video); no video
+# comes after those and before network and site changed (the words are the post's own, and a bug-report sentence
+# may follow them); every extractor's break carries "please report this issue", so site changed is last.
 _REASONS = [
     (re.compile(
         r"private video|account is (?:either )?private|is now private|protected tweet|permission to view"
@@ -212,14 +258,14 @@ _REASONS = [
     (re.compile(
         r"sign in|log in|log into|login|logged[ -]in|logging in|authentication|--cookies|registered users"
         r"|age-restricted|confirm your age|not authorized"), LOGIN_MESSAGE),
+    (re.compile(r"no video could be found in this tweet|there is no video in this post"), NO_VIDEO_MESSAGE),
     (re.compile(
         r"unable to download [^:\n(]{1,40}:|urlopen error|getaddrinfo failed|timed out|connection (?:refused|reset|aborted)"
         r"|actively refused|forcibly closed|did not properly respond|unreachable|name or service not known"
         r"|name resolution|certificate verify failed|tunnel connection failed|proxy error"), FAILED_MESSAGE),
     (re.compile(
         r"unable to extract|please report this issue|cannot parse data|unexpected response|unsupported format"
-        r"|requested format is not available|no video formats found|unable to solve|guest token"
-        r"|no video in this post"), SITE_CHANGED_MESSAGE),
+        r"|requested format is not available|no video formats found|unable to solve|guest token"), SITE_CHANGED_MESSAGE),
 ]
 _LINK_IN_TEXT = re.compile(r"https?://\S+", re.IGNORECASE)
 _HTTP_5XX = re.compile(r"http error 5\d\d", re.IGNORECASE)
@@ -381,9 +427,11 @@ def _start_ytdlp(command: list[str]) -> Result:
 
 
 def _checked(result: Result) -> Result:
-    """The answer when yt-dlp exited 0; otherwise the download failed, for the reason its error text gives."""
+    """The answer when yt-dlp exited 0; otherwise the download failed, for the reason its error text gives
+    (``NoVideo`` when that reason is that the post holds no video)."""
     if result.code != 0:
-        raise StepFailed("download", download_reason(result.err))
+        reason = download_reason(result.err)
+        raise (NoVideo if reason == NO_VIDEO_MESSAGE else StepFailed)("download", reason)
     return result
 
 
