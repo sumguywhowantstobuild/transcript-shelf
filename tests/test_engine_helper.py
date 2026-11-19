@@ -41,8 +41,31 @@ def test_helper_progress_line_shape():
 
 def test_ffmpeg_command_is_the_designs_flags_and_nothing_else():
     audio = Path(r"C:\runs\a b\talk.mp3")
-    assert ffmpeg_command(audio) == ["ffmpeg", "-nostdin", "-threads", "0", "-i", str(audio), "-f", "s16le", "-ac", "1",
-                                     "-acodec", "pcm_s16le", "-ar", "16000", "-"]
+    assert ffmpeg_command(audio) == [
+        "ffmpeg", "-nostdin", "-threads", "0", "-protocol_whitelist", "file", "-format_whitelist",
+        "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,wav,aac,ogg,flac,avi,asf", "-i", str(audio), "-f", "s16le", "-ac",
+        "1", "-acodec", "pcm_s16le", "-ar", "16000", "-"]  # the whitelists (Task 10) come before the input
+
+
+def test_ffmpeg_reads_a_playlist_or_a_list_of_files_as_nothing(tmp_path):
+    """With the real FFmpeg: the helper's command refuses a playlist or concat file that points at other media (and a
+    plain command would read it), so a dropped manifest can never pull other files into a transcript."""
+    if not shutil.which("ffmpeg"):
+        pytest.skip("FFmpeg is not installed here")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1",
+                    str(tmp_path / "secret.mp3")], check=True)
+    for name, text in (("a.m3u8", "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nsecret.mp3\n"
+                                  "#EXT-X-ENDLIST\n"), ("b.mp4", "ffconcat version 1.0\nfile secret.mp3\n")):
+        manifest = tmp_path / name
+        manifest.write_text(text, encoding="utf-8")
+        guarded = subprocess.run(ffmpeg_command(manifest), capture_output=True, cwd=tmp_path)
+        assert guarded.returncode != 0 and guarded.stdout == b""
+        plain = [part for part in ffmpeg_command(manifest) if part not in
+                 ("-protocol_whitelist", "file", "-format_whitelist", engine_helper.FORMAT_WHITELIST)]
+        assert subprocess.run(plain, capture_output=True, cwd=tmp_path).stdout  # without them it decodes the other file
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1",
+                    str(tmp_path / "ok.m4a")], check=True)
+    assert subprocess.run(ffmpeg_command(tmp_path / "ok.m4a"), capture_output=True).stdout  # a real file still decodes
 
 
 def test_parse_args_takes_the_three_positional_arguments_in_order():

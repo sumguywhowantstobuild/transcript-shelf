@@ -84,9 +84,12 @@ def note_rel(info: VideoInfo, today: date) -> str:
 
 
 def render_note(info: VideoInfo, tags: list[str], paragraphs: list[Paragraph], today: date, pasted_url: str,
-                lead: str | None = None) -> str:
+                lead: str | None = None, source_file: str | None = None, stamp_links: bool = True) -> str:
     """The note of a transcribed video. ``lead`` is the words of the post the video came from (an X post): each of
-    its non-empty lines goes in as its own block between the ``Source:`` line and the first timed paragraph."""
+    its non-empty lines goes in as its own block between the ``Source:`` line and the first timed paragraph.
+    ``source_file`` is the name of the file a recording was made from: it is written as the ``source_file`` field,
+    and a note with no link then has an empty ``url`` and no ``Source:`` line. ``stamp_links=False`` writes the
+    YouTube times as plain ``[m:ss]`` too: the note's ``video_id`` is then the tool's own, not the site's."""
     title = clean_line(info.title) or "(untitled)"
     creator = clean_line(info.creator) or "(unknown)"
     video_id = clean_line(info.video_id) or "(unknown)"
@@ -95,10 +98,12 @@ def render_note(info: VideoInfo, tags: list[str], paragraphs: list[Paragraph], t
     url = safe_url(clean_page_url(info.page_url if info.page_url.startswith("http") else pasted_url, info.platform))
     duration = info.duration_seconds if info.duration_seconds is not None else 0
 
-    front = _front_matter(info.platform, url, title, creator, video_id, duration, tags, today)
-    blocks = [f"# {escape_body(_heading(title))}", f"Source: <{url}>"]
+    front = _front_matter(info.platform, url, title, creator, video_id, duration, tags, today, source_file)
+    blocks = [f"# {escape_body(_heading(title))}"]
+    if url:
+        blocks.append(f"Source: <{url}>")
     blocks.extend(_text_blocks(lead or ""))
-    blocks.extend(_paragraph_line(info, paragraph) for paragraph in paragraphs)
+    blocks.extend(_paragraph_line(info, paragraph, stamp_links) for paragraph in paragraphs)
     return _document(front, blocks)
 
 
@@ -127,17 +132,21 @@ def _heading(title: str) -> str:
 
 
 def _front_matter(platform: str, url: str, title: str, creator: str, video_id: str, duration: int,
-                  tags: list[str], today: date) -> list[str]:
+                  tags: list[str], today: date, source_file: str | None = None) -> list[str]:
     """The front matter lines; every text value is already cleaned and one quoted line comes out of each."""
     summary = title[:_SUMMARY_MAX].rstrip()
     day = today.isoformat()
-    return [
+    lines = [
         "type: transcript",
         "tags: [" + ", ".join(yaml_text(tag) for tag in tags) + "]",
         f"summary: {yaml_text(summary)}",
         f"updated: {day}",
         f"platform: {yaml_text(platform)}",
         f"url: {yaml_text(url)}",
+    ]
+    if source_file is not None:
+        lines.append(f"source_file: {yaml_text(source_file)}")
+    return lines + [
         f"title: {yaml_text(title)}",
         f"creator: {yaml_text(creator)}",
         f"video_id: {yaml_text(video_id)}",
@@ -156,9 +165,9 @@ def _document(front: list[str], blocks: list[str]) -> str:
     return "---\n" + "\n".join(front) + "\n---\n" + "\n\n".join(blocks) + "\n"
 
 
-def _paragraph_line(info: VideoInfo, paragraph: Paragraph) -> str:
+def _paragraph_line(info: VideoInfo, paragraph: Paragraph, stamp_links: bool = True) -> str:
     label = format_time(paragraph.start)
-    if info.platform == "youtube":
+    if info.platform == "youtube" and stamp_links:
         stamp = f"[\\[{label}\\]]({youtube_time_link(info.video_id, paragraph.start)})"
     else:
         stamp = f"[{label}]"

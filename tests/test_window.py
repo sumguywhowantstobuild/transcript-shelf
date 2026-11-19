@@ -317,8 +317,7 @@ def test_window_frame_names_and_words(make):
     assert (window.width(), window.height()) == (1040, 760)
     assert (window.minimumWidth(), window.minimumHeight()) == (400, 520)  # the narrow layout fits down to 400
     assert window.addBox.accessibleName() == "Link or video file"
-    # No drop instruction until Task 10 builds the file drop; the accessible name above stays.
-    assert window.addBox.placeholderText() == "Paste a link, then tags"
+    assert window.addBox.placeholderText() == "Paste a link, then tags · or drop a video file"
     assert window.addButton.text() == "Add"
     assert isinstance(window.addBox, QLineEdit)
     for name in ("replyLine", "nowElapsed", "nowSite", "nowTitle", "nowDetail", "nowPercent", "filedHeader",
@@ -379,7 +378,7 @@ def test_add_box_refuses_non_link(make, qtbot, line):
 def test_empty_box_asks_for_a_link_and_keeps_what_was_typed(make, qtbot):
     window = make()
     add(window, qtbot, "   ")
-    assert window.replyLine.text() == "› Paste a link first."
+    assert window.replyLine.text() == "› Paste a link first, or drop a video file on the window."
     assert window.addBox.text() == "   "  # the one reply that leaves the box alone
 
 
@@ -800,18 +799,20 @@ def test_clear_button_clears_that_link_and_says_how_to_bring_it_back(make_fake, 
     assert not window.retryAllButton.isVisible()  # one is left: the header buttons go
 
 
-def test_drop_file_button_is_made_and_kept_hidden(make_fake, qtbot, fake):
+def test_drop_file_button_shows_only_on_download_failures(make_fake, qtbot, fake):
     fake.seed_failed("https://a.example/1", "download", "Gone.", title="One")
     fake.seed_failed("https://a.example/2", "transcribe", "Stopped.", title="Two")
+    fake.seed_failed("https://a.example/d", "details", "This X post can't be read.", title="Details")
     window = make_fake()
-    wait_for(qtbot, lambda: len(needs_rows(window)) == 2)
-    for row in needs_rows(window):
-        drop = button(row, "dropFileButton")
-        assert drop.text() == "Drop file…"
-        assert drop.isHidden() and not drop.isVisible()
-    fake.seed_failed("https://a.example/3", "download", "Gone.", title="Three")  # a redraw makes new rows
     wait_for(qtbot, lambda: len(needs_rows(window)) == 3)
-    assert all(button(r, "dropFileButton").isHidden() for r in needs_rows(window))
+    shown = {needs_texts(r)[1]: not button(r, "dropFileButton").isHidden() for r in needs_rows(window)}
+    assert shown == {"One": True, "Two": False, "Details": False}
+    for row in needs_rows(window):
+        assert button(row, "dropFileButton").text() == "Drop file…"
+    fake.seed_failed("https://a.example/3", "download", "Gone.", title="Three")  # a redraw makes new rows
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 4)
+    shown = {needs_texts(r)[1]: not button(r, "dropFileButton").isHidden() for r in needs_rows(window)}
+    assert shown == {"One": True, "Two": False, "Details": False, "Three": True}
     order = [b.objectName() for b in needs_rows(window)[0].findChildren(QPushButton)]
     assert order == ["retryButton", "dropFileButton", "clearButton"]  # the design's order
 
@@ -2085,3 +2086,503 @@ def test_post_route_chips_are_plain_text_chips_in_the_same_look(make, qtbot, box
     box.set(Progress("download", 1000.0, None))
     wait_for(qtbot, lambda: chip_names(window) == ["DOWNLOAD", "TRANSCRIBE", "FILE"])
     assert all(label(window, f"chip{i}").property("role") == "chip" for i in range(3))
+
+
+# ---- Task 10: a video file in place of a link ------------------------------------------------------------------------
+
+import study_transcriber.window as window_module  # noqa: E402
+from PySide6.QtCore import QMimeData, QPointF, QUrl  # noqa: E402
+from PySide6.QtGui import QDragEnterEvent, QDropEvent  # noqa: E402
+from PySide6.QtWidgets import QFileDialog  # noqa: E402
+
+DROPPED = "A file was dropped on the window. Press Add, or type tags after it."
+FOLDER_REFUSED = "Drop one video or audio file, not a folder."
+COPY_WORDS = "The file is copied when its turn comes; yours is never moved."
+FILE_NOTE_WORDS = "Your file is in the line as number {n}; this leaves once it is filed."
+
+
+@pytest.fixture
+def video(tmp_path):
+    folder = tmp_path / "Videos"
+    folder.mkdir()
+    path = folder / "Course week 3.mp4"
+    path.write_bytes(b"x")
+    return path
+
+
+def native(path) -> str:
+    return str(path).replace("/", "\\")
+
+
+COPY = Qt.DropAction.CopyAction
+MOVE = Qt.DropAction.MoveAction
+
+
+def _drag(event_type, urls, actions=COPY):
+    mime = QMimeData()
+    mime.setUrls(urls)
+    if event_type is QDragEnterEvent:
+        event = QDragEnterEvent(QPoint(5, 5), actions, mime, Qt.MouseButton.LeftButton,
+                                Qt.KeyboardModifier.NoModifier)
+    else:
+        event = QDropEvent(QPointF(5, 5), actions, mime, Qt.MouseButton.LeftButton,
+                           Qt.KeyboardModifier.NoModifier)
+    event.ignore()  # so that "accepted" afterwards is the window's own answer
+    return event, mime
+
+
+def drag_over(window, *urls, actions=COPY) -> bool:
+    event, _mime = _drag(QDragEnterEvent, list(urls), actions)
+    window.dragEnterEvent(event)
+    return event.isAccepted()
+
+
+def drop_on(window, *urls, actions=COPY) -> bool:
+    event, _mime = _drag(QDropEvent, list(urls), actions)
+    window.dropEvent(event)
+    return event.isAccepted()
+
+
+def file_url(path) -> QUrl:
+    return QUrl.fromLocalFile(str(path))
+
+
+def border_colour(window) -> str:
+    """The colour of the add box's left border as drawn (a pixel of the grabbed window)."""
+    QApplication.processEvents()
+    image = window.grab().toImage()
+    point = window.addBox.mapTo(window, QPoint(0, window.addBox.height() // 2))
+    return image.pixelColor(point.x(), point.y()).name()
+
+
+def test_the_window_takes_drops_and_the_add_box_does_not(make):
+    window = make()
+    assert window.acceptDrops() is True
+    assert window.addBox.acceptDrops() is False  # so a dropped file reaches the window, never typed in as a URL
+
+
+def test_a_drag_is_taken_for_local_files_and_for_nothing_else(make, tmp_path, video):
+    window = make()
+    folder = tmp_path / "Videos"
+    assert drag_over(window, file_url(video))
+    assert drag_over(window, file_url(folder))  # taken so that the drop can say why it is refused
+    assert drag_over(window, file_url(video), file_url(video))
+    assert not drag_over(window, QUrl("https://example.com/v.mp4"))
+    assert not drag_over(window)  # no addresses at all (a dragged piece of text)
+
+
+def test_drop_types_quoted_path(make, qtbot, video):
+    window = make()
+    assert drop_on(window, file_url(video))
+    assert window.addBox.text() == f'"{native(video)}"'  # the path, always in quotes
+    assert window.replyLine.text() == f"› {DROPPED}" and window.replyLine.property("kind") == "plain"
+    assert window.focusWidget() is window.addBox  # ready for tags, and for Enter
+    assert window.addBox.property("dropping") is True
+    assert window._line.snapshot().waiting == []  # typed, not added: the person presses Add
+
+
+def test_a_path_without_spaces_is_quoted_too(make, tmp_path):
+    window = make()
+    plain = tmp_path / "talk.mp4"
+    plain.write_bytes(b"x")
+    drop_on(window, file_url(plain))
+    assert window.addBox.text() == f'"{native(plain)}"'
+
+
+def test_a_dropped_file_then_add_puts_the_file_in_the_line(make, qtbot, line, video):
+    window = make()
+    drop_on(window, file_url(video))
+    qtbot.mouseClick(window.addButton, Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == (
+        f"› Added as number 1: Course week 3.mp4. No link, so it is filed under other. {COPY_WORDS}")
+    [item] = line.snapshot().waiting
+    assert (item.url, item.source, item.file_path) == ("", "file", native(video)) and item.file_id.startswith("file-")
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 1)
+    assert waiting_texts(waiting_rows(window)[0]) == ["1", "Course week 3.mp4", "no link, filed under other · your file"]
+    assert window.addBox.text() == ""
+
+
+def test_tags_typed_after_the_dropped_path_go_with_it(make, qtbot, line, video):
+    window = make()
+    drop_on(window, file_url(video))
+    window.addBox.setText(window.addBox.text() + " Python, n8n")
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)
+    [item] = line.snapshot().waiting
+    assert item.topic == "python, n8n"
+
+
+def test_a_dropped_folder_is_refused_and_the_box_is_left_alone(make, video):
+    window = make()
+    window.addBox.setText("keep this")
+    assert not drop_on(window, file_url(video.parent))
+    assert window.replyLine.text() == f"› {FOLDER_REFUSED}" and window.replyLine.property("kind") == "bad"
+    assert window.addBox.text() == "keep this" and window.addBox.property("dropping") is False
+
+
+def test_several_dropped_files_are_refused_with_the_same_words(make, video, tmp_path):
+    window = make()
+    other = tmp_path / "two.mp4"
+    other.write_bytes(b"y")
+    assert not drop_on(window, file_url(video), file_url(other))
+    assert window.replyLine.text() == f"› {FOLDER_REFUSED}" and window.addBox.text() == ""
+
+
+def test_a_dropped_web_address_does_nothing(make):
+    window = make()
+    assert not drop_on(window, QUrl("https://example.com/v.mp4"))
+    assert window.addBox.text() == "" and not window.replyRow.isVisible()
+
+
+def test_a_missing_dropped_file_is_refused_when_it_is_added_not_when_it_is_dropped(make, qtbot, tmp_path):
+    window = make()
+    drop_on(window, file_url(tmp_path / "gone.mp4"))
+    assert window.addBox.text() == f'"{native(tmp_path / "gone.mp4")}"'  # not a folder: typed, whatever is there later
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)
+    assert window.replyLine.text() == "› File not found: check the location and try again."
+    assert window.replyLine.property("kind") == "bad"
+
+
+def test_a_drop_works_while_a_problem_blocks_adding(make, qtbot, line, video):
+    window = make(blocked=True)
+    drop_on(window, file_url(video))
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)
+    assert window.replyLine.text() == "› Added as number 1: Course week 3.mp4. It starts once the problem is fixed."
+    assert len(line.snapshot().waiting) == 1
+
+
+def test_the_accent_border_stays_from_the_drop_until_it_is_submitted_or_emptied(make, qtbot, video):
+    window = make()
+    accent = theme.TOKENS["dark"]["accent"]
+    assert window.addBox.property("dropping") is False and window.addBox.styleSheet() == ""
+    drop_on(window, file_url(video))
+    assert window.addBox.property("dropping") is True and accent in window.addBox.styleSheet()
+    window.addBox.setText(window.addBox.text() + " tag")  # typing after it keeps the border
+    assert window.addBox.property("dropping") is True
+    window.addBox.clear()  # emptied: back to the line colour
+    assert window.addBox.property("dropping") is False and window.addBox.styleSheet() == ""
+    drop_on(window, file_url(video))
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)  # submitted
+    assert window.addBox.property("dropping") is False and window.addBox.styleSheet() == ""
+
+
+def test_submitting_text_that_stays_in_the_box_still_clears_the_border(make, qtbot, video):
+    window = make()
+    drop_on(window, file_url(video))
+    window.addBox.setText("   ")  # the path was replaced by spaces: not empty, so the border is still amber
+    assert window.addBox.property("dropping") is True
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)  # the empty reply leaves the text in the box
+    assert window.addBox.text() == "   " and window.addBox.property("dropping") is False
+    assert window.addBox.styleSheet() == ""
+
+
+def colour_name(hex_text: str) -> str:
+    from PySide6.QtGui import QColor
+
+    return QColor(hex_text).name()
+
+
+def test_the_drop_border_is_really_drawn_in_the_accent_colour(make, video):
+    window = make()
+    tokens = theme.TOKENS["dark"]
+    window.addButton.setFocus()  # the box's own focus border (a lighter amber) is not what is looked at first
+    assert border_colour(window) == colour_name(tokens["line"])  # the pixel really is the border, not the fill
+    drop_on(window, file_url(video))
+    assert window.focusWidget() is window.addBox
+    assert border_colour(window) == colour_name(tokens["accent"])  # even with the focus in the box
+    window.addBox.clear()
+    window.addButton.setFocus()
+    assert border_colour(window) == colour_name(tokens["line"])
+
+
+def test_a_drag_that_offers_only_move_is_refused_so_the_original_cannot_be_moved(make, video):
+    window = make()
+    window.addBox.setText("keep")
+    assert not drag_over(window, file_url(video), actions=MOVE)
+    assert not drop_on(window, file_url(video), actions=MOVE)
+    assert window.addBox.text() == "keep" and window.addBox.property("dropping") is False
+    assert video.exists()
+
+
+def test_a_drag_that_offers_copy_and_move_is_taken_as_a_copy_only(make, video):
+    window = make()
+    enter, _mime = _drag(QDragEnterEvent, [file_url(video)], COPY | MOVE)
+    window.dragEnterEvent(enter)
+    assert enter.isAccepted() and enter.dropAction() == COPY
+    drop, _mime3 =_drag(QDropEvent, [file_url(video)], COPY | MOVE)
+    window.dropEvent(drop)
+    assert drop.isAccepted() and drop.dropAction() == COPY  # whatever the source proposed, the answer is Copy
+    assert window.addBox.text() == f'"{native(video)}"'
+
+
+NETWORK_WORDS = "That file is on a network drive. Copy it to this laptop first, then drop it."
+
+
+@pytest.mark.parametrize("address", ["file://server/share/a.mp4", "file://localhost/C:/Videos/a.mp4",
+                                     "file:////server/share/a.mp4"])
+def test_a_dropped_network_path_is_refused_as_text_without_touching_the_disk(make, monkeypatch, address):
+    window = make()
+    window.addBox.setText("keep")
+    touched = []
+    for name in ("is_dir", "is_file", "exists"):
+        monkeypatch.setattr(Path, name, lambda self, *a, **k: touched.append(self) or False)
+    assert not drop_on(window, QUrl(address))
+    assert window.replyLine.text() == f"› {NETWORK_WORDS}" and window.replyLine.property("kind") == "bad"
+    assert window.addBox.text() == "keep" and window.addBox.property("dropping") is False
+    assert touched == []
+
+
+def test_a_network_path_among_several_dropped_files_gets_the_network_words(make, video, monkeypatch):
+    window = make()
+    assert not drop_on(window, file_url(video), QUrl("file://server/share/b.mp4"))
+    assert window.replyLine.text() == f"› {NETWORK_WORDS}" and window.addBox.text() == ""
+
+
+@pytest.mark.parametrize("chosen", ["\\\\server\\share\\a.mp4", "//server/share/a.mp4"])
+def test_drop_file_refuses_a_network_path_from_the_picker(make_fake, qtbot, fake, monkeypatch, chosen):
+    fake.seed_failed("https://a.example/1", "download", "Gone.", title="One")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    window.addBox.setText("keep")
+    picks(monkeypatch, chosen)
+    qtbot.mouseClick(button(needs_rows(window)[0], "dropFileButton"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == f"› {NETWORK_WORDS}" and window.replyLine.property("kind") == "bad"
+    assert window.addBox.text() == "keep" and window.addBox.property("dropping") is False
+
+
+def test_the_placeholder_is_short_on_a_narrow_window(make, qtbot):
+    window = make()
+    window.resize(480, 720)
+    wait_for(qtbot, lambda: window.addBox.placeholderText() == "Paste a link or drop a file")
+    window.resize(1040, 760)
+    wait_for(qtbot, lambda: window.addBox.placeholderText() == "Paste a link, then tags · or drop a video file")
+    assert window.addBox.accessibleName() == "Link or video file"
+
+
+def test_a_folder_typed_in_the_add_box_is_refused_and_the_box_is_cleared(make, qtbot, tmp_path):
+    window = make()
+    window.addBox.setText(f'"{native(tmp_path)}"')
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)
+    assert window.replyLine.text() == f"› {FOLDER_REFUSED}" and window.replyLine.property("kind") == "bad"
+    assert window.addBox.text() == ""
+
+
+# -- the Drop file… button -----------------------------------------------------------------------------------------
+
+
+def test_the_file_picker_is_titled_and_filtered_as_the_design_says(monkeypatch, qtbot):
+    asked = []
+
+    def fake_dialog(parent, title, start, filters):
+        asked.append((parent, title, start, filters))
+        return "C:/Users/you/Videos/talk.mp4", filters
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", fake_dialog)
+    parent = QWidget()
+    qtbot.addWidget(parent)
+    assert window_module._ask_for_file(parent) == "C:/Users/you/Videos/talk.mp4"
+    assert asked == [(parent, "Choose the video or audio file", "",
+                      "Video and audio files (*.mp4 *.mkv *.webm *.mov *.avi *.m4v *.mp3 *.m4a *.wav *.aac *.ogg "
+                      "*.opus *.flac);;All files (*)")]
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: ("", ""))  # Cancel
+    assert window_module._ask_for_file(parent) == ""
+
+
+def picks(monkeypatch, path):
+    monkeypatch.setattr(window_module, "_ask_for_file", lambda parent: path)
+
+
+def test_drop_file_types_the_path_the_link_and_the_tags(make_fake, qtbot, fake, monkeypatch):
+    fake.seed_failed("https://a.example/1", "download", "Gone.", topic="python, ai", title="One")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    picks(monkeypatch, "C:/Users/you/Videos/Course week 3.mp4")  # the dialog answers with slashes
+    qtbot.mouseClick(button(needs_rows(window)[0], "dropFileButton"), Qt.MouseButton.LeftButton)
+    assert window.addBox.text() == '"C:\\Users\\you\\Videos\\Course week 3.mp4" https://a.example/1 python, ai'
+    assert window.addBox.property("dropping") is True
+    assert window.focusWidget() is window.addBox
+    assert fake.calls == []  # typed only: nothing is added until Add
+
+
+def test_drop_file_without_tags_leaves_no_trailing_space(make_fake, qtbot, fake, monkeypatch):
+    fake.seed_failed("https://a.example/1", "download", "Gone.", title="One")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    picks(monkeypatch, "C:\\Videos\\a.mp4")
+    qtbot.mouseClick(button(needs_rows(window)[0], "dropFileButton"), Qt.MouseButton.LeftButton)
+    assert window.addBox.text() == '"C:\\Videos\\a.mp4" https://a.example/1'
+
+
+def test_drop_file_cancel_changes_nothing(make_fake, qtbot, fake, monkeypatch):
+    fake.seed_failed("https://a.example/1", "download", "Gone.", title="One")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    window.addBox.setText("keep")
+    window.show_reply(Reply("plain", "before"))
+    picks(monkeypatch, "")
+    qtbot.mouseClick(button(needs_rows(window)[0], "dropFileButton"), Qt.MouseButton.LeftButton)
+    assert window.addBox.text() == "keep" and window.addBox.property("dropping") is False
+    assert window.replyLine.text() == "› before"
+
+
+def test_drop_file_acts_on_its_own_row_by_id(make_fake, qtbot, fake, monkeypatch):
+    fake.seed_failed("https://a.example/1", "download", "Gone.", title="One")
+    two = fake.seed_failed("https://a.example/2", "download", "Gone.", topic="ai", title="Two")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 2)
+    picks(monkeypatch, "C:\\a.mp4")
+    row_two = next(r for r in needs_rows(window) if needs_texts(r)[1] == "Two")
+    fake.seed_failed("https://a.example/0", "download", "Gone.", title="Zero")  # a row appears before it is pressed
+    qtbot.mouseClick(button(row_two, "dropFileButton"), Qt.MouseButton.LeftButton)
+    assert window.addBox.text() == f'"C:\\a.mp4" {two.url} ai'
+
+
+def test_drop_file_then_add_puts_the_file_in_the_line_and_the_failed_row_says_so(make, qtbot, line, video, monkeypatch):
+    line.add(LINK, "python")
+    failed = line.next()
+    line.fail(failed.id, "download", "Could not download that video: it was removed or is private.")
+    window = make()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    assert window.findChild(QLabel, "rowFileNote") is None  # nothing to say yet
+    picks(monkeypatch, str(video))
+    qtbot.mouseClick(button(needs_rows(window)[0], "dropFileButton"), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(window.addButton, Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == (
+        f"› Added as number 1: Course week 3.mp4, with its TikTok link. {COPY_WORDS}")
+    [file_item] = line.snapshot().waiting
+    assert (file_item.url, file_item.topic, file_item.file_path) == (LINK, "python", native(video))
+    wait_for(qtbot, lambda: window.findChild(QLabel, "rowFileNote") is not None)
+    note = label(window, "rowFileNote")
+    assert note.text() == FILE_NOTE_WORDS.format(n=1)  # the file's own number in Waiting
+    assert note.textFormat() == Qt.TextFormat.PlainText
+    line.next()  # the file starts
+    wait_for(qtbot, lambda: label(window, "rowFileNote").text() ==
+             "Your file is running now; this leaves once it is filed.")
+    line.fail(file_item.id, "transcribe", "x")  # the file failed: the link's row has nothing to say about it
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 2)
+    assert [r for r in needs_rows(window) if r.findChild(QLabel, "rowFileNote") is not None] == []
+
+
+def test_the_file_note_is_absent_without_a_file_for_that_link(make_fake, qtbot, fake):
+    fake.seed_failed("https://a.example/1", "download", "Gone.", title="One")
+    fake.seed("https://a.example/1", title="the link again")  # a link row, not a file
+    fake.seed("https://a.example/9", file_path="C:\\a.mp4", source="file")  # another link's file
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    assert needs_rows(window)[0].findChild(QLabel, "rowFileNote") is None
+
+
+def test_waiting_rows_for_files_and_marked_again_links(make_fake, qtbot, fake):
+    fake.seed("", file_path="C:\\Users\\you\\Videos\\Course week 3.mp4", source="file")
+    fake.seed("https://www.facebook.com/watch/?v=1", "ai, n8n", file_path="D:\\Clips\\a b.mkv", source="file")
+    fake.seed("https://www.youtube.com/watch?v=abc", "motion", title="A talk", platform="youtube", again=1)
+    window = make_fake()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 3)
+    assert [waiting_texts(r) for r in waiting_rows(window)] == [
+        ["1", "Course week 3.mp4", "no link, filed under other · your file"],
+        ["2", "a b.mkv", "Facebook link · your file · ai, n8n"],
+        ["3", "A talk", "YouTube · filed again on purpose · motion"],
+    ]
+
+
+def test_a_failed_file_row_shows_its_name_its_step_and_no_drop_button(make_fake, qtbot, fake):
+    fake.seed_failed("", "transcribe", "That file can't be read as video or audio.", file_path="C:\\Videos\\clip.mp4",
+                     source="file")
+    fake.seed_failed("", "download", "x", file_path="C:\\Videos\\odd.mp4", source="file")  # never made, but safe
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 2)
+    first, second = needs_rows(window)
+    assert needs_texts(first)[1:] == ["clip.mp4", "Other site", "TRANSCRIBE", "That file can't be read as video or audio."]
+    assert button(first, "dropFileButton").isHidden() and button(second, "dropFileButton").isHidden()
+
+
+def test_remove_on_a_waiting_file_says_what_was_removed(make_fake, qtbot, fake):
+    fake.seed("", file_path="C:\\Users\\you\\Videos\\Course week 3.mp4", source="file")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 1)
+    qtbot.mouseClick(button(waiting_rows(window)[0], "removeButton"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Removed: Course week 3.mp4. Drop it again to put it back."
+
+
+def test_now_on_the_file_route_shows_transcribe_and_file(make, qtbot, box, clock):
+    window = make()
+    box.set(Progress("transcribe", 1000.0, None, route="file"))
+    box.set_info("Course week 3", "other")
+    clock.now = 1003.0
+    wait_for(qtbot, lambda: window.nowElapsed.text() == "transcribe · 0:03")
+    assert chip_names(window) == ["TRANSCRIBE", "FILE"]
+    assert [label(window, f"chip{i}").property("state") for i in range(2)] == ["active", "waiting"]
+    assert window.nowDetail.text() == "getting ready" and window.nowTitle.text() == "Course week 3"
+    box.set(Progress("details", 1000.0, None, route="file"))
+    wait_for(qtbot, lambda: window.nowDetail.text() == "looking up the link's details")
+    assert label(window, "chip0").property("state") == "active"
+    box.set(Progress("write", 1005.0, 84, route="file"))
+    clock.now = 1006.0
+    wait_for(qtbot, lambda: window.nowElapsed.text() == "file · 0:01")
+    assert [label(window, f"chip{i}").property("state") for i in range(2)] == ["done", "active"]
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_file_screenshots_in_both_themes(qtbot, qapp, tmp_path, box, clock, wall, mode, video):
+    """Grab the window's own widget in each new state of this task. Into ``T10_SHOTS`` when that names a folder, else
+    into the test's own folder."""
+    folder = Path(os.environ["T10_SHOTS"]) if os.environ.get("T10_SHOTS") else tmp_path
+    folder.mkdir(parents=True, exist_ok=True)
+    theme.apply(qapp, mode)
+    tokens = theme.TOKENS[mode]
+
+    def build(fake, the_box=None):
+        window = MainWindow(fake, the_box or ProgressBox(), [], False, lambda target: None, tmp_path / "home",
+                            tmp_path / "transcripts", lambda: ["python"], clock=clock, wall=wall, poll_ms=3_600_000)
+        qtbot.addWidget(window)
+        window.show()
+        window.resize(1040, 760)
+        QApplication.processEvents()
+        return window
+
+    def save(window, name):
+        QApplication.processEvents()
+        image = window.grab().toImage()
+        path = folder / f"file-{mode}-{name}.png"
+        assert image.save(str(path)), path
+        assert path.stat().st_size > 5000 and (image.width(), image.height()) == (1040, 760)
+        colours = {image.pixelColor(x, y).name() for x in range(0, 1040, 13) for y in range(0, 760, 13)}
+        assert len(colours) >= 6, (mode, name)
+        return image
+
+    def accent_at_border(window, image):
+        point = window.addBox.mapTo(window, QPoint(0, window.addBox.height() // 2))
+        return image.pixelColor(point.x(), point.y()).name()
+
+    fake = FakeLine()
+    dropped = build(fake)
+    drop_on(dropped, file_url(video))
+    dropped.addBox.clearFocus()
+    image = save(dropped, "dropped")
+    assert accent_at_border(dropped, image) == colour_name(tokens["accent"])  # the border really is accent
+
+    fake = FakeLine()
+    fake.seed("", file_path="C:\\Users\\you\\Videos\\Course week 3.mp4", source="file")
+    fake.seed("https://www.facebook.com/watch/?v=1", "ai, n8n", file_path="D:\\Clips\\Lecture 4.mkv", source="file")
+    fake.seed("https://www.youtube.com/watch?v=abc", "motion", title="How I automate onboarding", platform="youtube",
+              again=1)
+    waiting = build(fake)
+    waiting.show_reply(Reply("plain", "Added as number 2: Lecture 4.mkv, with its Facebook link. " + COPY_WORDS))
+    save(waiting, "waiting")
+
+    fake = FakeLine()
+    fake.seed_failed("https://www.facebook.com/watch/?v=2", "download",
+                     "Could not download that video: it was removed or is private.", title="Removed video")
+    fake.seed_failed("", "transcribe", "That file can't be read as video or audio.",
+                     file_path="C:\\Users\\you\\Videos\\notes.txt", source="file")
+    fake.seed_failed("", "transcribe", "File not found: it was moved or deleted after it was added.",
+                     file_path="C:\\Users\\you\\Videos\\gone.mp4", source="file")
+    fake.seed("https://www.facebook.com/watch/?v=2", file_path="C:\\Users\\you\\Videos\\Removed video.mp4", source="file")
+    needs = build(fake)
+    save(needs, "needs-you")
+
+    the_box = ProgressBox()
+    the_box.set(Progress("transcribe", 1000.0, 600, None, 250.0, 600.0, route="file"))
+    the_box.set_info("Course week 3", "other")
+    running = build(FakeLine(), the_box)
+    running.show_reply(Reply("plain", "Filed: Course week 3 (Other site)"))
+    save(running, "now")
