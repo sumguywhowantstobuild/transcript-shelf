@@ -13,6 +13,7 @@ from study_transcriber import resources, theme
 TOKEN_NAMES = {
     "win", "bar", "panel", "hair", "line", "frame", "field", "sel", "text", "muted", "accent", "onAccent",
     "accentText", "accentLine", "danger", "dangerLine", "ok", "warn", "warnLine", "info", "track", "fill", "lead",
+    "chip",
 }
 
 

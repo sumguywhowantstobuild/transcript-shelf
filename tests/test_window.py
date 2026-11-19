@@ -24,7 +24,9 @@ from PySide6.QtWidgets import (
 
 from study_transcriber import progress, theme, ui
 from study_transcriber.progress import Progress, ProgressBox, Reply
-from study_transcriber.window import MainWindow, StartNotice
+from study_transcriber.commit import BackupState
+from study_transcriber.notices import ERROR_NOTE, LastOpen, Notice, Recheck
+from study_transcriber.window import MainWindow
 
 LINK = "https://www.tiktok.com/@someone/video/7001"
 OTHER_LINK = "https://www.youtube.com/watch?v=abc123"
@@ -57,6 +59,7 @@ class FakeLine:
         self.finished = 0
         self.calls: list[tuple] = []
         self.filed_today_asked: list[float | None] = []
+        self.meta: dict[str, str] = {}
         self._next_id = 1
 
     # -- building a state quickly (tests only) --
@@ -202,6 +205,18 @@ class FakeLine:
             day = date.fromtimestamp(time.time() if now is None else now)
             return [f for f in self.filed_rows if date.fromtimestamp(f.filed_at) == day]
 
+    def filed_since(self, at: float) -> int:
+        with self._lock:
+            return sum(1 for f in self.filed_rows if f.filed_at >= at)
+
+    def meta_get(self, key: str) -> str | None:
+        with self._lock:
+            return self.meta.get(key)
+
+    def meta_set(self, key: str, value: str) -> None:
+        with self._lock:
+            self.meta[key] = value
+
 
 @pytest.fixture(autouse=True)
 def look(qapp):
@@ -240,9 +255,10 @@ def repo(tmp_path):
 
 
 def _builder(qtbot, line, box, clock, wall, opened, tmp_path, repo):
-    def build(notices=(), blocked=False, open_outside=None, repo=repo, tags=list, poll_ms=20):
+    def build(notices=(), blocked=False, open_outside=None, repo=repo, tags=list, poll_ms=20, last_open=None,
+              recheck=None):
         window = MainWindow(line, box, list(notices), blocked, open_outside or opened.append, tmp_path / "home", repo,
-                            tags, clock=clock, wall=wall, poll_ms=poll_ms)
+                            tags, clock=clock, wall=wall, poll_ms=poll_ms, last_open=last_open, recheck=recheck)
         qtbot.addWidget(window)
         window.show()
         return window
@@ -286,7 +302,7 @@ def test_window_frame_names_and_words(make):
     window = make()
     assert window.windowTitle() == "Transcriber"
     assert (window.width(), window.height()) == (1040, 760)
-    assert (window.minimumWidth(), window.minimumHeight()) == (720, 520)
+    assert (window.minimumWidth(), window.minimumHeight()) == (400, 520)  # the narrow layout fits down to 400
     assert window.addBox.accessibleName() == "Link or video file"
     # No drop instruction until Task 10 builds the file drop; the accessible name above stays.
     assert window.addBox.placeholderText() == "Paste a link, then tags"
@@ -1337,22 +1353,54 @@ def test_a_pasted_command_is_refused_if_the_list_changed_before_enter(make_fake,
 
 # ---- notices -----------------------------------------------------------------------------------------------------
 
+FFMPEG = Notice("ERROR", "check:ffmpeg", "It reads the sound out of each video.", "Check again", "check_again",
+                title="FFmpeg is not installed", steps=("Install FFmpeg.", "Open Transcriber again."), note=ERROR_NOTE)
+DENO = Notice("WARN", "check:deno", "Deno is not installed. Other sites work as usual.", "Check again", "check_again",
+              title="YouTube links may fail", steps=("Install Deno.",), note="Links still run.")
+RECOVERED = Notice("INFO", "info:0", "Recovered one link.", "Dismiss", "dismiss")
+SETTINGS = Notice("ERROR", "check:settings", "settings.env line 3 has an unknown name FOO", "Check again",
+                  "check_again", title="The settings file has a problem", steps=("Fix line 3.",), note=ERROR_NOTE,
+                  other_label="Open settings file", other="open_settings")
+MON_2140 = time.mktime((2026, 11, 16, 21, 40, 0, 0, 0, -1))  # local time; 16 Nov 2026 is a Monday
+
+
+def notice_frame(window, key) -> QFrame:
+    found = [f for f in window.notices.findChildren(QFrame) if f.property("noticeKey") == key]
+    assert len(found) == 1, key
+    return found[0]
+
+
+def notice_button(window, key, name) -> QPushButton:
+    button = notice_frame(window, key).findChild(QPushButton, name)
+    assert button is not None, (key, name)
+    return button
+
+
+def shown_keys(window) -> list[str]:
+    """The notices' keys, top to bottom as they stand on screen."""
+    QApplication.processEvents()  # let the layout place them first
+    frames = [f for f in window.notices.findChildren(QFrame) if f.property("noticeKey")]
+    return [f.property("noticeKey") for f in sorted(frames, key=lambda f: f.mapTo(window, QPoint(0, 0)).y())]
+
+
 def test_notices_show_under_the_reply_line(make):
-    window = make(notices=[
-        StartNotice("ERROR", "yt-dlp was not found."),
-        StartNotice("WARN", "Deno is not installed."),
-        StartNotice("INFO", "Recovered one link."),
-    ], blocked=True)
-    boxes = window.notices.findChildren(QFrame, "notice")
-    assert [b.property("level") for b in boxes] == ["ERROR", "WARN", "INFO"]
-    assert [label(b, "noticeTag").text() for b in boxes] == ["ERROR", "WARN", "INFO"]
-    assert [label(b, "noticeText").text() for b in boxes] == [
-        "yt-dlp was not found.", "Deno is not installed.", "Recovered one link."]
-    notes = [b.findChild(QLabel, "noticeNote") for b in boxes]
-    assert notes[0].text() == "Links you add or share are kept, and start once this is fixed."
-    assert notes[1] is None and notes[2] is None  # only an ERROR carries the line
+    window = make(notices=[RECOVERED, DENO, FFMPEG], blocked=True)
     assert window.notices.isVisible()
-    assert not window.findChildren(QAbstractButton, "noticeButton")  # no buttons until Task 8
+    assert shown_keys(window) == ["check:deno", "check:ffmpeg", "info:0"]  # boxes first, then the one-line rows
+    ffmpeg = notice_frame(window, "check:ffmpeg")
+    assert ffmpeg.objectName() == "notice" and ffmpeg.property("level") == "ERROR"  # the stacked form
+    assert label(ffmpeg, "noticeTag").text() == "ERROR"
+    assert label(ffmpeg, "noticeTitle").text() == "FFmpeg is not installed."
+    assert label(ffmpeg, "noticeText").text() == "It reads the sound out of each video."
+    assert label(ffmpeg, "noticeNote").text() == ERROR_NOTE
+    assert notice_button(window, "check:ffmpeg", "noticeHow").text() == "How to fix"
+    assert notice_button(window, "check:ffmpeg", "noticeFix").text() == "Check again"
+    recovered = notice_frame(window, "info:0")
+    assert recovered.objectName() == "noticeRow" and recovered.parent().objectName() == "noticeRows"
+    assert label(recovered, "noticeTag").text() == "INFO" and label(recovered, "noticeText").text() == RECOVERED.text
+    assert recovered.findChild(QLabel, "noticeTitle") is None or not recovered.findChild(QLabel, "noticeTitle").text()
+    assert notice_button(window, "info:0", "noticeFix").text() == "Dismiss"
+    assert recovered.findChild(QPushButton, "noticeHow") is None
 
 
 def test_no_notices_leaves_no_gap(make):
@@ -1360,10 +1408,305 @@ def test_no_notices_leaves_no_gap(make):
     assert not window.notices.isVisible()
 
 
+def test_how_to_fix_shows_the_steps_inside_the_notice(make, qtbot):
+    window = make(notices=[FFMPEG], blocked=True)
+    steps = label(notice_frame(window, "check:ffmpeg"), "noticeSteps")
+    assert not steps.isVisible()
+    qtbot.mouseClick(notice_button(window, "check:ffmpeg", "noticeHow"), Qt.MouseButton.LeftButton)
+    assert steps.isVisible() and steps.text() == "1. Install FFmpeg.\n2. Open Transcriber again."
+    window._poll()  # the timer redraws: the notice is the same, so it stays open
+    assert steps.isVisible()
+    qtbot.mouseClick(notice_button(window, "check:ffmpeg", "noticeHow"), Qt.MouseButton.LeftButton)
+    assert not steps.isVisible()
+
+
+def test_check_again_clears_fixed_problem(make_fake, qtbot, fake):
+    fake.seed("https://a/1")
+    fake.seed("https://a/2")
+    answers = [Recheck([FFMPEG], True, None), Recheck([], False, None)]
+    window = make_fake(notices=[RECOVERED, FFMPEG], blocked=True, recheck=lambda: answers.pop(0))
+    wait_for(qtbot, lambda: window.nowDetail.text() == "Waiting for the problem above to be fixed.")
+    qtbot.mouseClick(notice_button(window, "check:ffmpeg", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Still a problem; see the notice."
+    assert shown_keys(window) == ["check:ffmpeg", "info:0"]
+    qtbot.mouseClick(notice_button(window, "check:ffmpeg", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Fixed. 2 waiting links start now."
+    assert shown_keys(window) == ["info:0"]  # what is not checked again (a recovered link) stays until dismissed
+    wait_for(qtbot, lambda: window.nowDetail.text() == "Idle.")
+
+
+@pytest.mark.parametrize("waiting, words", [(0, "Fixed."), (1, "Fixed. 1 waiting link starts now.")])
+def test_check_again_words(make_fake, qtbot, fake, waiting, words):
+    for n in range(waiting):
+        fake.seed(f"https://a/{n}")
+    window = make_fake(notices=[FFMPEG], blocked=True, recheck=lambda: Recheck([], False, None))
+    qtbot.mouseClick(notice_button(window, "check:ffmpeg", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == f"› {words}"
+
+
+def test_check_again_that_fixes_a_warning_only_says_fixed(make_fake, qtbot):
+    window = make_fake(notices=[DENO], recheck=lambda: Recheck([], False, None))
+    qtbot.mouseClick(notice_button(window, "check:deno", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Fixed." and shown_keys(window) == []
+
+
+def test_check_again_learns_the_repo_once_the_settings_read(make_fake, qtbot, repo, opened):
+    known = {"tags": []}
+    window = make_fake(notices=[SETTINGS], blocked=True, repo=None, recheck=lambda: Recheck([], False, repo),
+                       tags=lambda: list(known["tags"]))
+    window.resize(480, 720)
+    wait_for(qtbot, lambda: window.listTabs.isVisible())
+    qtbot.mouseClick(tab(window, "filedTab"), Qt.MouseButton.LeftButton)
+    strip = window.findChild(QFrame, "filedHeaderStrip")
+    assert not window.obsidianButton.isVisibleTo(window) and not strip.isVisible()
+    known["tags"] = ["python"]  # the repo the settings now name has notes with tags
+    qtbot.mouseClick(notice_button(window, "check:settings", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert window.obsidianButton.isVisible() and strip.isVisible()
+    assert window._tags == ["python"]
+
+
+def test_open_settings_file_opens_it_outside(make_fake, qtbot, opened, tmp_path):
+    window = make_fake(notices=[SETTINGS], blocked=True)
+    qtbot.mouseClick(notice_button(window, "check:settings", "noticeOther"), Qt.MouseButton.LeftButton)
+    assert opened == [tmp_path / "home" / "settings.env"]
+
+
+def test_dismiss_clears_the_notice(make_fake, qtbot):
+    window = make_fake(notices=[RECOVERED])
+    qtbot.mouseClick(notice_button(window, "info:0", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert shown_keys(window) == [] and not window.notices.isVisible()
+    assert window.replyLine.text() == "› Dismissed."
+
+
+def test_notices_never_move_add_box(make_fake, qtbot, box):
+    window = make_fake()
+    wait_for(qtbot, lambda: window.nowDetail.text() == "Idle.")
+    QApplication.processEvents()
+    add_at = window.addBox.mapTo(window, QPoint(0, 0))
+    now_at = window.nowPanel.mapTo(window, QPoint(0, 0))
+    window.show_reply(Reply("plain", "a reply"))
+    window.notices.set("check:ffmpeg", FFMPEG)
+    box.set_backup(BackupState("pending", notes=3))
+    box.reply(Reply("plain", "x"))
+    wait_for(qtbot, lambda: "backup" in shown_keys(window))
+    QApplication.processEvents()
+    assert window.addBox.mapTo(window, QPoint(0, 0)) == add_at
+    assert window.nowPanel.mapTo(window, QPoint(0, 0)).y() > now_at.y()  # the notices push Now and the lists down
+    reply_bottom = window.replyRow.mapTo(window, QPoint(0, window.replyRow.height())).y()
+    assert window.notices.mapTo(window, QPoint(0, 0)).y() >= reply_bottom  # under the reply line
+
+
+def test_backup_states_become_notices_with_try_now(make_fake, qtbot, box):
+    window = make_fake()
+    box.set_backup(BackupState("pending", notes=3))
+    wait_for(qtbot, lambda: "backup" in shown_keys(window))
+    row = notice_frame(window, "backup")
+    assert row.objectName() == "noticeRow" and row.property("level") == "WARN"
+    assert label(row, "noticeTitle").text() == "Backup pending."
+    assert label(row, "noticeText").text() == "3 notes wait. Can't reach GitHub; trying again after the next batch."
+    qtbot.mouseClick(notice_button(window, "backup", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert box.take_backup_request() is True
+    assert window.replyLine.text() == "› Trying the backup now."
+    box.set(Progress("download", 1000.0, None))  # a link is running: the try waits for the line to empty
+    wait_for(qtbot, lambda: window.nowChips.isVisible())
+    qtbot.mouseClick(notice_button(window, "backup", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› The backup is tried once the line empties."
+    box.set_backup(BackupState("up_to_date"))
+    wait_for(qtbot, lambda: "backup" not in shown_keys(window))
+    assert window.findChild(QFrame, "sinceBackup").findChild(QLabel, "chipWord").text() == "Backed up"
+
+
+def test_backup_paused_during_merge(make_fake, qtbot, box, repo):
+    window = make_fake()
+    box.set_backup(BackupState("paused", reason="merge"))
+    wait_for(qtbot, lambda: "backup" in shown_keys(window))
+    frame = notice_frame(window, "backup")
+    assert frame.objectName() == "notice"  # How to fix and Check again: the stacked form
+    assert label(frame, "noticeTitle").text() == "Backup paused."
+    assert notice_button(window, "backup", "noticeFix").text() == "Check again"
+    assert str(repo) in label(frame, "noticeSteps").text()
+    assert window.findChild(QFrame, "sinceBackup").findChild(QLabel, "chipWord").text() == "Backup paused"
+
+
+def test_a_branch_name_in_the_pause_notice_is_plain_text(make_fake, qtbot, box):
+    window = make_fake()
+    box.set_backup(BackupState("paused", reason="branch", detail=HOSTILE))
+    wait_for(qtbot, lambda: "backup" in shown_keys(window))
+    text = label(notice_frame(window, "backup"), "noticeText")
+    assert text.textFormat() == Qt.TextFormat.PlainText and HOSTILE in text.text()
+
+
+def test_unstoppable_run_is_an_error_notice(make_fake, qtbot, box):
+    window = make_fake(last_open=LastOpen(MON_2140, "cleanly", NOON))
+    progress.failed_reporter(box)("https://a/1", "download", download_unstoppable())
+    wait_for(qtbot, lambda: "stuck" in shown_keys(window))
+    frame = notice_frame(window, "stuck")
+    assert frame.property("level") == "ERROR" and label(frame, "noticeTitle").text() == "Stuck run."
+    assert label(frame, "noticeText").text() == ("The stuck run could not be stopped. Close this window and open it "
+                                                 "again; if links still fail, restart the laptop.")
+    assert chip(window, "sinceNeedYou") == ("1", "need you")  # an error notice needs you too
+    qtbot.mouseClick(notice_button(window, "stuck", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert "stuck" not in shown_keys(window) and window.replyLine.text() == "› Dismissed."
+    wait_for(qtbot, lambda: chip(window, "sinceNeedYou") == ("0", "need you"))
+
+
+def download_unstoppable() -> str:
+    from study_transcriber import download
+    return download.UNSTOPPABLE_MESSAGE
+
+
+# ---- what happened since the window was last opened ---------------------------------------------------------------
+
+def chip(window, name) -> tuple[str, str]:
+    found = window.findChild(QFrame, name)
+    assert found is not None, name
+    return found.findChild(QLabel, "chipNumber").text(), found.findChild(QLabel, "chipWord").text()
+
+
+def test_since_chips_in_the_heading(make_fake, qtbot, fake, box):
+    fake.seed("https://a/1")
+    fake.seed("https://a/2")
+    fake.seed_failed("https://a/3", "download", "Gone.")
+    fake.filed_rows += [filed(at=MON_2140 - 60, rel="old.md"), filed(at=NOON - 60, rel="new.md")]
+    window = make_fake(last_open=LastOpen(MON_2140, "cleanly", NOON))
+    box.set_backup(BackupState("after_line"))
+    backup = window.findChild(QFrame, "sinceBackup")
+    wait_for(qtbot, lambda: backup.findChild(QLabel, "chipWord").text() == "Backup after the line")
+    assert chip(window, "sinceWaiting") == ("2", "waiting")
+    assert window.findChild(QFrame, "sincePhone") is None or not window.findChild(QFrame, "sincePhone").isVisible()
+    assert chip(window, "sinceFiled") == ("1", "filed")
+    assert chip(window, "sinceNeedYou") == ("1", "need you")
+    assert window.findChild(QFrame, "sinceNeedYou").property("tone") == "danger"
+    assert window.sinceChips.toolTip() == "Since you last opened it (Mon 21:40)"
+    assert backup.toolTip() == "Backup goes out when the line empties" and backup.property("mark") == "clock"
+    heading = window.findChild(QFrame, "heading")
+    assert window.sinceChips.parent() is heading and window.sinceChips.isVisible()
+    assert window.sinceChips.mapTo(heading, QPoint(0, 0)).x() > window.addButton.mapTo(heading, QPoint(0, 0)).x()
+    fake.done(fake.next().id, filed(at=NOON + 1, rel="newest.md"))  # a link files: the count grows
+    wait_for(qtbot, lambda: chip(window, "sinceFiled") == ("2", "filed"))
+    assert chip(window, "sinceWaiting") == ("1", "waiting")
+
+
+def test_since_after_an_unexpected_close(make_fake, qtbot):
+    window = make_fake(last_open=LastOpen(MON_2140, "unexpectedly", NOON))
+    assert window.sinceChips.toolTip() == "Since you last opened it (Mon 21:40 · closed unexpectedly)"
+
+
+def test_no_backup_chip_before_the_worker_says(make_fake, qtbot):
+    window = make_fake()
+    assert not window.findChild(QFrame, "sinceBackup").isVisibleTo(window)
+
+
+def test_a_normal_close_marks_a_clean_close(make, qtbot, line):
+    window = make()
+    window.close()
+    assert line.meta_get("closed_cleanly") == "1"
+
+
+# ---- the narrow window ------------------------------------------------------------------------------------------
+
+def tab(window, name) -> QPushButton:
+    found = window.findChild(QPushButton, name)
+    assert found is not None, name
+    return found
+
+
+def test_narrow_layout_tabs(make_fake, qtbot, fake, box):
+    fake.seed("https://a/1")
+    fake.seed("https://a/2")
+    fake.seed_failed("https://a/3", "download", "Gone.")
+    fake.filed_rows.append(filed())
+    window = make_fake(last_open=LastOpen(MON_2140, "cleanly", NOON))
+    box.set_backup(BackupState("up_to_date"))
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1 and len(rows(window)) == 1
+             and label(window, "sinceBackupText").text() == "Backup up to date")
+    assert not window.listTabs.isVisible() and window.waitingBox.isVisible() and window.needsBox.isVisible()
+    window.resize(480, 720)
+    wait_for(qtbot, lambda: window.listTabs.isVisible())
+    assert [tab(window, n).text() for n in ("needsTab", "waitingTab", "filedTab")] == [
+        "NEEDS YOU 1", "WAITING 2", "FILED 1"]
+    assert tab(window, "needsTab").property("selected") == "true" and tab(window, "needsTab").property("tone") == "danger"
+    assert window.needsBox.isVisible() and not window.waitingBox.isVisible() and not window.filedBox.isVisible()
+    assert not window.needsHeader.text()  # the count is in the tab
+    assert not window.sinceChips.isVisible() and window.sinceLine.isVisible()
+    assert label(window, "sinceLead").text() == "SINCE Mon 21:40"
+    assert label(window, "sinceNeed").text() == "1 needs you"
+    assert label(window, "sinceRest").text() == "· 2 waiting · 1 filed"
+    assert label(window, "sinceBackupText").text() == "Backup up to date"
+    qtbot.mouseClick(tab(window, "waitingTab"), Qt.MouseButton.LeftButton)
+    assert window.waitingBox.isVisible() and not window.needsBox.isVisible()
+    assert tab(window, "waitingTab").property("selected") == "true" and tab(window, "needsTab").property("selected") == "false"
+    window.resize(1040, 760)
+    wait_for(qtbot, lambda: not window.listTabs.isVisible())
+    assert window.waitingBox.isVisible() and window.needsBox.isVisible() and window.filedBox.isVisible()
+    assert window.sinceChips.isVisible() and not window.sinceLine.isVisible()
+    assert window.needsHeader.text() == "NEEDS YOU 1"
+
+
+def test_the_narrow_counts_line_keeps_the_longest_backup_sentence_inside_the_window(make_fake, qtbot, box):
+    window = make_fake(last_open=LastOpen(MON_2140, "unexpectedly", NOON))
+    window.resize(400, 720)
+    box.set_backup(BackupState("paused", reason="branch", detail="scratch"))
+    sentence = label(window, "sinceBackupText")
+    wait_for(qtbot, lambda: window.sinceLine.isVisible() and "back on main" in sentence.text())
+    QApplication.processEvents()
+    inside = window.sinceLine.contentsRect().adjusted(12, 6, -12, -6)
+    for each in ("sinceLead", "sinceNeed", "sinceRest", "sinceBackupText"):
+        shown = label(window, each).geometry()
+        assert shown.left() >= inside.left() and shown.right() <= inside.right() + 1, each
+    # The whole sentence shows: on one line when it fits, else wrapped onto more lines (and the line grows to hold it).
+    natural = sentence.fontMetrics().horizontalAdvance(sentence.text())
+    assert sentence.width() >= natural or sentence.height() > sentence.fontMetrics().height()
+    assert sentence.geometry().bottom() <= window.sinceLine.height()
+
+
+def test_the_flow_line_wraps_a_label_too_long_for_it(qtbot):
+    from study_transcriber.window import _FlowLayout
+
+    host = QWidget()
+    qtbot.addWidget(host)
+    flow = _FlowLayout(host)
+    long = QLabel("Backup paused: nothing is committed until the repo is back on main")
+    long.setWordWrap(True)
+    flow.addWidget(long)
+    one_line = long.fontMetrics().height()
+    item = flow.itemAt(0)
+    assert flow._size(item, 10_000).height() == max(long.heightForWidth(flow._size(item, 10_000).width()), one_line)
+    narrow = flow._size(item, 120)
+    assert narrow.width() == 120 and narrow.height() > one_line  # held to the line's width, on several lines
+
+
+def test_narrow_retry_all_strip_only_with_two_failures(make_fake, qtbot, fake):
+    fake.seed_failed("https://a/1", "download", "Gone.")
+    window = make_fake()
+    window.resize(480, 720)
+    wait_for(qtbot, lambda: window.listTabs.isVisible() and len(needs_rows(window)) == 1)
+    strip = window.findChild(QFrame, "needsHeaderStrip")
+    assert not strip.isVisible()
+    fake.seed_failed("https://a/2", "download", "Gone.")
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 2)
+    assert strip.isVisible() and window.retryAllButton.isVisible() and window.clearAllButton.isVisible()
+    assert not window.waitingBox.findChild(QFrame, "waitingHeaderStrip").isVisible()
+
+
+def test_narrow_now_is_short(make_fake, qtbot, box):
+    window = make_fake()
+    window.resize(480, 720)
+    box.set(Progress("transcribe", 1000.0, 100, at=50.0, of=100.0))
+    box.set_info("A talk", "youtube")
+    wait_for(qtbot, lambda: label(window, "nowLabel").text() == "NOW · TRANSCRIBE")
+    assert not window.nowChips.isVisible() and not window.nowSite.isVisible()
+    assert window.nowTitle.isVisible() and window.nowBar.isVisible()
+    assert window.nowElapsed.text() == "50%" and not window.nowDetail.isVisible()
+    window.resize(1040, 760)
+    wait_for(qtbot, lambda: label(window, "nowLabel").text() == "NOW")
+    assert window.nowChips.isVisible() and window.nowDetail.isVisible()
+
+
 # ---- outside text ------------------------------------------------------------------------------------------------
 
 def test_outside_text_shown_as_plain_text(make_fake, qtbot, box, fake):
-    window_notice = [StartNotice("ERROR", HOSTILE)]
+    window_notice = [Notice("ERROR", "check:x", HOSTILE, "Check again", "check_again", note=ERROR_NOTE)]
     note = Path("C:/notes/a.md")
     fake.seed(HOSTILE + "/w", HOSTILE, title=HOSTILE, platform="tiktok")
     fake.seed_failed(HOSTILE + "/f", "download", HOSTILE, title=HOSTILE)
@@ -1388,7 +1731,10 @@ def test_outside_text_shown_as_plain_text(make_fake, qtbot, box, fake):
     for each in window.findChildren(QAbstractButton):  # buttons draw their text as given; none carries outside text
         assert "<" not in each.text() and each.text() not in (HOSTILE,)
     # The tooltips show the same characters: as a rich-text tooltip they read back as the text itself.
-    tipped = [w for w in window.findChildren(QWidget) if w.toolTip()]
+    # The heading's counts carry the tool's own sentences (since when, the backup's state) as tooltips: no outside
+    # text reaches them, so they are left out of the check that a tooltip repeats a label.
+    own = {"sinceChips", "sinceBackup"}
+    tipped = [w for w in window.findChildren(QWidget) if w.toolTip() and w.objectName() not in own]
     assert len(tipped) >= 9  # now title, reply line, and the title or sub line of each new row at least
     names = {w.objectName() for w in tipped}
     assert {"rowTitle", "rowSub", "rowSite", "rowReason", "filedTitle", "filedMeta"} <= names

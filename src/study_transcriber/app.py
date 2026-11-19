@@ -6,13 +6,16 @@ reaches the window only through the ``ProgressBox`` (``progress.py``); the windo
 worker thread never touches a widget. The worker is a daemon thread, so the process ends with the window.
 
 A problem at start-up never closes the window: links are added and kept, the worker stays off, and the problem shows
-as a notice. The one start-up failure that does end the run is a process that cannot be contained, because a program
-the tool starts could then outlive it.
+as a notice with its fix and "Check again", which runs these checks once more and starts the worker once nothing
+holds links back. The one start-up failure that does end the run is a process that cannot be contained, because a
+program the tool starts could then outlive it.
 """
 
 import os
 import shutil
 import threading
+import time
+from collections.abc import Callable
 from datetime import date
 
 from PySide6.QtCore import Qt
@@ -22,14 +25,15 @@ from study_transcriber import theme
 from study_transcriber.instance import InstanceServer, ask_first_to_show, server_name
 from study_transcriber.linestore import NewerFile, open_line
 from study_transcriber.lock import acquire
+from study_transcriber.notices import Notice, Recheck, read_last_open, startup_notices
 from study_transcriber.proc import contain_self, open_outside
 from study_transcriber.progress import (
     ProgressBox, Reply, failed_reporter, finished_reporter, info_reporter, step_reporter,
 )
 from study_transcriber.repo import existing_tags, repo_problem
-from study_transcriber.settings import SettingsError, home_dir, load_settings
+from study_transcriber.settings import Settings, SettingsError, home_dir, load_settings
 from study_transcriber.startup import check_tools, tools_from
-from study_transcriber.window import MainWindow, StartNotice
+from study_transcriber.window import MainWindow
 from study_transcriber.worker import Context, worker_loop
 
 _TITLE = "Transcriber"
@@ -52,6 +56,65 @@ def _error_box(text: str, more: str = "") -> None:
     box.exec()
 
 
+class _Checks:
+    """The start-up checks, and the worker they let start. Run once at start and again by each Check again: while
+    links are held back every check runs (the settings are read again, so a fixed settings file is seen); once the
+    worker runs, only the warnings are looked at again with the settings it was started with, and a second worker is
+    never started."""
+
+    def __init__(self, home, line, box: ProgressBox, infos: list[str]) -> None:
+        self._home = home
+        self._line = line
+        self._box = box
+        self._infos = infos  # what the start recovered: shown once, never checked again
+        self.settings: Settings | None = None
+        self.running = False
+
+    def run(self, first: bool = False) -> tuple[list[Notice], bool]:
+        """The notices that stand now, and whether links are still held back."""
+        if self.running:
+            warnings = check_tools(self.settings, shutil.which).warnings
+            return startup_notices(None, [], warnings, []), False
+        settings_error = None
+        settings = None
+        try:
+            settings = load_settings(self._home, os.environ)
+        except SettingsError as error:
+            settings_error = str(error)
+        blocking: list[str] = []
+        warnings: list[str] = []
+        if settings is not None:
+            report = check_tools(settings, shutil.which)
+            problem = repo_problem(settings)
+            blocking = report.blocking + ([problem] if problem else [])
+            warnings = report.warnings
+            self.settings = settings
+        found = startup_notices(settings_error, blocking, warnings, self._infos if first else [])
+        held = settings is None or bool(blocking)
+        if not held:
+            self._start_worker(settings)
+        return found, held
+
+    def recheck(self) -> Recheck:
+        found, held = self.run()
+        return Recheck(found, held, self.settings.transcripts if self.settings is not None else None)
+
+    def _start_worker(self, settings: Settings) -> None:
+        box = self._box
+        ctx = Context(settings, tools_from(settings, shutil.which), self._line, date.today, step_reporter(box),
+                      say=box.say, backup=box.set_backup, on_bytes=box.set_bytes, on_progress=box.set_progress,
+                      on_info=info_reporter(box), on_failed=failed_reporter(box),
+                      wants_backup=box.take_backup_request)
+        threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()
+        self.running = True
+
+
+def _tags_of(checks: _Checks) -> Callable[[], list[str]]:
+    def tags() -> list[str]:
+        return existing_tags(checks.settings.transcripts) if checks.settings is not None else []
+    return tags
+
+
 def main_window(argv: list[str] | None = None) -> int:
     """Start the desktop app and run it until the window closes. Returns 0 (also for a second launch that brought
     the first copy to the front) or 1 (a box said why it did not open)."""
@@ -72,42 +135,26 @@ def main_window(argv: list[str] | None = None) -> int:
         return 1
     server = None
     try:
-        notices: list[StartNotice] = []
-        blocking: list[str] = []
-        settings = None
-        try:
-            settings = load_settings(home, os.environ)
-        except SettingsError as error:
-            blocking.append(str(error))
-        warnings: list[str] = []
-        if settings is not None:
-            report = check_tools(settings, shutil.which)
-            problem = repo_problem(settings)
-            blocking = report.blocking + ([problem] if problem else [])
-            warnings = report.warnings
         box = ProgressBox()
         try:
             line, damaged = open_line(home / "line.db")
         except NewerFile:
             _error_box(_NEWER_LINE, _NEWER_LINE_MORE)
             return 1
-        notices += [StartNotice("INFO", text) for text in ([damaged] if damaged else []) + line.recover()]
-        notices += [StartNotice("WARN", text) for text in warnings]
-        notices += [StartNotice("ERROR", text) for text in blocking]  # last, so they are the ones still showing
-        if not blocking:  # links already in the line stay saved and wait for a start that works
-            ctx = Context(settings, tools_from(settings, shutil.which), line, date.today, step_reporter(box),
-                          say=box.say, backup=box.set_backup, on_bytes=box.set_bytes, on_progress=box.set_progress,
-                          on_info=info_reporter(box), on_failed=failed_reporter(box))
-            threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()
-        window = MainWindow(line, box, notices, blocked=bool(blocking), open_outside=open_outside, home=home,
-                            repo=settings.transcripts if settings else None,
-                            tags=(lambda: existing_tags(settings.transcripts)) if settings else list)
+        last_open = read_last_open(line, time.time())  # before anything else can close the window
+        checks = _Checks(home, line, box, ([damaged] if damaged else []) + line.recover())
+        # Links already in the line stay saved and wait for a start that works.
+        notices, blocked = checks.run(first=True)
+        settings = checks.settings
+        window = MainWindow(line, box, notices, blocked=blocked, open_outside=open_outside, home=home,
+                            repo=settings.transcripts if settings else None, tags=_tags_of(checks),
+                            last_open=last_open, recheck=checks.recheck)
         # The lock is held before this listens, and the second copy retries, so the order is safe; it is listened to
         # last because what it calls is the window.
         server = InstanceServer(server_name(), window.bring_to_front)
         server.listen()  # a pipe that cannot be taken is ignored: the window still works
         window.show()
-        if blocking:
+        if blocked:
             window.show_reply(Reply("plain", _STARTED_WITH_PROBLEM))
         application.exec()
         return 0

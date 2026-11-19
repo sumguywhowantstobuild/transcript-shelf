@@ -15,17 +15,21 @@ Every git call is an argument list (no shell) with the notes after ``--``.
 
 import hashlib
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from study_transcriber import rules
 from study_transcriber.proc import Result, run
 from study_transcriber.settings import Settings
 
 PUSH_SECONDS = 60
 _LOCAL_SECONDS = 30  # status, log, rev-parse: local and quick
 _COMMIT_SECONDS = 60  # a commit can run the repo's hooks
-_IN_PROGRESS = ("MERGE_HEAD", "rebase-merge", "rebase-apply")
+_IN_PROGRESS = (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"), ("rebase-apply", "rebase"))
+# A transcript note's path in the repo: one platform folder, then the note (``<platform>/<name>.md``).
+_NOTE_PATH = re.compile("(" + "|".join(rules.PLATFORMS) + r")/[^/]+\.md", re.ASCII)
 # A push that failed for a reason that passes by itself. Anything else (a rejection, a login, a missing
 # repository, a message never seen before) needs a person, so the allow-list is of the transient shapes.
 _NETWORK_SIGNS = ("could not resolve host", "failed to connect", "couldn't connect", "could not connect",
@@ -41,6 +45,9 @@ class FlushResult:
     dropped: list[tuple[str, str]]  # (rel, why) for notes that left the outbox without a commit
     refused: str | None  # why nothing was committed, in plain words; every row is still in the outbox
     unreadable: list[str] = field(default_factory=list)  # notes that could not be read just now; rows kept
+    # Set when the repo's state holds the commit back until a person ends it: ("merge" | "rebase", "") or
+    # ("branch", <the branch's name, "" when not on one>). The window shows it as the backup's pause.
+    paused: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -48,6 +55,18 @@ class PushResult:
     state: str  # "pushed" | "nothing" | "pending" | "needs_you" | "off"
     ahead: int  # local commits that GitHub does not have (after the push, when it worked)
     message: str
+    notes: int = 0  # transcript notes those commits add that GitHub does not have (0 after a push that worked)
+    reason: str = ""  # needs_you only: "no_origin", "address" or "refused"
+
+
+@dataclass(frozen=True)
+class BackupState:
+    """What the window shows about the backup (the heading's chip and, when it needs a person, a notice)."""
+
+    state: str  # "unknown" | "off" | "up_to_date" | "after_line" | "pushing" | "pending" | "needs_you" | "paused"
+    notes: int = 0  # notes GitHub does not have yet, where known
+    reason: str = ""  # needs_you: "no_origin" | "address" | "refused"; paused: "merge" | "rebase" | "branch"
+    detail: str = ""  # paused on another branch: its name
 
 
 def flush_outbox(store, settings: Settings, git: Callable[..., Result] = run) -> FlushResult:
@@ -60,9 +79,9 @@ def flush_outbox(store, settings: Settings, git: Callable[..., Result] = run) ->
     dropped: list[tuple[str, str]] = []
     unreadable: list[str] = []
     try:
-        problem = _state_problem(repo, git)
+        problem, paused = _state_problem(repo, git)
         if problem:
-            return FlushResult([], dropped, f"commit: {problem}")
+            return FlushResult([], dropped, f"commit: {problem}", paused=paused)
         keep: list[str] = []
         for rel, sha256 in pending:
             try:
@@ -98,21 +117,26 @@ def _git(git: Callable[..., Result], repo: Path, args: list[str], timeout: float
     return git(["git", "-C", str(repo), *args], env=env, timeout=timeout)
 
 
-def _state_problem(repo: Path, git: Callable[..., Result]) -> str | None:
-    """Why the repo cannot take a commit right now, or None."""
+def _state_problem(repo: Path, git: Callable[..., Result]) -> tuple[str | None, tuple[str, str] | None]:
+    """Why the repo cannot take a commit right now (None when it can), and, when a person's merge, rebase or other
+    branch is the reason, what that is."""
     top = _git(git, repo, ["rev-parse", "--absolute-git-dir"], _LOCAL_SECONDS)
     if top.code != 0 or not top.out.strip():
-        return f"git could not read the transcripts repo ({_first_line(top.err) or 'no answer'}). The notes are kept."
+        why = _first_line(top.err) or "no answer"
+        return f"git could not read the transcripts repo ({why}). The notes are kept.", None
     gitdir = Path(top.out.strip())
-    if any((gitdir / marker).exists() for marker in _IN_PROGRESS):
-        return ("a merge or rebase is in progress in the transcripts repo. "
-                "The notes are kept and committed after it ends.")
+    for marker, kind in _IN_PROGRESS:
+        if (gitdir / marker).exists():
+            return ("a merge or rebase is in progress in the transcripts repo. "
+                    "The notes are kept and committed after it ends."), (kind, "")
     branch = _git(git, repo, ["symbolic-ref", "--short", "-q", "HEAD"], _LOCAL_SECONDS)
     name = branch.out.strip()
     if branch.code == 0 and name == "main":
-        return None
-    where = f"on branch '{name}'" if branch.code == 0 and name else "not on a branch"
-    return f"the transcripts repo is {where}, not 'main'. The notes are kept and committed once it is back on 'main'."
+        return None, None
+    on = name if branch.code == 0 else ""
+    where = f"on branch '{name}'" if on else "not on a branch"
+    return (f"the transcripts repo is {where}, not 'main'. The notes are kept and committed once it is back on "
+            "'main'."), ("branch", on)
 
 
 def _leaves_outbox(repo: Path, rel: str, sha256: str, git: Callable[..., Result]) -> str | None:
@@ -155,38 +179,44 @@ def _first_line(text: str) -> str:
     return next((line.strip() for line in text.splitlines() if line.strip()), "")
 
 
-def push_backup(settings: Settings, git: Callable[..., Result] = run) -> PushResult:
-    """Send ``main`` to ``origin`` when there is something to send and the address is the expected one."""
+def push_backup(settings: Settings, git: Callable[..., Result] = run,
+                on_sending: Callable[[int], None] | None = None) -> PushResult:
+    """Send ``main`` to ``origin`` when there is something to send and the address is the expected one.
+    ``on_sending`` hears how many notes are going out, just before the push starts."""
     expected = settings.transcripts_remote
     if not expected:
         return PushResult("off", 0, "")
     repo = settings.transcripts
-    ahead = 0
+    ahead = notes = 0
     try:
         ahead = _ahead(repo, git)
+        notes = _notes_ahead(repo, git) if ahead else 0
         # --all: a push goes to every push address of origin, so every one must be the expected address
         address = _git(git, repo, ["remote", "get-url", "--push", "--all", "origin"], _LOCAL_SECONDS)
         if address.code != 0:
             return PushResult("needs_you", ahead, "backup needs you: the transcripts repo has no 'origin' to send "
-                              "to, so nothing was sent. Notes keep saving here.")
+                              "to, so nothing was sent. Notes keep saving here.", notes, "no_origin")
         addresses = address.out.splitlines()
         if not addresses or any(line != expected for line in addresses):
             return PushResult("needs_you", ahead, "backup needs you: the transcripts repo's push address is not "
-                              "the one in TRANSCRIPTS_REMOTE, so nothing was sent. Notes keep saving here.")
+                              "the one in TRANSCRIPTS_REMOTE, so nothing was sent. Notes keep saving here.", notes,
+                              "address")
         if ahead == 0:
             return PushResult("nothing", 0, "")
+        if on_sending is not None:
+            on_sending(notes)
         sent = _git(git, repo, ["push", "origin", "main"], PUSH_SECONDS, {"GCM_INTERACTIVE": "never"})
     except OSError as error:
         reason = _first_line(str(error)) or type(error).__name__
-        return PushResult("pending", ahead, _pending(f"git could not be run: {reason}"))
+        return PushResult("pending", ahead, _pending(f"git could not be run: {reason}"), notes)
     if sent.timed_out:
-        return PushResult("pending", ahead, _pending("it took too long"))
+        return PushResult("pending", ahead, _pending("it took too long"), notes)
     if sent.code == 0:
         return PushResult("pushed", 0, "")
     if any(sign in sent.err.lower() for sign in _NETWORK_SIGNS):
-        return PushResult("pending", ahead, _pending("the network did not answer"))
+        return PushResult("pending", ahead, _pending("the network did not answer"), notes)
     return PushResult("needs_you", ahead, "backup needs you: GitHub did not accept the push. Follow the fix-up "
-                      "steps in how-to.md in the transcripts repo.")
+                      "steps in how-to.md in the transcripts repo.", notes, "refused")
 
 
 def _pending(reason: str) -> str:
@@ -197,10 +227,24 @@ def _pending(reason: str) -> str:
 def _ahead(repo: Path, git: Callable[..., Result]) -> int:
     """How many commits on local ``main`` GitHub does not have. Before anything was ever pushed there is no
     ``origin/main`` here, and then every commit counts. A repo with no ``main`` yet has none."""
-    known = _git(git, repo, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"], _LOCAL_SECONDS)
-    span = "origin/main..main" if known.code == 0 else "main"
-    counted = _git(git, repo, ["rev-list", "--count", span, "--"], _LOCAL_SECONDS)
+    counted = _git(git, repo, ["rev-list", "--count", _span(repo, git), "--"], _LOCAL_SECONDS)
     try:
         return int(counted.out.strip()) if counted.code == 0 else 0
     except ValueError:
         return 0
+
+
+def _span(repo: Path, git: Callable[..., Result]) -> str:
+    """The commits GitHub does not have: after ``origin/main``, or every commit before the first push."""
+    known = _git(git, repo, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"], _LOCAL_SECONDS)
+    return "origin/main..main" if known.code == 0 else "main"
+
+
+def _notes_ahead(repo: Path, git: Callable[..., Result]) -> int:
+    """How many transcript notes the commits GitHub does not have add (files outside the platform folders, such as
+    the README, are not notes). 0 when git cannot say: the count is only words for the window."""
+    listed = _git(git, repo, ["log", "--format=", "--name-only", "--diff-filter=A", "--no-renames", _span(repo, git),
+                              "--"], _LOCAL_SECONDS)
+    if listed.code != 0:
+        return 0
+    return len({path for path in listed.out.splitlines() if _NOTE_PATH.fullmatch(path.strip())})

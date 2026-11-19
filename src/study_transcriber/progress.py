@@ -14,6 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePath
 
+from study_transcriber import captions, download
+from study_transcriber.commit import BackupState
 from study_transcriber.line import Line
 from study_transcriber.linkline import Command, Entry, Refusal, parse_line, tags_from_text
 from study_transcriber.worker import Outcome
@@ -77,19 +79,38 @@ class ProgressBox:
         self._progress: Progress | None = None
         self._info: tuple[str, str] = ("", "")
         self._replies: list[Reply] = []
-        self._backup = 0
+        self._backup = BackupState("unknown")
+        self._backup_wanted = False
+        self._stuck = False
 
-    def set_backup(self, commits: int) -> None:
-        """How many commits GitHub does not have yet (0 clears the standing line)."""
+    def set_backup(self, state: BackupState) -> None:
+        """The backup's state, as the worker last found it."""
         with self._lock:
-            self._backup = commits
+            self._backup = state
 
-    def backup_notice(self) -> str:
+    def backup(self) -> BackupState:
         with self._lock:
-            commits = self._backup
-        if commits <= 0:
-            return ""
-        return f"backup pending: {commits} commit{'' if commits == 1 else 's'}"
+            return self._backup
+
+    def request_backup(self) -> None:
+        """The window's Try now. However often it is pressed before the worker looks, it is one try."""
+        with self._lock:
+            self._backup_wanted = True
+
+    def take_backup_request(self) -> bool:
+        with self._lock:
+            wanted, self._backup_wanted = self._backup_wanted, False
+            return wanted
+
+    def set_stuck(self) -> None:
+        """A run could not be stopped: the window shows it as an error notice."""
+        with self._lock:
+            self._stuck = True
+
+    def take_stuck(self) -> bool:
+        with self._lock:
+            stuck, self._stuck = self._stuck, False
+            return stuck
 
     def set(self, progress: Progress | None) -> None:
         """The step on show. None (a link ended) also clears its title and site."""
@@ -169,7 +190,14 @@ def finished_reporter(box: ProgressBox) -> Callable[[Outcome | None], None]:
 def failed_reporter(box: ProgressBox) -> Callable[[str, str, str], None]:
     def failed(url: str, step: str, message: str) -> None:
         box.reply(Reply("bad", f"Not filed ({step}): {message} It's under Needs you."))
+        if is_unstoppable(message):
+            box.set_stuck()
     return failed
+
+
+def is_unstoppable(message: str) -> bool:
+    """A failure whose run could not be stopped (its program may still be running), known by the tool's own words."""
+    return message.startswith((captions.UNSTOPPABLE_MESSAGE, download.UNSTOPPABLE_MESSAGE))
 
 
 def info_reporter(box: ProgressBox) -> Callable[[str, str], None]:

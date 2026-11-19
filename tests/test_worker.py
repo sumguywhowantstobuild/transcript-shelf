@@ -837,12 +837,12 @@ def test_one_commit_per_empty_line(ctx, line, repo, ids_from_urls):
     assert git(repo, "status", "--porcelain").stdout == ""
 
 
-def test_retried_when_line_empties_after_only_failures(ctx, line, repo, ids_from_urls, said, monkeypatch):
+def test_retried_when_line_empties_after_only_failures(ctx, line, repo, ids_from_urls, backup_counts, monkeypatch):
     monkeypatch.setenv("FAKE_YTDLP_FAIL_FOR", "bad")
     git(repo, "checkout", "-q", "-b", "scratch")
     line.add(link_for("one"), "")
     finish = run_worker(ctx)
-    wait_for(lambda: bool(said))  # the line emptied and the commit was refused
+    wait_for(lambda: paused(backup_counts))  # the line emptied and the commit waited
     assert [row[0] for row in line.outbox_pending()] == [note_for("one")]
     git(repo, "checkout", "-q", "main")
     line.add(link_for("bad"), "")  # the next batch is only a failure
@@ -852,7 +852,14 @@ def test_retried_when_line_empties_after_only_failures(ctx, line, repo, ids_from
     assert line.snapshot().failed[0].url.endswith("/bad")
 
 
-def test_refusal_keeps_outbox_and_message_once(ctx, line, repo, ids_from_urls, said, monkeypatch):
+def paused(states) -> bool:
+    return bool(states) and states[-1].state == "paused"
+
+
+def test_a_pause_keeps_the_outbox_and_is_a_state_not_a_message(ctx, line, repo, ids_from_urls, said,
+                                                               backup_counts, monkeypatch):
+    """Another branch (or a merge) holds the commit back: the window is told it as the backup's state, which it shows
+    as a notice, so the reply line is not used for it."""
     flushes = []
     real = worker.flush_outbox
 
@@ -865,20 +872,48 @@ def test_refusal_keeps_outbox_and_message_once(ctx, line, repo, ids_from_urls, s
     git(repo, "checkout", "-q", "-b", "scratch")
     line.add(link_for("one"), "")
     finish = run_worker(ctx)
+    wait_for(lambda: len(flushes) == 1 and paused(backup_counts))
+    assert backup_counts[-1] == commit.BackupState("paused", reason="branch", detail="scratch")
+    assert len(line.outbox_pending()) == 1 and said == []
+    git(repo, "checkout", "-q", "main")
+    line.add(link_for("two"), "")
+    wait_for(lambda: line.outbox_pending() == [] and not paused(backup_counts))
+    finish()
+    assert backup_counts[-1].state == "off"  # no backup address in this test: nothing is ever pushed
+
+
+def test_refusal_keeps_outbox_and_message_once(ctx, line, repo, ids_from_urls, said, monkeypatch):
+    flushes = []
+    real = worker.flush_outbox
+    hook = {"says": "no"}
+
+    def counted(*args, **kwargs):
+        result = real(*args, **kwargs)
+        flushes.append(result)
+        return result
+
+    def hooked(cmd, **kwargs):  # the repo's commit hook refuses while ``hook["says"]`` is set
+        if "commit" in cmd and hook["says"]:
+            return Result(1, "", f"error: pre-commit hook said {hook['says']}")
+        return run(cmd, **kwargs)
+
+    monkeypatch.setattr(worker, "flush_outbox", counted)
+    line.add(link_for("one"), "")
+    finish = run_worker(replace(ctx, git=hooked))
     wait_for(lambda: len(flushes) == 1 and line.snapshot().done == 1)  # none at start: the outbox was empty
     line.add(link_for("two"), "")
     wait_for(lambda: len(flushes) == 2 and line.snapshot().done == 2)
     time.sleep(0.3)  # the worker tells the window right after the flush returns
     assert len(line.outbox_pending()) == 2
-    assert len(said) == 1 and said[0].startswith("commit: ") and "scratch" in said[0]  # told once, not per flush
-    git(repo, "checkout", "-q", "main")
+    assert len(said) == 1 and said[0].startswith("commit: ") and "said no" in said[0]  # told once, not per flush
+    hook["says"] = ""
     line.add(link_for("three"), "")
     wait_for(lambda: line.outbox_pending() == [])
-    git(repo, "checkout", "-q", "-b", "scratch2")
+    hook["says"] = "not now"
     line.add(link_for("four"), "")
     wait_for(lambda: len(said) == 2)  # a flush that succeeded, then a refusal again: told again
     finish()
-    assert "scratch2" in said[1] and len(line.outbox_pending()) == 1
+    assert "not now" in said[1] and len(line.outbox_pending()) == 1
 
 
 def test_retried_at_start(ctx, line, repo):
@@ -916,7 +951,30 @@ def test_push_after_flush(pushing, line, repo, bare, ids_from_urls, backup_count
     wait_for(lambda: line.snapshot().done == 1 and line.outbox_pending() == [] and in_sync(repo, bare))
     finish()
     assert git(bare, "log", "-1", "--format=%s", "main").stdout.strip() == "transcripts: file 1 videos"
-    assert backup_counts[-1] == 0
+    assert backup_counts[-1] == commit.BackupState("up_to_date")
+
+
+def states(reported) -> list[str]:
+    """The backup states in the order reported, with repeats run together."""
+    names: list[str] = []
+    for each in reported:
+        if not names or names[-1] != each.state:
+            names.append(each.state)
+    return names
+
+
+def test_the_backup_states_follow_the_batches(pushing, line, repo, bare, ids_from_urls, backup_counts):
+    """At start the earlier commits go out; a filed note then waits for the line to empty, goes out with its count,
+    and the backup is up to date again."""
+    finish = run_worker(pushing)
+    wait_for(lambda: in_sync(repo, bare) and backup_counts and backup_counts[-1].state == "up_to_date")
+    line.add(link_for("one"), "")
+    wait_for(lambda: line.snapshot().done == 1 and line.outbox_pending() == [] and in_sync(repo, bare)
+             and backup_counts[-1].state == "up_to_date")
+    finish()
+    assert states(backup_counts) == ["pushing", "up_to_date", "after_line", "pushing", "up_to_date"]
+    sent = [each for each in backup_counts if each.state == "pushing"]
+    assert sent[-1].notes == 1
 
 
 def test_push_at_start_when_ahead_with_empty_outbox(pushing, line, repo, bare, backup_counts):
@@ -928,7 +986,7 @@ def test_push_at_start_when_ahead_with_empty_outbox(pushing, line, repo, bare, b
     wait_for(lambda: in_sync(repo, bare))
     finish()
     assert git(bare, "log", "-1", "--format=%s", "main").stdout.strip() == "session work"
-    assert backup_counts[-1] == 0
+    assert backup_counts[-1] == commit.BackupState("up_to_date")
 
 
 def test_no_remote_setting_never_pushes_from_the_worker(ctx, line, repo, bare, ids_from_urls):
@@ -951,8 +1009,55 @@ def test_a_failing_push_never_stops_the_worker_or_loses_a_commit(pushing, line, 
     wait_for(lambda: line.outbox_pending() == [] and offline.pushes() >= 3 and line.snapshot().done == 2)
     finish()
     assert subjects(repo)[:2] == ["transcripts: file 1 videos"] * 2
-    assert backup_counts[-1] == 3  # the first commit and both batches are not on GitHub yet
-    assert len(said) == 1 and said[0].startswith("backup: ")  # told once, not at every push
+    assert backup_counts[-1] == commit.BackupState("pending", notes=2)  # both batches' notes are not on GitHub yet
+    assert said == []  # the window shows it as a notice, not on the reply line
+
+
+def test_try_now_pushes_once_the_line_is_idle_and_says_how_it_went(pushing, line, repo, bare, ids_from_urls, said,
+                                                                    backup_counts):
+    network = {"up": False}
+    offline = CountingGit(lambda cmd, kw: None if network["up"] or "push" not in cmd else Result(
+        128, "", "fatal: unable to access 'https://x/': Could not resolve host: github.com"))
+    asked = threading.Event()
+
+    def wants() -> bool:  # the box's request: taken once
+        if asked.is_set():
+            asked.clear()
+            return True
+        return False
+
+    line.add(link_for("one"), "")
+    finish = run_worker(replace(pushing, git=offline, wants_backup=wants))
+    wait_for(lambda: line.outbox_pending() == [] and backup_counts and backup_counts[-1].state == "pending")
+    asked.set()  # Try now, still offline
+    wait_for(lambda: not asked.is_set() and len(said) == 1)
+    assert said[0] == "The backup still waits; see the notice." and backup_counts[-1].state == "pending"
+    network["up"] = True
+    asked.set()
+    wait_for(lambda: len(said) == 2)
+    finish()
+    assert said[1] == "Backup: 1 note pushed" and in_sync(repo, bare) and backup_counts[-1].state == "up_to_date"
+
+
+def test_a_push_that_blows_up_after_it_started_is_not_left_saying_backing_up(pushing, backup_counts, monkeypatch):
+    def broken(settings, git, on_sending=None):
+        on_sending(2)
+        raise RuntimeError("git exploded")
+
+    monkeypatch.setattr(worker, "push_backup", broken)
+    backup = worker._Backup(pushing)
+    backup.settle(at_start=True)
+    assert [each.state for each in backup_counts] == ["pushing", "unknown"]  # back to what it was before
+
+
+def test_a_push_that_needs_you_says_why_in_its_state(pushing, line, repo, ids_from_urls, backup_counts):
+    refused = CountingGit(lambda cmd, kw: Result(1, "", "remote: Invalid username or password.")
+                          if "push" in cmd else None)
+    line.add(link_for("one"), "")
+    finish = run_worker(replace(pushing, git=refused))
+    wait_for(lambda: line.outbox_pending() == [] and refused.pushes() >= 2)
+    finish()
+    assert backup_counts[-1] == commit.BackupState("needs_you", notes=1, reason="refused")
 
 
 def test_hanging_git_stopped_at_limit_and_the_worker_carries_on(pushing, line, repo, ids_from_urls, said,

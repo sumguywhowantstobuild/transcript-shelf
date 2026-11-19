@@ -1,6 +1,7 @@
 """The look: dark graphite with amber (the default) and the light palette A "Crisp", IBM Plex Sans and Mono.
 
-``TOKENS`` holds every colour by the design's own names; ``apply`` sets the palette and one style sheet built from
+``TOKENS`` holds every colour by the design's own names (``chip``, the heading's count chips, is the bar's own colour in
+dark, as drawn with no fill, and white in light, as palette A draws them); ``apply`` sets the palette and one style sheet built from
 them. Fonts are set in code where a widget needs a size, a weight or letter-spacing (a style sheet has no
 letter-spacing), through ``sans`` and ``mono``, so a missing Plex file falls back to Segoe UI or Consolas.
 """
@@ -19,14 +20,14 @@ TOKENS: dict[str, dict[str, str]] = {
         "frame": "#30343B", "field": "#0F1114", "sel": "#2A2418", "text": "#E4E6EA", "muted": "#9399A3",
         "accent": "#F2A93B", "onAccent": "#1A1205", "accentText": "#F2B65A", "accentLine": "#6B5126",
         "danger": "#FF8577", "dangerLine": "#6B3A35", "ok": "#7BC9A1", "warn": "#F2B65A", "warnLine": "#6B5126",
-        "info": "#8DB7F0", "track": "#2C3036", "fill": "#F2A93B", "lead": "#E4E6EA",
+        "info": "#8DB7F0", "track": "#2C3036", "fill": "#F2A93B", "lead": "#E4E6EA", "chip": "#1C1F24",
     },
     "light": {
         "win": "#FFFFFF", "bar": "#F3F4F6", "panel": "#F6F7F9", "hair": "#E3E6EA", "line": "#CDD2D8",
         "frame": "#C3C8CF", "field": "#FFFFFF", "sel": "#FCEFD9", "text": "#16181D", "muted": "#59606A",
         "accent": "#E8A23A", "onAccent": "#1A1205", "accentText": "#8A4B00", "accentLine": "#E2BC80",
         "danger": "#B42318", "dangerLine": "#F0C2BD", "ok": "#1F7046", "warn": "#8A4B00", "warnLine": "#E2BC80",
-        "info": "#1F5FA8", "track": "#E3E6EA", "fill": "#B06A00", "lead": "#16181D",
+        "info": "#1F5FA8", "track": "#E3E6EA", "fill": "#B06A00", "lead": "#16181D", "chip": "#FFFFFF",
     },
 }
 
@@ -52,6 +53,16 @@ QPushButton#addButton { background: $accent; color: $onAccent; border: 1px solid
 QPushButton#addButton:focus { border: 1px solid $text; }
 QPushButton#addButton:pressed { background: $accentText; border: 1px solid $accentText; }
 
+QFrame[role="countChip"] { background: $chip; border: 1px solid $hair; border-radius: 4px; }
+QFrame[role="countChip"][tone="danger"] { border: 1px solid $dangerLine; }
+QLabel#chipNumber { color: $text; }
+QLabel#chipNumber[tone="danger"] { color: $danger; }
+QLabel#chipNumber[tone="quiet"] { color: $muted; }
+QLabel#chipWord { color: $muted; }
+QFrame#sinceLine { background: transparent; border: 0; border-bottom: 1px solid $hair; }
+QLabel#sinceLead, QLabel#sinceRest, QLabel#sinceBackupText, QLabel#sinceNeed { color: $muted; }
+QLabel#sinceNeed[tone="danger"] { color: $danger; }
+
 QFrame#replyRow { background: transparent; border: 0; border-bottom: 1px solid $hair; }
 QLabel#replyLine { color: $muted; }
 QLabel#replyLine[kind="ok"] { color: $text; }
@@ -60,6 +71,9 @@ QLabel#replyLine[kind="bad"] { color: $danger; }
 QPushButton[role="outlined"] { background: transparent; color: $text; border: 1px solid $line; border-radius: 3px;
                                padding: 0 10px; }
 QPushButton[role="outlined"][tone="accent"] { color: $accentText; border: 1px solid $accentLine; }
+QPushButton[role="outlined"][level="ERROR"] { color: $danger; border: 1px solid $dangerLine; }
+QPushButton[role="outlined"][level="WARN"] { color: $warn; border: 1px solid $warnLine; }
+QPushButton[role="outlined"]:checked { background: $sel; }
 QPushButton[role="outlined"]:hover { border: 1px solid $text; }
 QPushButton[role="outlined"]:focus { border: 1px solid $accentText; }
 QPushButton[role="outlined"]:pressed { background: $sel; }
@@ -69,14 +83,23 @@ QPushButton[role="link"] { background: transparent; color: $text; border: 1px so
 QPushButton[role="link"][tone="accent"] { color: $accentText; }
 QPushButton[role="link"]:focus { border: 1px solid $accentText; }
 
-QFrame#notice { background: transparent; border: 1px solid $line; border-radius: 6px; }
+QFrame#notice { background: transparent; border: 1px solid $hair; border-radius: 6px; }
 QFrame#notice[level="ERROR"] { border: 1px solid $dangerLine; }
 QFrame#notice[level="WARN"] { border: 1px solid $warnLine; }
+QFrame#noticeRows { background: transparent; border: 1px solid $hair; border-radius: 6px; }
+QFrame#noticeRow { background: transparent; border: 0; border-bottom: 1px solid $hair; }
+QFrame#noticeRow[last="true"] { border-bottom: 0; }
 QLabel#noticeTag { color: $info; }
 QLabel#noticeTag[level="ERROR"] { color: $danger; }
 QLabel#noticeTag[level="WARN"] { color: $warn; }
-QLabel#noticeText { color: $text; }
+QLabel#noticeTitle, QLabel#noticeText, QLabel#noticeSteps { color: $text; }
 QLabel#noticeNote { color: $muted; }
+
+QPushButton[role="tab"] { background: transparent; color: $muted; border: 0; border-bottom: 2px solid $hair;
+                          padding: 0 4px; }
+QPushButton[role="tab"][tone="danger"] { color: $danger; }
+QPushButton[role="tab"][selected="true"] { border-bottom: 2px solid $accent; }
+QPushButton[role="tab"]:focus { background: $sel; }
 
 QFrame#nowPanel { background: $panel; border: 1px solid $hair; border-radius: 6px; }
 QLabel#nowLabel { color: $accentText; }

@@ -7,7 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from study_transcriber import progress
+from study_transcriber import captions, download, progress
+from study_transcriber.commit import BackupState
 from study_transcriber.progress import (
     CHIPS, CHIPS_FOR, IDLE, IDLE_BLOCKED, STEP_TAGS, Board, NowView, Progress, ProgressBox, Reply, add_reply, age_text,
     blocks, board, clear_all_reply, clear_reply, clock_text, failed_reporter, finished_reporter, info_reporter,
@@ -100,15 +101,31 @@ def test_the_box_keeps_the_byte_count_only_while_a_download_is_the_step():
     assert box.get() == Progress("transcribe", 9.0, 84)
 
 
-def test_the_box_holds_the_backup_count_and_words_it():
+def test_the_box_holds_the_backup_state():
     box = ProgressBox()
-    assert box.backup_notice() == ""
-    box.set_backup(3)
-    assert box.backup_notice() == "backup pending: 3 commits"
-    box.set_backup(1)
-    assert box.backup_notice() == "backup pending: 1 commit"
-    box.set_backup(0)
-    assert box.backup_notice() == ""
+    assert box.backup() == BackupState("unknown")
+    box.set_backup(BackupState("pending", notes=3))
+    assert box.backup() == BackupState("pending", notes=3)
+
+
+def test_the_box_takes_a_backup_request_once():
+    box = ProgressBox()
+    assert box.take_backup_request() is False
+    box.request_backup()
+    box.request_backup()  # pressed twice before the worker looked: still one try
+    assert box.take_backup_request() is True
+    assert box.take_backup_request() is False
+
+
+def test_a_run_that_could_not_be_stopped_is_flagged_once_for_the_window():
+    box = ProgressBox()
+    failed = failed_reporter(box)
+    failed("https://x/1", "download", "The site changed how it hands out videos.")
+    assert box.take_stuck() is False
+    failed("https://x/2", "transcribe", f"{captions.UNSTOPPABLE_MESSAGE} The audio is kept.")
+    assert box.take_stuck() is True and box.take_stuck() is False
+    failed("https://x/3", "download", download.UNSTOPPABLE_MESSAGE)
+    assert box.take_stuck() is True
 
 
 def test_the_box_info_is_title_and_site_and_cleared_when_the_step_clears():

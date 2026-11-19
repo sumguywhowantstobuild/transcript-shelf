@@ -25,7 +25,7 @@ from pathlib import Path
 from study_transcriber import net
 from study_transcriber.captions import transcribe
 from study_transcriber.checker import check_note, inside
-from study_transcriber.commit import flush_outbox, push_backup
+from study_transcriber.commit import BackupState, flush_outbox, push_backup
 from study_transcriber.download import (
     NoVideo, StepFailed, VideoInfo, check_length, fetch_info, probe_duration, update_ytdlp,
 )
@@ -47,6 +47,10 @@ def _ignore(*args) -> None:
     pass
 
 
+def _never() -> bool:
+    return False
+
+
 @dataclass(frozen=True)
 class Context:
     settings: Settings
@@ -55,7 +59,8 @@ class Context:
     today: Callable[[], date]
     on_step: Callable[[str, int | None], None]  # the step now starting, and the video's seconds when known
     say: Callable[[str], None] = _ignore  # a message for the window, shown once
-    backup: Callable[[int], None] = _ignore  # commits GitHub does not have yet, after each push attempt
+    backup: Callable[[BackupState], None] = _ignore  # the backup's state, each time it changes
+    wants_backup: Callable[[], bool] = _never  # the window's "Try now": True once per press, taken when idle
     git: Callable[..., Result] = run  # replaced in tests
     on_bytes: Callable[[int], None] = _ignore  # bytes the download has fetched so far, each time it grows
     on_progress: Callable[[float, float], None] = _ignore  # how far through the audio the engine is, and its length
@@ -268,39 +273,89 @@ def _unreadable_words(rels: list[str]) -> str | None:
     return f"commit: {names} could not be read just now, so it is kept and will be committed once it can be."
 
 
+_PUSHED = {"pushed": "up_to_date", "nothing": "up_to_date", "off": "off", "pending": "pending",
+           "needs_you": "needs_you"}
+_STILL_WAITS = "The backup still waits; see the notice."
+
+
 class _Backup:
-    """Commits the filed notes and pushes them, and tells the window about what went wrong once until it changes
-    or a later attempt works. Nothing here may stop the worker: a commit that is refused leaves the notes in the
-    outbox, and a push that fails leaves the commits in the repo."""
+    """Commits the filed notes and pushes them, and tells the window the backup's state each time it changes (the
+    window shows a pause, a push that waits for the network or one that needs a person as a notice). Other problems
+    are said once until they change or a later attempt works. Nothing here may stop the worker: a commit that is
+    refused leaves the notes in the outbox, and a push that fails leaves the commits in the repo."""
 
     def __init__(self, ctx: Context) -> None:
         self._ctx = ctx
         self._told: dict[str, str | None] = {"commit": None, "push": None, "read": None}
+        self._state = BackupState("unknown")
 
-    def settle(self, at_start: bool = False) -> None:
-        """Commit what the outbox holds, then push after a commit that worked and once at start."""
+    def settle(self, at_start: bool = False, asked: bool = False) -> None:
+        """Commit what the outbox holds, then push after a commit that worked and once at start. ``asked`` is the
+        window's Try now: it pushes like a start does and says how it went."""
         ctx = self._ctx
         committed = False
+        paused = None
+        looked = False  # the repo's state was read this time (an error leaves a pause standing as it was)
         try:
             if ctx.line.outbox_pending():
                 result = flush_outbox(ctx.line, ctx.settings, ctx.git)
                 for rel, why in result.dropped:
                     ctx.say(f"commit: {rel} was not committed ({why}).")
-                self._tell("commit", result.refused)
+                paused = result.paused
+                self._tell("commit", None if paused else result.refused)  # a pause is shown as a notice instead
                 self._tell("read", _unreadable_words(result.unreadable))
                 committed = bool(result.committed)
+            looked = True
         except Exception as error:
             self._tell("commit", f"commit: something unexpected went wrong ({type(error).__name__}). "
                        "The notes are kept.")
-        if not (committed or at_start):
+        if paused is not None:
+            self._report(BackupState("paused", reason=paused[0], detail=paused[1]))
+            if asked:
+                ctx.say(_STILL_WAITS)
             return
+        if looked and self._state.state == "paused":  # the merge or branch has ended: the push's answer shows next
+            self._report(BackupState("after_line"))
+        if not (committed or at_start or asked):
+            return
+        sending = {"notes": 0}
+        before = self._state
+
+        def going_out(notes: int) -> None:
+            sending["notes"] = notes
+            self._report(BackupState("pushing", notes))
+
         try:
-            pushed = push_backup(ctx.settings, ctx.git)
-            ctx.backup(pushed.ahead)
-            self._tell("push", pushed.message or None)
+            pushed = push_backup(ctx.settings, ctx.git, on_sending=going_out)
         except Exception as error:
+            self._report(before)  # not left saying "Backing up" after a push that never answered
             self._tell("push", f"backup: something unexpected went wrong ({type(error).__name__}). "
                        "The commits stay on this laptop.")
+            if asked:
+                ctx.say(_STILL_WAITS)
+            return
+        self._tell("push", None)  # pending and needs-you are the window's notice now, not a message
+        self._report(BackupState(_PUSHED.get(pushed.state, "pending"), pushed.notes, pushed.reason))
+        if asked:
+            if pushed.state == "pushed":
+                notes = sending["notes"]
+                ctx.say(f"Backup: {notes} note{'' if notes == 1 else 's'} pushed")
+            elif pushed.state == "nothing":
+                ctx.say("Backup up to date.")
+            elif pushed.state == "off":
+                ctx.say("There is no backup address in the settings, so nothing is pushed.")
+            else:
+                ctx.say(_STILL_WAITS)
+
+    def filed(self) -> None:
+        """A link ended: a note it filed waits for the line to empty before it goes out."""
+        if self._state.state in ("unknown", "up_to_date") and self._ctx.line.outbox_pending():
+            self._report(BackupState("after_line"))
+
+    def _report(self, state: BackupState) -> None:
+        if state != self._state:
+            self._state = state
+            self._ctx.backup(state)
 
     def _tell(self, kind: str, message: str | None) -> None:
         if message != self._told[kind] and message is not None:
@@ -321,8 +376,14 @@ def worker_loop(ctx: Context, finished: Callable[[Outcome | None], None], sleep=
     while stop is None or not stop.is_set():
         if work_one(ctx, finished):
             busy = True
+            try:
+                backup.filed()
+            except Exception:  # only the chip's words: never a reason to stop taking links
+                pass
             continue
         if busy:
             busy = False
             backup.settle()
+        elif ctx.wants_backup():
+            backup.settle(asked=True)
         sleep(_IDLE_SECONDS)

@@ -16,7 +16,9 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QMessageBox
 
 from study_transcriber import app
+from study_transcriber.commit import BackupState
 from study_transcriber.linestore import open_line
+from study_transcriber.notices import LastOpen, Recheck
 from study_transcriber.progress import Reply, add_reply
 from study_transcriber.startup import StartupReport
 
@@ -50,17 +52,6 @@ class FakeWindow:
 
     def show_reply(self, reply):
         self.replies.append(reply)
-
-
-class FakeNotice:
-    def __init__(self, level, text):
-        self.level, self.text = level, text
-
-    def __eq__(self, other):
-        return (self.level, self.text) == (other.level, other.text)
-
-    def __repr__(self):
-        return f"{self.level}: {self.text}"
 
 
 class Recorder:
@@ -106,7 +97,6 @@ def start(qapp, tmp_path, monkeypatch):
 
     monkeypatch.setattr(app, "worker_loop", run_worker)
     monkeypatch.setattr(app, "MainWindow", FakeWindow)
-    monkeypatch.setattr(app, "StartNotice", FakeNotice)
     monkeypatch.setattr(app, "theme", types.SimpleNamespace(
         apply=lambda application, mode="dark": seen.themes.append((application, mode)) or mode))
     seen.qapp = qapp
@@ -163,6 +153,20 @@ def spawn(*args) -> subprocess.Popen:
                             stderr=subprocess.PIPE, text=True)
 
 
+def read_line(helper: subprocess.Popen, seconds: float = 15.0) -> str:
+    """One line a helper prints, or a failed test once ``seconds`` pass with none: a helper that stalls is ended
+    (which ends the read), so the test run never waits on it for ever."""
+    got: list[str] = []
+    reader = threading.Thread(target=lambda: got.append(helper.stdout.readline()), daemon=True)
+    reader.start()
+    reader.join(seconds)
+    if reader.is_alive():
+        helper.kill()
+        reader.join(5)
+        pytest.fail(f"the helper printed nothing for {seconds:g} s")
+    return got[0]
+
+
 def stop(helper: subprocess.Popen) -> str:
     """End a helper and return what it printed."""
     helper.kill()
@@ -177,7 +181,7 @@ def stop(helper: subprocess.Popen) -> str:
 def holder(tmp_path):
     """A child process holding the tool lock on tmp_path (and listening on nothing)."""
     helper = spawn(HOLD_LOCK, tmp_path)
-    assert helper.stdout.readline().strip() == "locked"
+    assert read_line(helper).strip() == "locked"
     yield helper
     stop(helper)
 
@@ -238,9 +242,9 @@ def test_second_launch_sends_show_and_exits(start, qapp, monkeypatch, tmp_path):
     monkeypatch.setattr(app, "server_name", lambda: name)
     first = spawn(FAKE_FIRST_COPY, tmp_path, name)
     try:
-        assert first.stdout.readline().strip() == "ready"
+        assert read_line(first).strip() == "ready"
         assert app.main_window([]) == 0  # no event loop was started: it returned by itself
-        assert first.stdout.readline().strip() == "show"  # the first copy was told once
+        assert read_line(first).strip() == "show"  # the first copy was told once
     finally:
         printed = stop(first)
     assert printed.split() == []  # and not a second time
@@ -319,12 +323,63 @@ def test_the_worker_reports_through_the_box_the_window_reads(start, qapp):
     ctx.on_progress(12.5, 60.0)
     assert box.get().at == 12.5 and box.get().of == 60.0
     ctx.say("commit: refused")
-    ctx.backup(4)
+    ctx.backup(BackupState("pending", notes=4))
     ctx.on_failed("https://a", "download", "Could not download that link.")
     assert box.take_replies() == [Reply("plain", "commit: refused"), Reply(
         "bad", "Not filed (download): Could not download that link. It's under Needs you.")]
-    assert box.backup_notice() == "backup pending: 4 commits"
+    assert box.backup() == BackupState("pending", notes=4)
     assert isinstance(box.get(), Progress)
+    assert ctx.wants_backup() is False
+    box.request_backup()  # the window's Try now reaches the worker through the box
+    assert ctx.wants_backup() is True and ctx.wants_backup() is False
+
+
+# -- what happened since last time, and Check again ------------------------------------------------------------
+
+
+def test_the_last_open_is_read_at_open_and_given_to_the_window(start, qapp, tmp_path):
+    assert run(qapp) == 0
+    first = start.window.kwargs["last_open"]
+    assert isinstance(first, LastOpen) and first.at is None and first.closed == ""
+    FakeWindow.instances = []
+    assert run(qapp) == 0  # the fake window never closed cleanly: this open says so
+    second = start.window.kwargs["last_open"]
+    assert second.at == pytest.approx(first.opened_now) and second.closed == "unexpectedly"
+
+
+def test_check_again_starts_the_worker_once_the_problem_is_fixed(start, qapp, monkeypatch, tmp_path):
+    report = {"blocking": ["FFmpeg is not installed."]}
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport(list(report["blocking"]), []))
+    assert run(qapp) == 0
+    recheck = start.window.kwargs["recheck"]
+    assert start.worker_started.wait(0.3) is False
+    still = recheck()
+    assert isinstance(still, Recheck) and still.blocked is True and [n.key for n in still.notices] == ["check:ffmpeg"]
+    assert start.worker_started.wait(0.3) is False
+    report["blocking"] = []
+    fixed = recheck()
+    assert fixed.blocked is False and fixed.notices == [] and fixed.repo is not None
+    assert start.worker_started.wait(2) is True and start.ctx.line is start.window.line
+
+
+def test_check_again_with_the_worker_running_never_starts_a_second_one(start, qapp, monkeypatch):
+    warnings = {"now": ["YouTube links may fail: Deno is not installed"]}
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], list(warnings["now"])))
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    start.worker_started.clear()
+    warnings["now"] = []
+    result = start.window.kwargs["recheck"]()
+    assert result.blocked is False and result.notices == []
+    assert start.worker_started.wait(0.3) is False
+
+
+def test_check_again_reads_a_fixed_settings_file(start, qapp, tmp_path):
+    settings = tmp_path / "settings.env"
+    settings.write_text("ENGINE_PATHS=x\n", encoding="utf-8")
+    assert run(qapp) == 0 and start.window.blocked is True
+    settings.write_text("# fixed\n", encoding="utf-8")
+    result = start.window.kwargs["recheck"]()
+    assert result.blocked is False and start.worker_started.wait(2) is True
 
 
 def test_the_repo_is_asked_about_with_the_loaded_settings(start, qapp, monkeypatch):
@@ -357,8 +412,8 @@ def test_startup_problem_keeps_window_open_and_links_kept(start, qapp, monkeypat
     assert run(qapp) == 0
     window = start.window
     assert window.shown is True and window.blocked is True and start.worker_started.wait(0.3) is False
-    assert [(n.level, n.text) for n in window.notices] == [
-        ("WARN", "Deno is not installed"), ("ERROR", "The speech engine is not set up. Run the engine setup.")]
+    assert [(n.level, n.title or n.text) for n in window.notices] == [
+        ("WARN", "Deno is not installed"), ("ERROR", "The speech engine needs setting up")]
     assert window.replies == [Reply("plain", "Started with a problem; see the notice.")]
     # A link added from the open window is kept, with the blocked words, and the saved one is still there.
     reply, action = add_reply("https://new Python", window.line, window.blocked, "")
@@ -373,18 +428,21 @@ def test_a_repo_problem_blocks_like_a_missing_program(start, qapp, monkeypatch, 
     assert run(qapp) == 0
     window = start.window
     assert window.blocked is True and start.worker_started.wait(0.3) is False
-    assert [n.level for n in window.notices] == ["WARN", "ERROR"] and window.notices[-1].text.startswith("The transcripts")
+    assert [n.level for n in window.notices] == ["WARN", "ERROR"]
+    assert window.notices[-1].title == "The transcripts folder was not found"
     assert waiting(tmp_path) == ["https://saved"]  # still saved for a start that works
 
 
-def test_a_bad_settings_file_opens_the_window_blocked_with_the_problem(start, qapp, tmp_path):
-    (tmp_path / "settings.env").write_text("ENGINE_PATHS=D:\\typo\n", encoding="utf-8")
+def test_bad_settings_line_is_a_notice_window_stays(start, qapp, tmp_path):
+    (tmp_path / "settings.env").write_text("# first\nENGINE_PATHS=D:\\typo\n", encoding="utf-8")
     add_saved_link(tmp_path)
     assert run(qapp) == 0
     window = start.window
     assert window.shown and window.blocked is True and start.worker_started.wait(0.3) is False
     (notice,) = window.notices
-    assert notice.level == "ERROR" and "ENGINE_PATHS" in notice.text
+    assert notice.level == "ERROR" and notice.key == "check:settings"
+    assert "line 2" in notice.text and "ENGINE_PATHS" in notice.text  # names the line
+    assert (notice.other_label, notice.fix_label) == ("Open settings file", "Check again")
     assert window.replies == [Reply("plain", "Started with a problem; see the notice.")]
     assert waiting(tmp_path) == ["https://saved"]
 
@@ -395,7 +453,8 @@ def test_a_warning_alone_shows_once_and_starts_the_worker(start, qapp, monkeypat
     assert run(qapp) == 0 and start.worker_started.wait(2) is True
     window = start.window
     assert window.blocked is False and window.replies == []
-    assert [(n.level, n.text) for n in window.notices] == [("WARN", "YouTube links may fail: Deno is not installed")]
+    assert [(n.level, n.title, n.text) for n in window.notices] == [
+        ("WARN", "YouTube links may fail", "Deno is not installed. Other sites work as usual.")]
 
 
 def test_a_damaged_line_and_an_interrupted_link_are_info_notices_before_the_rest(start, qapp, monkeypatch, tmp_path):
@@ -460,7 +519,7 @@ def test_the_window_is_given_the_working_folder_the_repo_and_the_tag_completions
     window = start.window
     assert window.blocked is False and window.open_outside is app.open_outside
     assert window.kwargs["home"] == tmp_path and window.kwargs["repo"] == transcripts
-    assert set(window.kwargs) == {"home", "repo", "tags"}
+    assert set(window.kwargs) == {"home", "repo", "tags", "last_open", "recheck"}
     assert asked == []  # nothing is read until the window asks
     assert window.kwargs["tags"]() == ["python", "n8n"] and asked == [transcripts]
 
@@ -617,12 +676,17 @@ def real_window_guard(qapp):
     try:
         yield
     finally:
-        for widget in QApplication.topLevelWidgets():
-            widget.close()
-            widget.deleteLater()
-        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        qapp.setQuitOnLastWindowClosed(True)
-        assert event_loop_runs(), "a stray quit left the event loops of every later test dead"
+        try:
+            # Not a popup: the tag completer's list is a top-level window its completer owns and deletes, so
+            # deleting it here as well frees it twice.
+            for widget in QApplication.topLevelWidgets():
+                if widget.windowType() != Qt.WindowType.Popup:
+                    widget.close()
+                    widget.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        finally:
+            qapp.setQuitOnLastWindowClosed(True)
+    assert event_loop_runs(), "a stray quit left the event loops of every later test dead"
 
 
 # runs after the join
