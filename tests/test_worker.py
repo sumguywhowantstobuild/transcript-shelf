@@ -19,7 +19,7 @@ import yaml
 from study_transcriber import commit, rules, worker
 from study_transcriber import download as download_module
 from study_transcriber.download import StepFailed
-from study_transcriber.line import FAILED
+from study_transcriber.line import FAILED, FiledNote
 from study_transcriber.linestore import LineStore
 from study_transcriber.note import note_rel
 from study_transcriber.proc import Result, run
@@ -332,7 +332,7 @@ def test_retry_reuses_kept_audio(ctx, line, repo, monkeypatch, ytdlp_calls, engi
     failure(process, item, ctx)
     first = current(line)
     line.fail(first.id, "transcribe", "x")
-    assert line.add(LINK, "") == "requeued"
+    assert line.retry(first.id) is True
     monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")
     failure(process, line.next(), ctx)  # a second transcription failure
     second = current(line)
@@ -340,7 +340,7 @@ def test_retry_reuses_kept_audio(ctx, line, repo, monkeypatch, ytdlp_calls, engi
     assert len(downloads(ytdlp_calls())) == 1  # the second attempt did not download again
     assert len(metadata_calls(ytdlp_calls())) == 2
     line.fail(second.id, "transcribe", "x")
-    line.add(LINK, "")
+    assert line.retry(second.id) is True
     monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
     process(line.next(), ctx)  # the third attempt works with the kept audio
     assert len(downloads(ytdlp_calls())) == 1 and repo_files(repo) == [NOTE]
@@ -366,7 +366,7 @@ def test_recorded_audio_that_is_gone_is_downloaded_again(ctx, line, ytdlp_calls)
     first = current(line)
     Path(first.audio).unlink()
     line.fail(first.id, "write", "x")
-    line.add(LINK, "")
+    assert line.retry(first.id) is True
     # the note was written by the first run; take it away so the second run files again
     for note in ctx.settings.transcripts.rglob("*.md"):
         note.unlink()
@@ -445,7 +445,7 @@ def test_a_retry_after_the_wrong_length_downloads_again(ctx, line, repo, monkeyp
     first = start(line)
     failure(process, first, ctx)
     line.fail(first.id, "download", WRONG_LENGTH)
-    assert line.add(LINK, "") == "requeued"
+    assert line.retry(first.id) is True
     monkeypatch.setenv("FAKE_FFPROBE_OUT", "68.5")
     assert process(line.next(), ctx).kind == "filed"
     assert len(downloads(ytdlp_calls())) == 2 and Path(current(line).audio).is_file()
@@ -536,7 +536,7 @@ def test_reused_audio_is_not_checked_again(ctx, line, repo, monkeypatch, probes,
     failure(process, first, ctx)  # downloaded and recorded (it passed the check), then the engine failed
     assert len(probes) == 1 and current(line).audio
     line.fail(first.id, "transcribe", "x")
-    line.add(LINK, "")
+    assert line.retry(first.id) is True
     monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
     monkeypatch.setenv("FAKE_FFPROBE_OUT", "300")  # would be refused, were the kept audio measured again
     assert process(line.next(), ctx).kind == "filed"
@@ -550,7 +550,7 @@ def test_reused_audio_of_a_video_of_unknown_length_is_measured_once_for_its_leng
     first = start(line)
     failure(process, first, ctx)
     line.fail(first.id, "transcribe", "x")
-    line.add(LINK, "")
+    assert line.retry(first.id) is True
     monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
     process(line.next(), ctx)
     assert len(probes) == 2 and front_matter(repo / NOTE)["duration_seconds"] == 84  # one per attempt, not two
@@ -587,7 +587,7 @@ def test_retry_uses_a_fresh_engine_folder(ctx, line, repo, monkeypatch, engine_c
     stale.mkdir(exist_ok=True)
     (stale / "captions.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nSTALE WORDS\n", encoding="utf-8")
     line.fail(saved.id, "transcribe", "x")
-    line.add(LINK, "")
+    assert line.retry(saved.id) is True
     monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
     process(line.next(), ctx)
     text = (repo / NOTE).read_text(encoding="utf-8")
@@ -1000,3 +1000,85 @@ def test_a_git_that_blows_up_never_stops_the_worker(ctx, line, repo, ids_from_ur
     wait_for(lambda: line.snapshot().done == 2)
     finish()
     assert (repo / note_for("two")).is_file() and len(line.outbox_pending()) == 2
+
+
+# -- Task 7: what the worker tells the line (title and site, the filed note) -------------------------------
+
+
+def spy_on(line, monkeypatch, name):
+    """Record each call to the line's ``name`` and still run the real one."""
+    calls = []
+    real = getattr(line, name)
+
+    def spy(*args, **kwargs):
+        calls.append((args, kwargs))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(line, name, spy)
+    return calls
+
+
+def test_the_worker_saves_the_title_and_site_on_the_row_once_the_details_are_known(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")  # it fails later, so the row stays to be looked at
+    calls = spy_on(line, monkeypatch, "set_info")
+    item = start(line)
+    failure(process, item, ctx)
+    assert calls == [((item.id, "A talk", "youtube"), {})]
+    line.fail(item.id, "transcribe", "x")
+    [failed] = line.snapshot().failed
+    assert (failed.title, failed.platform) == ("A talk", "youtube")
+
+
+def test_the_details_are_saved_before_the_duplicate_check_ends_the_link(ctx, line, repo, monkeypatch):
+    process(start(line), ctx)
+    line.done(current(line).id)
+    calls = spy_on(line, monkeypatch, "set_info")
+    item = start(line, "https://youtu.be/abc123?si=x")
+    assert process(item, ctx).kind == "duplicate"
+    assert calls == [((item.id, "A talk", "youtube"), {})]
+
+
+def test_a_filed_link_is_done_with_its_note_in_one_call(ctx, line, repo, monkeypatch):
+    calls = spy_on(line, monkeypatch, "done")
+    line.add(LINK, "Python, n8n")
+    before = time.time()
+    assert work_one(ctx, lambda outcome: None) is True
+    after = time.time()
+    [((id, filed), kwargs)] = calls
+    assert kwargs == {} and id == 1
+    assert isinstance(filed, FiledNote)
+    assert (filed.rel, filed.title, filed.platform, filed.tags) == (NOTE, "A talk", "youtube", ("python", "n8n"))
+    assert before <= filed.filed_at <= after
+    assert "\\" not in filed.rel and not Path(filed.rel).is_absolute()  # inside the repo, with / between parts
+    assert line.filed_today() == [filed] and line.snapshot().done == 1 and line.snapshot().current is None
+
+
+def test_a_duplicate_is_done_without_a_note(ctx, line, repo, monkeypatch):
+    line.add(LINK, "")
+    work_one(ctx, lambda outcome: None)
+    calls = spy_on(line, monkeypatch, "done")
+    line.add("https://youtu.be/abc123?si=x", "")
+    finished = []
+    assert work_one(ctx, finished.append) is True
+    assert finished[0].kind == "duplicate"
+    [((id, *rest), kwargs)] = calls
+    assert id == 2 and rest == [] and kwargs == {}  # done(id): no note
+    assert len(line.filed_today()) == 1 and line.snapshot().done == 2  # still the one filed note
+
+
+def test_a_failed_link_adds_nothing_to_the_filed_list(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    calls = spy_on(line, monkeypatch, "done")
+    line.add(LINK, "")
+    work_one(ctx, lambda outcome: None)
+    assert calls == [] and line.filed_today() == [] and len(line.snapshot().failed) == 1
+
+
+def test_a_note_filed_through_a_linked_platform_folder_keeps_its_path_in_the_repo(ctx, line, repo):
+    real = repo / "kept"
+    real.mkdir()
+    make_junction(repo / "youtube", real)
+    line.add(LINK, "")
+    work_one(ctx, lambda outcome: None)
+    [filed] = line.filed_today()
+    assert filed.rel == NOTE  # the path inside the repo, not where the junction leads

@@ -20,13 +20,13 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from study_transcriber import theme
 from study_transcriber.instance import InstanceServer, ask_first_to_show, server_name
-from study_transcriber.linestore import open_line
+from study_transcriber.linestore import NewerFile, open_line
 from study_transcriber.lock import acquire
 from study_transcriber.proc import contain_self, open_outside
 from study_transcriber.progress import (
     ProgressBox, Reply, failed_reporter, finished_reporter, info_reporter, step_reporter,
 )
-from study_transcriber.repo import repo_problem
+from study_transcriber.repo import existing_tags, repo_problem
 from study_transcriber.settings import SettingsError, home_dir, load_settings
 from study_transcriber.startup import check_tools, tools_from
 from study_transcriber.window import MainWindow, StartNotice
@@ -38,6 +38,8 @@ _NOT_ANSWERING = "Transcriber is already running but isn't answering."
 _NOT_ANSWERING_MORE = ("Wait a minute and open it again. If it still doesn't answer, end Transcriber in Task Manager; "
                        "the line is kept and carries on when you open it.")
 _STARTED_WITH_PROBLEM = "Started with a problem; see the notice."
+_NEWER_LINE = "This line was saved by a newer Transcriber, so it was not opened."
+_NEWER_LINE_MORE = "Install the newer version, or move line.db out of the working folder to start with an empty line."
 
 
 def _error_box(text: str, more: str = "") -> None:
@@ -84,7 +86,11 @@ def main_window(argv: list[str] | None = None) -> int:
             blocking = report.blocking + ([problem] if problem else [])
             warnings = report.warnings
         box = ProgressBox()
-        line, damaged = open_line(home / "line.db")
+        try:
+            line, damaged = open_line(home / "line.db")
+        except NewerFile:
+            _error_box(_NEWER_LINE, _NEWER_LINE_MORE)
+            return 1
         notices += [StartNotice("INFO", text) for text in ([damaged] if damaged else []) + line.recover()]
         notices += [StartNotice("WARN", text) for text in warnings]
         notices += [StartNotice("ERROR", text) for text in blocking]  # last, so they are the ones still showing
@@ -93,7 +99,9 @@ def main_window(argv: list[str] | None = None) -> int:
                           say=box.say, backup=box.set_backup, on_bytes=box.set_bytes, on_progress=box.set_progress,
                           on_info=info_reporter(box), on_failed=failed_reporter(box))
             threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()
-        window = MainWindow(line, box, notices, blocked=bool(blocking), open_outside=open_outside)
+        window = MainWindow(line, box, notices, blocked=bool(blocking), open_outside=open_outside, home=home,
+                            repo=settings.transcripts if settings else None,
+                            tags=(lambda: existing_tags(settings.transcripts)) if settings else list)
         # The lock is held before this listens, and the second copy retries, so the order is safe; it is listened to
         # last because what it calls is the window.
         server = InstanceServer(server_name(), window.bring_to_front)

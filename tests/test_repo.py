@@ -3,6 +3,7 @@ with the marker file)."""
 
 import os
 import subprocess
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from study_transcriber.download import VideoInfo
 from study_transcriber.note import note_rel, render_note
 from study_transcriber.paragraphs import Paragraph
 from study_transcriber.proc import Result
-from study_transcriber.repo import MARKER, find_existing, repo_problem, write_new
+from study_transcriber.repo import MARKER, existing_tags, find_existing, repo_problem, write_new
 from study_transcriber.settings import Settings
 
 TODAY = date(2026, 11, 2)
@@ -220,4 +221,175 @@ def test_git_is_asked_with_an_argument_list_in_the_folder_and_never_for_a_passwo
     ((command, kwargs),) = seen
     assert command == ["git", "rev-parse", "--show-toplevel"] and kwargs["cwd"] == repo
     assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0" and kwargs["timeout"]
+
+
+# -- existing_tags (the add box offers them as completions) ---------------------------------------------
+
+
+def put(repo: Path, rel: str, text: str | bytes) -> Path:
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+    return path
+
+
+def front(tags: str) -> str:
+    return f"---\ntype: transcript\ntags: {tags}\nsummary: x\n---\n\nbody\n"
+
+
+def test_tag_completions_from_repo(tmp_path):
+    put(tmp_path, "youtube/a.md", note_for(info(), tags=["python", "n8n"]))  # as the tool writes a note
+    put(tmp_path, "tiktok/b.md", front("[python, ai/agents]"))
+    put(tmp_path, "facebook/c.md", front("[Zeta]"))
+    put(tmp_path, "instagram/d.md", front("[_private-1]"))
+    put(tmp_path, "other/e.md", front("[misc]"))
+    assert existing_tags(tmp_path) == ["Zeta", "_private-1", "ai/agents", "misc", "n8n", "python"]
+
+
+def test_existing_tags_with_nothing_to_read_is_empty_and_never_raises(tmp_path):
+    assert existing_tags(tmp_path) == []  # no platform folders
+    assert existing_tags(tmp_path / "never-made") == []  # no repo folder
+    (tmp_path / "youtube").mkdir()
+    assert existing_tags(tmp_path) == []  # an empty folder
+    put(tmp_path, "tiktok/no-tags.md", "---\ntype: transcript\n---\n")
+    assert existing_tags(tmp_path) == []
+
+
+def test_only_tags_obsidian_accepts_are_offered(tmp_path):
+    put(tmp_path, "youtube/a.md", front('["ok", "has space", "123", "café", "a#b", "", 7, null, "fine-2"]'))
+    assert existing_tags(tmp_path) == ["fine-2", "ok"]
+
+
+def test_folders_outside_the_platform_folders_and_nested_ones_are_not_read(tmp_path):
+    put(tmp_path, "notes/a.md", front("[elsewhere]"))
+    put(tmp_path, "youtube/older/b.md", front("[nested]"))
+    put(tmp_path, "youtube/c.txt", front("[not-markdown]"))
+    put(tmp_path, "youtube/d.md", front("[here]"))
+    assert existing_tags(tmp_path) == ["here"]
+
+
+@pytest.mark.parametrize("text", [
+    b"\xff\xfe\x00 not text at all",
+    "no front matter at all",
+    "---\ntags: [unclosed\n---\n",
+    "---\ntags: just-a-string\n---\n",
+    "---\ntags: {a: b}\n---\n",
+    "---\n- a list\n- not a mapping\n---\n",
+    "---\ntags: &x [one]\nmore: *x\n---\n",  # anchors and aliases are refused, as the checker refuses them
+    "---\ntags: !!python/object/apply:os.getcwd []\n---\n",
+])
+def test_an_unreadable_note_is_skipped_and_the_others_still_count(tmp_path, text):
+    put(tmp_path, "youtube/bad.md", text)
+    put(tmp_path, "youtube/good.md", front("[kept]"))
+    assert existing_tags(tmp_path) == ["kept"]
+
+
+def test_a_folder_named_like_a_note_is_skipped(tmp_path):
+    (tmp_path / "youtube" / "dir.md").mkdir(parents=True)
+    put(tmp_path, "youtube/good.md", front("[kept]"))
+    assert existing_tags(tmp_path) == ["kept"]
+
+
+def test_a_note_that_cannot_be_opened_is_skipped(tmp_path, monkeypatch):
+    put(tmp_path, "youtube/a.md", front("[one]"))
+    put(tmp_path, "youtube/b.md", front("[two]"))
+    real = Path.open
+
+    def refuse_a(self, *args, **kwargs):
+        if self.name == "a.md":
+            raise PermissionError("locked")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", refuse_a)
+    assert existing_tags(tmp_path) == ["two"]
+
+
+def test_only_the_first_8_kib_of_a_note_is_read(tmp_path):
+    big = front("[top]") + ("word " * 100_000) + "\n---\ntags: [from-the-body]\n---\n"
+    put(tmp_path, "youtube/big.md", big)
+    padded = "---\ntype: transcript\nsummary: " + ("x" * 9000) + "\ntags: [past-the-limit]\n---\n"
+    put(tmp_path, "youtube/padded.md", padded)  # the closing line is beyond the first 8 KiB: not read as a whole
+    assert existing_tags(tmp_path) == ["top"]
+
+
+def make_dir_link(link: Path, target: Path) -> None:
+    """A junction on Windows (a symbolic link where one cannot be made, and on other systems)."""
+    if sys.platform == "win32":
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True)
+        if made.returncode == 0:
+            assert os.path.isjunction(link)
+            return
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        pytest.skip("neither a junction nor a symbolic link could be made here")
+
+
+def test_a_platform_folder_that_is_a_link_to_somewhere_else_is_not_read(tmp_path):
+    repo = tmp_path / "repo"
+    outside = tmp_path / "unrelated"
+    put(outside, "a.md", front("[leaked]"))
+    put(repo, "tiktok/b.md", front("[mine]"))
+    make_dir_link(repo / "youtube", outside)
+    assert existing_tags(repo) == ["mine"]
+
+
+def test_a_platform_folder_that_is_a_link_inside_the_repo_is_skipped_too(tmp_path):
+    repo = tmp_path / "repo"
+    put(repo, "kept/a.md", front("[behind-a-link]"))
+    make_dir_link(repo / "youtube", repo / "kept")
+    put(repo, "tiktok/b.md", front("[mine]"))
+    assert existing_tags(repo) == ["mine"]
+
+
+def test_a_link_is_never_resolved_so_a_share_behind_it_is_not_touched(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    put(repo, "tiktok/b.md", front("[mine]"))
+    (tmp_path / "unrelated").mkdir()
+    make_dir_link(repo / "youtube", tmp_path / "unrelated")
+    resolved = []
+    real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: resolved.append(Path(p)) or real(p, *a, **k))
+    assert existing_tags(repo) == ["mine"]
+    assert repo / "youtube" not in resolved and resolved  # resolving was used, but never on the link
+
+
+def test_a_note_that_is_a_link_is_not_read(tmp_path):
+    repo = tmp_path / "repo"
+    outside = put(tmp_path / "unrelated", "secret.md", front("[leaked]"))
+    put(repo, "youtube/good.md", front("[mine]"))
+    try:
+        os.symlink(outside, repo / "youtube" / "linked.md")
+    except OSError:
+        pytest.skip("a file link needs a privilege this account does not have")
+    assert existing_tags(repo) == ["mine"]
+
+
+def test_a_note_the_system_says_is_a_link_is_not_opened(tmp_path, monkeypatch):
+    """The same rule where a file link cannot be made: the link check decides before the note is opened."""
+    repo = tmp_path / "repo"
+    put(repo, "youtube/linked.md", front("[leaked]"))
+    put(repo, "youtube/good.md", front("[mine]"))
+    real = os.path.islink
+    monkeypatch.setattr(os.path, "islink", lambda p: Path(p).name == "linked.md" or real(p))
+    opened = []
+    real_open = Path.open
+    monkeypatch.setattr(Path, "open", lambda self, *a, **k: opened.append(self.name) or real_open(self, *a, **k))
+    assert existing_tags(repo) == ["mine"]
+    assert opened == ["good.md"]
+
+
+def test_a_note_that_resolves_outside_the_repo_is_not_read(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    put(repo, "youtube/odd.md", front("[leaked]"))
+    put(repo, "youtube/good.md", front("[mine]"))
+    real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: tmp_path / "elsewhere" / Path(p).name
+                        if Path(p).name == "odd.md" else real(p, *a, **k))
+    assert existing_tags(repo) == ["mine"]
+
+
+def test_a_note_with_windows_line_ends_and_a_byte_order_mark_is_read(tmp_path):
+    put(tmp_path, "youtube/a.md", b"\xef\xbb\xbf" + front("[crlf]").replace("\n", "\r\n").encode("utf-8"))
+    assert existing_tags(tmp_path) == ["crlf"]
 

@@ -1,20 +1,29 @@
-"""The main window: the add box and the replies, Now, Filed today, notices, and that only the main thread touches a
-widget. Offscreen Qt; the window is built with its own clocks so no test waits on real time."""
+"""The main window: the add box and the replies, Now, the three lists (Waiting, Needs you, Filed today) with their
+buttons, notices, and that only the main thread touches a widget. Offscreen Qt; the window is built with its own
+clocks so no test waits on real time.
+
+The new lists are tested against ``FakeLine`` (below), a line kept in memory that answers exactly the protocol the
+window reads. The tests that use the ``line`` fixture (the real in-memory line and the one on disk) are the ones that
+need the logic half's code as well."""
 
 import html
+import os
+import re
 import threading
 import time
+from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QTextDocument
 from PySide6.QtWidgets import (
-    QAbstractButton, QFrame, QLabel, QLineEdit, QPushButton, QWidget,
+    QAbstractButton, QApplication, QFrame, QLabel, QLineEdit, QPushButton, QScrollArea, QWidget,
 )
 
-from study_transcriber import theme, ui
-from study_transcriber.progress import Filed, Progress, ProgressBox, Reply
+from study_transcriber import progress, theme, ui
+from study_transcriber.progress import Progress, ProgressBox, Reply
 from study_transcriber.window import MainWindow, StartNotice
 
 LINK = "https://www.tiktok.com/@someone/video/7001"
@@ -22,6 +31,8 @@ OTHER_LINK = "https://www.youtube.com/watch?v=abc123"
 # Markup and a network path in a title: it must be shown as these exact characters (written raw: two backslashes).
 HOSTILE = r'<b>x</b><img src="\\host\share\p.png">'
 NOON = time.mktime((2026, 11, 19, 12, 0, 0, 0, 0, -1))  # local time, so "today" is the same in every time zone
+LONG_REASON = ("The site changed how it hands out videos, so the download could not start. Nothing was saved; try "
+               "again tomorrow, once yt-dlp has had its update, or add the link again then.")
 
 
 class Clock:
@@ -30,6 +41,166 @@ class Clock:
 
     def __call__(self) -> float:
         return self.now
+
+
+class FakeLine:
+    """The line as the frozen connection describes it, kept in memory and nothing more: ``add``, ``next``, ``fail``,
+    ``done(id, filed)``, ``remove``, ``retry``, ``clear``, ``retry_failed``, ``clear_failed``, ``snapshot`` and
+    ``filed_today``. Its items are ``SimpleNamespace`` with every ``Item`` attribute name, its filed rows
+    ``SimpleNamespace`` with the ``FiledNote`` names (newest first). ``calls`` records what the window asked of it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.items: dict[int, SimpleNamespace] = {}
+        self.queue: list[int] = []
+        self.filed_rows: list[SimpleNamespace] = []
+        self.finished = 0
+        self.calls: list[tuple] = []
+        self.filed_today_asked: list[float | None] = []
+        self._next_id = 1
+
+    # -- building a state quickly (tests only) --
+
+    def seed(self, url: str, topic: str = "", **fields) -> SimpleNamespace:
+        """A waiting link, with any ``Item`` field set (title, platform, ...)."""
+        with self._lock:
+            return self._new(url, topic, **fields)
+
+    def seed_failed(self, url: str, step: str, message: str, topic: str = "", **fields) -> SimpleNamespace:
+        item = self.seed(url, topic, **fields)
+        self.next_specific(item.id)
+        self.fail(item.id, step, message)
+        return self.items[item.id]
+
+    def next_specific(self, id: int) -> None:
+        with self._lock:
+            self.queue.remove(id)
+            self.items[id] = self._with(self.items[id], state="in_progress", attempts=self.items[id].attempts + 1)
+
+    def _new(self, url: str, topic: str, **fields) -> SimpleNamespace:
+        item = SimpleNamespace(id=self._next_id, url=url, topic=topic, state="waiting", step="", message="",
+                               run_dir=None, audio=None, attempts=0, interrupted=0, source="paste", file_path=None,
+                               file_id=None, again=0, title="", platform="")
+        for name, value in fields.items():
+            assert hasattr(item, name), name
+            setattr(item, name, value)
+        self._next_id += 1
+        self.items[item.id] = item
+        self.queue.append(item.id)
+        return item
+
+    @staticmethod
+    def _with(item: SimpleNamespace, **changes) -> SimpleNamespace:
+        return SimpleNamespace(**{**vars(item), **changes})
+
+    # -- the protocol --
+
+    def add(self, url: str, topic: str) -> str:
+        with self._lock:
+            for item in self.items.values():
+                if item.url == url:
+                    return "needs you" if item.state == "failed" else "already in the line"
+            self._new(url, topic)
+            return "added"
+
+    def next(self):
+        with self._lock:
+            if not self.queue:
+                return None
+            id = self.queue.pop(0)
+            self.items[id] = self._with(self.items[id], state="in_progress", step="",
+                                        attempts=self.items[id].attempts + 1)
+            return self.items[id]
+
+    def set_step(self, id: int, step: str) -> None:
+        with self._lock:
+            self.items[id] = self._with(self.items[id], step=step)
+
+    def set_info(self, id: int, title: str, platform: str) -> None:
+        with self._lock:
+            self.items[id] = self._with(self.items[id], title=title, platform=platform)
+
+    def set_run_dir(self, id: int, path: str) -> None:
+        with self._lock:
+            self.items[id] = self._with(self.items[id], run_dir=path)
+
+    def set_audio(self, id: int, path: str) -> None:
+        with self._lock:
+            self.items[id] = self._with(self.items[id], audio=path)
+
+    def fail(self, id: int, step: str, message: str) -> None:
+        with self._lock:
+            if id in self.queue:
+                self.queue.remove(id)
+            self.items[id] = self._with(self.items[id], state="failed", step=step, message=message)
+
+    def done(self, id: int, filed=None) -> None:
+        with self._lock:
+            if id in self.queue:
+                self.queue.remove(id)
+            del self.items[id]
+            self.finished += 1
+            if filed is not None:
+                self.filed_rows.insert(0, filed)
+
+    def remove(self, id: int):
+        with self._lock:
+            self.calls.append(("remove", id))
+            item = self.items.get(id)
+            if item is None or item.state != "waiting":
+                return None
+            del self.items[id]
+            self.queue.remove(id)
+            return item
+
+    def retry(self, id: int) -> bool:
+        with self._lock:
+            self.calls.append(("retry", id))
+            item = self.items.get(id)
+            if item is None or item.state != "failed":
+                return False
+            self.items[id] = self._with(item, state="waiting", step="", message="", interrupted=0)
+            self.queue.append(id)
+            return True
+
+    def clear(self, id: int):
+        with self._lock:
+            self.calls.append(("clear", id))
+            item = self.items.get(id)
+            if item is None or item.state != "failed":
+                return None
+            del self.items[id]
+            return item
+
+    def retry_failed(self) -> int:
+        with self._lock:
+            self.calls.append(("retry_failed",))
+            failed = [i for i in self.items.values() if i.state == "failed"]
+            for item in failed:
+                self.items[item.id] = self._with(item, state="waiting", step="", message="", interrupted=0)
+                self.queue.append(item.id)
+            return len(failed)
+
+    def clear_failed(self) -> list:
+        with self._lock:
+            self.calls.append(("clear_failed",))
+            failed = [i for i in self.items.values() if i.state == "failed"]
+            for item in failed:
+                del self.items[item.id]
+            return failed
+
+    def snapshot(self):
+        with self._lock:
+            current = next((i for i in self.items.values() if i.state == "in_progress"), None)
+            waiting = [self.items[i] for i in self.queue]
+            failed = sorted((i for i in self.items.values() if i.state == "failed"), key=lambda i: i.id)
+            return SimpleNamespace(done=self.finished, current=current, waiting=waiting, failed=failed)
+
+    def filed_today(self, now: float | None = None) -> list:
+        with self._lock:
+            self.filed_today_asked.append(now)
+            day = date.fromtimestamp(time.time() if now is None else now)
+            return [f for f in self.filed_rows if date.fromtimestamp(f.filed_at) == day]
 
 
 @pytest.fixture(autouse=True)
@@ -59,14 +230,35 @@ def opened():
 
 
 @pytest.fixture
-def make(qtbot, line, box, clock, wall, opened):
-    def build(notices=(), blocked=False, open_outside=None):
-        window = MainWindow(line, box, list(notices), blocked, open_outside or opened.append, clock=clock,
-                            wall=wall, poll_ms=20)
+def fake():
+    return FakeLine()
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return tmp_path / "transcripts"
+
+
+def _builder(qtbot, line, box, clock, wall, opened, tmp_path, repo):
+    def build(notices=(), blocked=False, open_outside=None, repo=repo, tags=list, poll_ms=20):
+        window = MainWindow(line, box, list(notices), blocked, open_outside or opened.append, tmp_path / "home", repo,
+                            tags, clock=clock, wall=wall, poll_ms=poll_ms)
         qtbot.addWidget(window)
         window.show()
         return window
     return build
+
+
+@pytest.fixture
+def make(qtbot, line, box, clock, wall, opened, tmp_path, repo):
+    """A window on the real line fixture (the in-memory line and the one on disk)."""
+    return _builder(qtbot, line, box, clock, wall, opened, tmp_path, repo)
+
+
+@pytest.fixture
+def make_fake(qtbot, fake, box, clock, wall, opened, tmp_path, repo):
+    """A window on the fake line."""
+    return _builder(qtbot, fake, box, clock, wall, opened, tmp_path, repo)
 
 
 def label(window, name) -> QLabel:
@@ -84,8 +276,8 @@ def wait_for(qtbot, condition):
     qtbot.waitUntil(condition, timeout=3000)
 
 
-def filed(title="A title", site="TikTok", tags=("python", "data"), note="C:/notes/a.md", at=NOON):
-    return Filed(title, site, tuple(tags), Path(note), at)
+def filed(title="A title", platform="tiktok", tags=("python", "data"), rel="tiktok/2026-11-19-a.md", at=NOON):
+    return SimpleNamespace(rel=rel, title=title, platform=platform, tags=tuple(tags), filed_at=at)
 
 
 # ---- the frame of the window ------------------------------------------------------------------------------------
@@ -101,11 +293,13 @@ def test_window_frame_names_and_words(make):
     assert window.addButton.text() == "Add"
     assert isinstance(window.addBox, QLineEdit)
     for name in ("replyLine", "nowElapsed", "nowSite", "nowTitle", "nowDetail", "nowPercent", "filedHeader",
-                 "filedEmpty", "chip0", "chip1", "chip2"):
+                 "filedEmpty", "chip0", "chip1", "chip2", "waitingHeader", "waitingEmpty", "needsHeader",
+                 "needsEmpty"):
         assert isinstance(window.findChild(QLabel, name), QLabel), name
     assert isinstance(window.replyButton, QPushButton)
     assert window.replyButton.text() == "Open note"
-    for name in ("notices", "nowPanel", "nowChips", "nowBar", "filedList"):
+    for name in ("notices", "nowPanel", "nowChips", "nowBar", "filedList", "waitingList", "needsList", "waitingBox",
+                 "needsBox", "filedBox"):
         assert window.findChild(QWidget, name) is not None, name
 
 
@@ -290,43 +484,855 @@ def row_texts(row):
     return [label(row, name).text() for name in ("filedTitle", "filedMeta", "filedAge")]
 
 
-def test_filed_row_shows_title_site_tags(make, qtbot, box, wall):
-    window = make()
+def test_filed_row_shows_title_site_tags(make_fake, qtbot, fake, wall):
+    window = make_fake()
     wait_for(qtbot, lambda: window.filedHeader.text() == "FILED TODAY 0")
     assert window.filedEmpty.isVisible()
     assert window.filedEmpty.text() == "Nothing filed today."
-    box.add_filed(filed("First", "TikTok", ("python", "data"), at=NOON - 300))
-    box.add_filed(filed("Second", "YouTube", (), at=NOON - 7300))
+    fake.done(fake.seed("https://a").id, filed("First", "tiktok", ("python", "data"), at=NOON - 300))
+    fake.done(fake.seed("https://b").id, filed("Second", "youtube", (), at=NOON - 7300))
+    fake.filed_rows.sort(key=lambda f: -f.filed_at)  # the line answers newest first
     wait_for(qtbot, lambda: len(rows(window)) == 2)
     assert window.filedHeader.text() == "FILED TODAY 2"
     assert not window.filedEmpty.isVisible()
-    # the box lists newest first, so the row order is the box's order
     assert [row_texts(r) for r in rows(window)] == [
-        ["Second", "YouTube", "2h"], ["First", "TikTok · python, data", "5m"]]
+        ["First", "TikTok · python, data", "5m"], ["Second", "YouTube", "2h"]]  # the line's order is kept
     wall.now = NOON + 30  # the age moves on without any new filing
-    box.add_filed(filed("Third", "X", ("a",), at=NOON + 20))
+    fake.filed_rows.insert(0, filed("Third", "x", ("a",), at=NOON + 20))
     wait_for(qtbot, lambda: len(rows(window)) == 3)
     assert row_texts(rows(window)[0]) == ["Third", "X · a", "now"]
+    assert row_texts(rows(window)[1])[2] == "5m"
 
 
-def test_only_rows_filed_today_are_listed(make, qtbot, box):
-    window = make()
-    box.add_filed(filed("Yesterday", at=NOON - 86400))
-    box.add_filed(filed("Today", at=NOON - 60))
+def test_filed_list_asks_the_line_for_today_with_the_wall_clock(make_fake, qtbot, fake, wall):
+    fake.filed_rows += [filed("Yesterday", at=NOON - 86400), filed("Today", at=NOON - 60)]
+    fake.filed_rows.sort(key=lambda f: -f.filed_at)
+    window = make_fake()
     wait_for(qtbot, lambda: window.filedHeader.text() == "FILED TODAY 1")
     assert [row_texts(r)[0] for r in rows(window)] == ["Today"]
+    assert fake.filed_today_asked and all(asked == NOON for asked in fake.filed_today_asked)
+    wall.now = NOON + 86400  # the next day: the line's answer is empty, so the list empties
+    wait_for(qtbot, lambda: window.filedHeader.text() == "FILED TODAY 0")
+    assert fake.filed_today_asked[-1] == NOON + 86400
+    assert window.filedEmpty.isVisible()
 
 
-def test_a_very_long_reply_does_not_widen_the_window(make, qtbot, box):
-    window = make()
-    box.say("Already waiting as number 1: https://example.com/" + "a" * 2000)
+def test_a_very_long_reply_does_not_widen_the_window(make_fake, qtbot, box, fake):
+    long_url = "https://example.com/" + "a" * 2000
+    fake.seed(long_url, "t" * 300, title="W" * 3000)
+    fake.seed_failed("https://example.com/f", "download", "R" * 3000, title="F" * 3000)
+    fake.done(fake.seed("https://c").id, filed("U" * 3000, tags=("v" * 500,)))
+    window = make_fake()
+    box.say("Already waiting as number 1: " + long_url)
     box.set(Progress("download", 1000.0, None))
     box.set_info("T" * 3000, "other")
-    box.add_filed(filed("U" * 3000, tags=("v" * 500,)))
     wait_for(qtbot, lambda: window.replyLine.isVisible() and window.nowTitle.text() == "T" * 3000)
-    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    wait_for(qtbot, lambda: len(rows(window)) == 1 and len(waiting_rows(window)) == 1 and len(needs_rows(window)) == 1)
     assert window.centralWidget().minimumSizeHint().width() <= window.minimumWidth()
     assert window.replyLine.text().startswith("› Already waiting")
+
+
+# ---- the lists row ------------------------------------------------------------------------------------------------
+
+def waiting_rows(window):
+    return window.waitingList.findChildren(QFrame, "waitingRow")
+
+
+def needs_rows(window):
+    return window.needsList.findChildren(QFrame, "needsRow")
+
+
+def waiting_texts(row):
+    return [label(row, name).text() for name in ("rowNumber", "rowTitle", "rowSub")]
+
+
+def needs_texts(row):
+    return [label(row, name).text() for name in ("rowNumber", "rowTitle", "rowSite", "stepTag", "rowReason")]
+
+
+def button(row, name) -> QPushButton:
+    found = row.findChild(QPushButton, name)
+    assert found is not None, name
+    return found
+
+
+def test_three_equal_lists_under_now_with_a_gap_of_twelve(make_fake, qtbot):
+    window = make_fake()
+    wait_for(qtbot, lambda: window.waitingBox.isVisible() and window.waitingBox.width() > 0)
+    boxes = [window.waitingBox, window.needsBox, window.filedBox]
+    top = window.nowPanel.mapTo(window, QPoint(0, 0)).y() + window.nowPanel.height()
+    lefts = [b.mapTo(window, QPoint(0, 0)).x() for b in boxes]
+    assert lefts == sorted(lefts)  # left to right: Waiting, Needs you, Filed today
+    widths = [b.width() for b in boxes]
+    assert max(widths) - min(widths) <= 1
+    assert lefts[1] - (lefts[0] + widths[0]) == 12 and lefts[2] - (lefts[1] + widths[1]) == 12
+    for b in boxes:  # under Now, taking the height that is left
+        y = b.mapTo(window, QPoint(0, 0)).y()
+        assert y - top == 12
+        assert y + b.height() >= window.height() - 16
+    for b in boxes:
+        assert b.findChild(QScrollArea) is not None  # each scrolls on its own
+
+
+def test_waiting_rows_show_number_title_and_site_or_tags(make_fake, qtbot, fake):
+    fake.seed("https://www.tiktok.com/@a/video/1", "python, data")
+    fake.seed("https://example.org/page", "", title="A known title", platform="youtube")
+    fake.seed("HTTPS://WWW.Instagram.com/reel/xyz")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 3)
+    assert window.waitingHeader.text() == "WAITING 3"
+    assert [waiting_texts(r) for r in waiting_rows(window)] == [
+        ["1", "tiktok.com/@a/video/1", "TikTok · python, data"],
+        ["2", "A known title", "YouTube"],
+        ["3", "Instagram.com/reel/xyz", "Instagram"]]
+    assert not window.waitingEmpty.isVisible()
+    for index, row in enumerate(waiting_rows(window), start=1):
+        remove = button(row, "removeButton")
+        assert remove.text() == "Remove"
+        assert remove.accessibleName() == f"Remove number {index}"
+        assert remove.height() == 28
+    assert window.waitingHeader.property("tone") == "muted"
+
+
+def test_empty_lists_say_so(make_fake, qtbot):
+    window = make_fake()
+    wait_for(qtbot, lambda: window.waitingEmpty.isVisible())
+    assert window.waitingEmpty.text() == "Nothing waiting."
+    assert window.needsEmpty.text() == "Nothing needs you."
+    assert window.needsEmpty.isVisible()
+    assert window.waitingHeader.text() == "WAITING 0" and window.needsHeader.text() == "NEEDS YOU 0"
+    assert window.needsHeader.property("tone") == "muted"
+    assert waiting_rows(window) == [] and needs_rows(window) == []
+
+
+def test_remove_button_removes_that_link_and_says_how_to_put_it_back(make_fake, qtbot, fake):
+    first = fake.seed("https://a.example/1", title="One")
+    second = fake.seed("https://a.example/2", title="Two")
+    third = fake.seed("https://a.example/3", title="Three")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 3)
+    qtbot.mouseClick(button(waiting_rows(window)[1], "removeButton"), Qt.MouseButton.LeftButton)
+    assert fake.calls == [("remove", second.id)]
+    assert window.replyLine.text() == "› Removed: https://a.example/2. Paste it again to put it back."
+    assert window.replyLine.property("kind") == "plain"
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 2)
+    assert [waiting_texts(r)[:2] for r in waiting_rows(window)] == [["1", "One"], ["2", "Three"]]  # numbers close up
+    assert window.waitingHeader.text() == "WAITING 2"
+    assert [i.id for i in fake.snapshot().waiting] == [first.id, third.id]
+
+
+def test_buttons_act_on_the_row_id_never_on_its_number(make_fake, qtbot, fake):
+    """The lists are drawn, then the line changes behind the window (the worker takes one, the person removes one by
+    typing). A button on the old drawing must hit its own link or nothing, never another one."""
+    a = fake.seed("https://a.example/a", title="A")
+    b = fake.seed("https://a.example/b", title="B")
+    c = fake.seed("https://a.example/c", title="C")
+    failed = fake.seed_failed("https://a.example/f", "download", "Gone.", title="F")
+    window = make_fake(poll_ms=3_600_000)  # drawn once; the timer will not redraw during the test
+    assert [waiting_texts(r)[1] for r in waiting_rows(window)] == ["A", "B", "C"]
+    drawn = waiting_rows(window)
+    needs = needs_rows(window)
+    fake.remove(a.id)  # B is now number 1 in the line, C number 2
+    fake.calls.clear()
+    qtbot.mouseClick(button(drawn[2], "removeButton"), Qt.MouseButton.LeftButton)  # drawn as number 3: C
+    assert fake.calls == [("remove", c.id)]
+    assert [i.id for i in fake.snapshot().waiting] == [b.id]  # B untouched
+    fake.calls.clear()
+    drawn[0].findChild(QPushButton, "removeButton").click()  # A: already gone (the old drawing is still in hand)
+    assert fake.calls == [("remove", a.id)]
+    assert window.replyLine.text() == "› That link is no longer waiting."
+    assert [i.id for i in fake.snapshot().waiting] == [b.id]
+    fake.calls.clear()
+    fake.clear(failed.id)
+    fake.calls.clear()
+    needs[0].findChild(QPushButton, "retryButton").click()
+    needs[0].findChild(QPushButton, "clearButton").click()
+    assert fake.calls == [("retry", failed.id), ("clear", failed.id)]  # the id of the drawn row, nothing else
+    assert window.replyLine.text() == "› That link no longer needs you."
+    assert [i.id for i in fake.snapshot().waiting] == [b.id]
+
+
+def test_numbers_follow_run_order_after_removal(make_fake, qtbot, fake):
+    for n in range(1, 5):
+        fake.seed(f"https://a.example/{n}", title=f"T{n}")
+    fake.seed_failed("https://a.example/f1", "download", "Gone.", title="F1")
+    fake.seed_failed("https://a.example/f2", "check", "Bad.", title="F2")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 4 and len(needs_rows(window)) == 2)
+    assert [waiting_texts(r)[0] for r in waiting_rows(window)] == ["1", "2", "3", "4"]
+    assert [needs_texts(r)[0] for r in needs_rows(window)] == ["5", "6"]  # one running number
+    qtbot.mouseClick(button(waiting_rows(window)[0], "removeButton"), Qt.MouseButton.LeftButton)
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 3)
+    assert [waiting_texts(r)[:2] for r in waiting_rows(window)] == [["1", "T2"], ["2", "T3"], ["3", "T4"]]
+    assert [needs_texts(r)[:2] for r in needs_rows(window)] == [["4", "F1"], ["5", "F2"]]
+    assert button(needs_rows(window)[0], "retryButton").accessibleName() == "Retry number 4"
+    assert button(needs_rows(window)[1], "clearButton").accessibleName() == "Clear number 5"
+    fake.next()  # the worker takes T2: it is running, so it leaves the numbered lists
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 2)
+    assert [waiting_texts(r)[:2] for r in waiting_rows(window)] == [["1", "T3"], ["2", "T4"]]
+    assert [needs_texts(r)[0] for r in needs_rows(window)] == ["3", "4"]
+
+
+def test_needs_you_rows_show_step_title_site_and_the_whole_reason(make_fake, qtbot, fake):
+    fake.seed("https://w.example/1", title="Waiting one")
+    fake.seed_failed("https://www.instagram.com/reel/C8login", "download", "Needs a login.")
+    fake.seed_failed("https://www.youtube.com/watch?v=abc", "transcribe", LONG_REASON, title="A long talk",
+                     platform="youtube")
+    fake.seed_failed("https://example.com/x", "write", "The note could not be saved.", title="Odd")
+    fake.seed_failed("https://example.com/y", "mystery", "Something else.", title="No tag")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 4)
+    assert window.needsHeader.text() == "NEEDS YOU 4"
+    assert window.needsHeader.property("tone") == "danger"
+    assert not window.needsEmpty.isVisible()
+    texts = [needs_texts(r) for r in needs_rows(window)]
+    assert texts == [
+        ["2", "instagram.com/reel/C8login", "Instagram", "DOWNLOAD", "Needs a login."],
+        ["3", "A long talk", "YouTube", "TRANSCRIBE", LONG_REASON],
+        ["4", "Odd", "Other site", "WRITE", "The note could not be saved."],
+        ["5", "No tag", "Other site", "", "Something else."]]
+    rows_ = needs_rows(window)
+    assert label(rows_[0], "rowNumber").property("tone") == "danger"
+    assert label(rows_[0], "stepTag").isVisible() and label(rows_[0], "stepTag").height() == 17
+    assert not label(rows_[3], "stepTag").isVisible()  # a step with no tag shows no tag
+    # The long reason wraps over lines and none of it is cut: it fits inside its row, above the buttons.
+    reason = label(rows_[1], "rowReason")
+    one_line = label(rows_[0], "rowReason").height()
+    assert reason.height() >= 2 * one_line - 2
+    assert reason.heightForWidth(reason.width()) <= reason.height()
+    retry = button(rows_[1], "retryButton")
+    assert reason.geometry().bottom() < retry.geometry().top()
+    assert retry.geometry().bottom() <= rows_[1].height()
+    assert (retry.text(), button(rows_[1], "clearButton").text()) == ("Retry", "Clear")
+
+
+def test_retry_all_and_clear_all_show_only_with_two_or_more(make_fake, qtbot, fake):
+    window = make_fake()
+    wait_for(qtbot, lambda: window.needsEmpty.isVisible())
+    assert not window.retryAllButton.isVisible() and not window.clearAllButton.isVisible()
+    fake.seed_failed("https://a.example/1", "download", "Gone.")
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    assert not window.retryAllButton.isVisible() and not window.clearAllButton.isVisible()
+    fake.seed_failed("https://a.example/2", "download", "Gone.")
+    wait_for(qtbot, lambda: window.retryAllButton.isVisible())
+    assert window.clearAllButton.isVisible()
+    assert (window.retryAllButton.text(), window.clearAllButton.text()) == ("Retry all", "Clear all")
+
+
+def test_retry_all_and_clear_all(make_fake, qtbot, fake):
+    one = fake.seed_failed("https://a.example/1", "download", "Gone.", title="One")
+    two = fake.seed_failed("https://a.example/2", "download", "Gone.", title="Two")
+    window = make_fake()
+    wait_for(qtbot, lambda: window.retryAllButton.isVisible())
+    qtbot.mouseClick(window.retryAllButton, Qt.MouseButton.LeftButton)
+    assert fake.calls == [("retry_failed",)]
+    assert window.replyLine.text() == "› Back in the line: 2 links."
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 2 and needs_rows(window) == [])
+    assert not window.retryAllButton.isVisible()
+    assert [waiting_texts(r)[:2] for r in waiting_rows(window)] == [["1", "One"], ["2", "Two"]]
+    for _ in range(2):  # the worker takes each and it fails again
+        fake.fail(fake.next().id, "check", "Bad.")
+    wait_for(qtbot, lambda: window.clearAllButton.isVisible())
+    fake.calls.clear()
+    qtbot.mouseClick(window.clearAllButton, Qt.MouseButton.LeftButton)
+    assert fake.calls == [("clear_failed",)]
+    assert window.replyLine.text() == "› Cleared 2. Paste a link again to bring it back."
+    wait_for(qtbot, lambda: needs_rows(window) == [] and window.needsEmpty.isVisible())
+
+
+def test_retry_button_puts_that_link_back_and_says_so(make_fake, qtbot, fake):
+    plain = fake.seed_failed("https://a.example/1", "download", "Gone.", title="One")
+    audio = fake.seed_failed("https://a.example/2", "transcribe", "Stopped.", title="Two", audio="C:/runs/2/a.mp3")
+    no_audio = fake.seed_failed("https://a.example/3", "transcribe", "Stopped.", title="Three")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 3)
+    qtbot.mouseClick(button(needs_rows(window)[1], "retryButton"), Qt.MouseButton.LeftButton)
+    assert fake.calls == [("retry", audio.id)]
+    assert window.replyLine.text() == "› Back in the line: Two. The kept audio is reused."
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 1 and len(needs_rows(window)) == 2)
+    assert waiting_texts(waiting_rows(window)[0])[:2] == ["1", "Two"]
+    assert [needs_texts(r)[:2] for r in needs_rows(window)] == [["2", "One"], ["3", "Three"]]
+    qtbot.mouseClick(button(needs_rows(window)[1], "retryButton"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Back in the line: Three"
+    qtbot.mouseClick(button(needs_rows(window)[0], "retryButton"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Back in the line: One"
+    assert (plain.id, no_audio.id) == (1, 3)
+
+
+def test_clear_button_clears_that_link_and_says_how_to_bring_it_back(make_fake, qtbot, fake):
+    fake.seed_failed("https://a.example/1", "download", "Gone.", title="One")
+    two = fake.seed_failed("https://a.example/2", "download", "Gone.", title="Two")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 2)
+    qtbot.mouseClick(button(needs_rows(window)[1], "clearButton"), Qt.MouseButton.LeftButton)
+    assert fake.calls == [("clear", two.id)]
+    assert window.replyLine.text() == "› Cleared: Two. Paste the link again to bring it back."
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    assert not window.retryAllButton.isVisible()  # one is left: the header buttons go
+
+
+def test_drop_file_button_is_made_and_kept_hidden(make_fake, qtbot, fake):
+    fake.seed_failed("https://a.example/1", "download", "Gone.", title="One")
+    fake.seed_failed("https://a.example/2", "transcribe", "Stopped.", title="Two")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 2)
+    for row in needs_rows(window):
+        drop = button(row, "dropFileButton")
+        assert drop.text() == "Drop file…"
+        assert drop.isHidden() and not drop.isVisible()
+    fake.seed_failed("https://a.example/3", "download", "Gone.", title="Three")  # a redraw makes new rows
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 3)
+    assert all(button(r, "dropFileButton").isHidden() for r in needs_rows(window))
+    order = [b.objectName() for b in needs_rows(window)[0].findChildren(QPushButton)]
+    assert order == ["retryButton", "dropFileButton", "clearButton"]  # the design's order
+
+
+def test_all_rows_reachable_with_200_waiting(make_fake, qtbot, fake):
+    for n in range(1, 201):
+        fake.seed(f"https://a.example/{n}", title=f"Clip {n}")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 200)
+    assert window.waitingHeader.text() == "WAITING 200"
+    scroll = window.findChild(QScrollArea, "waitingScroll")
+    bar = scroll.verticalScrollBar()
+    assert bar.maximum() > 0
+    all_rows = waiting_rows(window)
+    assert [waiting_texts(r)[0] for r in all_rows] == [str(n) for n in range(1, 201)]
+    viewport = scroll.viewport()
+    for row in all_rows:  # every one can be scrolled into view, whole
+        scroll.ensureWidgetVisible(row, 0, 0)
+        top = row.mapTo(viewport, QPoint(0, 0)).y()
+        assert top >= 0 and top + row.height() <= viewport.height(), waiting_texts(row)
+    for each in window.findChildren(QLabel):
+        assert "more" not in each.text().lower().split()  # no "and N more"
+    # Retry all with 200 failures draws and reaches every row of Needs you too.
+    for n in range(1, 61):
+        fake.seed_failed(f"https://f.example/{n}", "download", "Gone.", title=f"Bad {n}")
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 60)
+    needs_scroll = window.findChild(QScrollArea, "needsScroll")
+    needs_scroll.ensureWidgetVisible(needs_rows(window)[-1], 0, 0)
+    assert needs_texts(needs_rows(window)[-1])[0] == "260"
+
+
+def test_a_redraw_keeps_the_scroll_place(make_fake, qtbot, fake):
+    for n in range(1, 101):
+        fake.seed(f"https://a.example/{n}", title=f"Clip {n}")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 100)
+    bar = window.findChild(QScrollArea, "waitingScroll").verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    place = bar.value()
+    assert place > 0
+    viewport = window.findChild(QScrollArea, "waitingScroll").viewport()
+    in_view = [r for r in waiting_rows(window) if 0 <= r.mapTo(viewport, QPoint(0, 0)).y() <= viewport.height() - 40]
+    assert in_view and in_view[0] is not waiting_rows(window)[0]  # a row the person can see, well down the list
+    qtbot.mouseClick(button(in_view[0], "removeButton"), Qt.MouseButton.LeftButton)  # click a row that is on show
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 99)
+    qtbot.wait(60)
+    assert bar.value() == place
+
+
+def test_keyboard_focus_moves_to_the_same_button_of_the_next_row(make_fake, qtbot, fake):
+    for n in range(1, 6):
+        fake.seed(f"https://a.example/{n}", title=f"Clip {n}")
+    window = make_fake()
+    window.activateWindow()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 5)
+    third = button(waiting_rows(window)[2], "removeButton")
+    third.setFocus(Qt.FocusReason.TabFocusReason)
+    wait_for(qtbot, lambda: QApplication.focusWidget() is third)
+    qtbot.keyClick(third, Qt.Key.Key_Space)  # Space presses the focused button
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 4)
+    focused = QApplication.focusWidget()
+    assert focused is not None and focused.objectName() == "removeButton"
+    assert focused.accessibleName() == "Remove number 3"  # Clip 4 moved up into number 3 and has the focus now
+    assert waiting_texts(focused.parent())[1] == "Clip 4"
+    assert [b.focusPolicy() for b in window.findChildren(QPushButton, "removeButton")] == [Qt.FocusPolicy.TabFocus] * 4
+
+
+def _focus(window, qtbot, widget):
+    window.activateWindow()
+    widget.setFocus(Qt.FocusReason.TabFocusReason)
+    wait_for(qtbot, lambda: QApplication.focusWidget() is widget)
+
+
+def test_focus_stays_on_the_same_links_button_when_rows_move(make_fake, qtbot, fake):
+    """The worker takes an earlier row: the row at the old place is another link's. Focus follows the link."""
+    for name in "ABCD":
+        fake.seed(f"https://a.example/{name}", title=name)
+    window = make_fake()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 4)
+    _focus(window, qtbot, button(waiting_rows(window)[2], "removeButton"))  # C
+    assert fake.next().title == "A"  # the worker takes A: C is now the second row
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 3)
+    focused = QApplication.focusWidget()
+    assert focused is not None and focused.objectName() == "removeButton"
+    assert waiting_texts(focused.parent())[1] == "C"  # not D, which now sits where C's button was
+    assert fake.calls == []  # nothing was pressed
+
+
+def test_focus_goes_to_the_list_when_the_row_left_without_the_users_action(make_fake, qtbot, fake):
+    for name in "ABC":
+        fake.seed(f"https://a.example/{name}", title=name)
+    window = make_fake()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 3)
+    b = fake.snapshot().waiting[1]
+    _focus(window, qtbot, button(waiting_rows(window)[1], "removeButton"))
+    fake.remove(b.id)  # gone by another route (typed elsewhere, say), not by pressing its button
+    fake.calls.clear()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 2)
+    focused = QApplication.focusWidget()
+    assert not isinstance(focused, QPushButton)  # never another link's button
+    assert focused is window.findChild(QScrollArea, "waitingScroll")  # the list itself
+    assert fake.calls == []
+
+
+def test_focus_moves_to_the_next_row_only_after_the_users_own_action_on_it(make_fake, qtbot, fake):
+    for name in "ABC":
+        fake.seed_failed(f"https://a.example/{name}", "download", "Gone.", title=name)
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 3)
+    _focus(window, qtbot, button(needs_rows(window)[1], "clearButton"))  # B's Clear
+    qtbot.keyClick(QApplication.focusWidget(), Qt.Key.Key_Space)  # the user presses it
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 2)
+    focused = QApplication.focusWidget()
+    assert focused is not None and focused.objectName() == "clearButton"
+    assert needs_texts(focused.parent())[1] == "C"  # the next row's Clear
+    # and the last row: its own Clear pressed, nothing is next, so the one before takes the focus
+    _focus(window, qtbot, button(needs_rows(window)[1], "clearButton"))
+    qtbot.keyClick(QApplication.focusWidget(), Qt.Key.Key_Space)
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    assert needs_texts(QApplication.focusWidget().parent())[1] == "A"
+
+
+def test_a_row_that_stays_keeps_the_focus_when_the_list_is_redrawn_around_it(make_fake, qtbot, fake):
+    fake.seed("https://a.example/a", title="A")
+    fake.seed_failed("https://a.example/f", "download", "Gone.", title="F")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    _focus(window, qtbot, button(needs_rows(window)[0], "retryButton"))
+    fake.seed("https://a.example/b", title="B")  # a waiting link shifts F's number: its row is redrawn
+    wait_for(qtbot, lambda: needs_texts(needs_rows(window)[0])[0] == "3")
+    focused = QApplication.focusWidget()
+    assert focused is not None and focused.objectName() == "retryButton"
+    assert needs_texts(focused.parent())[1] == "F"
+
+
+def test_a_redraw_never_opens_a_window_of_its_own(make_fake, qtbot, fake):
+    """A row's widgets are made before they have a parent: showing one then would open it as a top-level window
+    (a flash on screen, and the main window loses the focus)."""
+    fake.seed("https://a.example/a", title="A")
+    fake.seed_failed("https://a.example/f", "download", "Gone.", title="F")
+    fake.filed_rows.append(filed("Done"))
+    window = make_fake()
+    window.activateWindow()
+    wait_for(qtbot, lambda: window.isActiveWindow())
+    shown = []
+    for event in ("waiting", "failed", "filed"):
+        if event == "waiting":
+            fake.seed("https://a.example/b", title="B")
+        elif event == "failed":
+            fake.seed_failed("https://a.example/g", "check", "Bad.", title="G")
+        else:
+            fake.filed_rows.insert(0, filed("Newer", rel="tiktok/n.md", at=NOON + 5))
+        qtbot.wait(100)
+        shown.append([w.objectName() for w in QApplication.topLevelWidgets() if w.isVisible() and w is not window])
+        assert window.isActiveWindow(), event
+    assert shown == [[], [], []]
+
+
+def test_a_list_is_redrawn_only_when_what_it_shows_changed(make_fake, qtbot, fake):
+    fake.seed("https://a.example/1", title="One")
+    fake.seed_failed("https://a.example/f", "download", "Gone.", title="F")
+    fake.done(fake.seed("https://c").id, filed("Done", at=NOON - 10))
+    window = make_fake()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 1 and len(needs_rows(window)) == 1 and len(rows(window)) == 1)
+    before = (waiting_rows(window)[0], needs_rows(window)[0], rows(window)[0])
+    qtbot.wait(120)  # several polls with nothing new
+    assert (waiting_rows(window)[0], needs_rows(window)[0], rows(window)[0]) == before
+    fake.seed_failed("https://a.example/g", "check", "Bad.", title="G")  # Needs you changes; the others keep their rows
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 2)
+    assert waiting_rows(window)[0] is before[0] and rows(window)[0] is before[2]
+    assert needs_rows(window)[0] is not before[1]
+    again = (waiting_rows(window)[0], needs_rows(window)[0], needs_rows(window)[1])
+    fake.filed_rows.insert(0, filed("Newer", rel="tiktok/n.md", at=NOON - 5))  # Filed today changes; the others keep
+    wait_for(qtbot, lambda: len(rows(window)) == 2)
+    assert (waiting_rows(window)[0], needs_rows(window)[0], needs_rows(window)[1]) == again
+    fake.seed("https://a.example/2", title="Two")  # a waiting link shifts the numbers under Needs you too
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 2)
+    assert [needs_texts(r)[0] for r in needs_rows(window)] == ["3", "4"]
+
+
+# ---- Filed today: the buttons --------------------------------------------------------------------------------------
+
+def test_filed_rows_have_an_open_note_button(make_fake, qtbot, fake, opened, repo):
+    fake.filed_rows += [filed("First", rel="tiktok/2026-11-19-first.md"), filed("Second", rel="youtube/x.md")]
+    window = make_fake()
+    wait_for(qtbot, lambda: len(rows(window)) == 2)
+    first = button(rows(window)[0], "openNoteButton")
+    assert first.text() == "Open note"
+    assert first.accessibleName() == "Open note: First"
+    assert button(rows(window)[1], "openNoteButton").accessibleName() == "Open note: Second"
+    qtbot.mouseClick(button(rows(window)[1], "openNoteButton"), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(first, Qt.MouseButton.LeftButton)
+    assert opened == [repo / "youtube/x.md", repo / "tiktok/2026-11-19-first.md"]
+
+
+@pytest.mark.parametrize("error", [OSError("no app"), ValueError("not allowed")])
+def test_a_note_that_cannot_open_says_so(make_fake, qtbot, fake, error):
+    def refuse(target):
+        raise error
+    fake.filed_rows.append(filed("First"))
+    window = make_fake(open_outside=refuse)
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    qtbot.mouseClick(button(rows(window)[0], "openNoteButton"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› That note could not be opened."
+    assert window.replyLine.property("kind") == "bad"
+
+
+def test_open_in_obsidian_opens_the_transcripts_folder(make_fake, qtbot, opened, repo):
+    window = make_fake()
+    assert window.obsidianButton.text() == "Open in Obsidian"
+    assert window.obsidianButton.isVisible()
+    qtbot.mouseClick(window.obsidianButton, Qt.MouseButton.LeftButton)
+    assert opened == [progress.obsidian_url(repo)]
+    assert opened[0].startswith("obsidian://open?path=") and "\\" not in opened[0] and " " not in opened[0]
+
+
+def test_open_in_obsidian_is_hidden_without_a_transcripts_folder(make_fake):
+    window = make_fake(repo=None)
+    assert window.obsidianButton.isHidden() and not window.obsidianButton.isVisible()
+
+
+@pytest.mark.parametrize("error", [OSError("no app"), ValueError("not allowed")])
+def test_obsidian_that_cannot_open_says_so(make_fake, qtbot, error):
+    def refuse(target):
+        raise error
+    window = make_fake(open_outside=refuse)
+    qtbot.mouseClick(window.obsidianButton, Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Obsidian could not be opened."
+    assert window.replyLine.property("kind") == "bad"
+
+
+# ---- the typed commands ------------------------------------------------------------------------------------------
+
+def test_typed_remove_retry_clear_resolve_the_number_beside_the_link(make_fake, qtbot, fake):
+    a = fake.seed("https://a.example/a", title="A")
+    b = fake.seed("https://a.example/b", title="B")
+    f1 = fake.seed_failed("https://a.example/f1", "download", "Gone.", title="F1")
+    f2 = fake.seed_failed("https://a.example/f2", "transcribe", "Stopped.", title="F2", audio="C:/x.mp3")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 2 and len(needs_rows(window)) == 2)
+    add(window, qtbot, "remove 2")
+    assert window.replyLine.text() == "› Removed: https://a.example/b. Paste it again to put it back."
+    assert fake.calls[-1] == ("remove", b.id)
+    add(window, qtbot, "remove 9")
+    assert window.replyLine.text() == "› Nothing waiting at number 9."
+    add(window, qtbot, "remove 3")  # number 3 is a failed link now: it is not waiting
+    assert window.replyLine.text() == "› Nothing waiting at number 3."
+    assert window.addBox.text() == ""
+    wait_for(qtbot, lambda: [needs_texts(r)[0] for r in needs_rows(window)] == ["2", "3"])
+    add(window, qtbot, "retry 3")
+    assert window.replyLine.text() == "› Back in the line: F2. The kept audio is reused."
+    assert fake.calls[-1] == ("retry", f2.id)
+    add(window, qtbot, "retry 1")  # number 1 is waiting, not under Needs you
+    assert window.replyLine.text() == "› Nothing under Needs you at number 1."
+    add(window, qtbot, "CLEAR 3")  # F2 went back in the line (number 2), so F1 is number 3 now
+    assert window.replyLine.text() == "› Cleared: F1. Paste the link again to bring it back."
+    assert fake.calls[-1] == ("clear", f1.id)
+    assert [i.id for i in fake.snapshot().waiting] == [a.id, f2.id]
+
+
+def test_typed_remove_with_no_number_or_a_bad_one_is_refused(make_fake, qtbot, fake):
+    fake.seed("https://a.example/a", title="A")
+    window = make_fake()
+    for text in ("remove", "remove 0", "remove x"):
+        add(window, qtbot, text)
+        assert window.replyLine.text() == "› Not added: type remove and the number shown beside the link."
+        assert window.replyLine.property("kind") == "bad"
+    assert [i.title for i in fake.snapshot().waiting] == ["A"]
+
+
+def test_bare_retry_and_clear_give_the_all_replies(make_fake, qtbot, fake):
+    fake.seed_failed("https://a.example/1", "download", "Gone.")
+    fake.seed_failed("https://a.example/2", "download", "Gone.")
+    window = make_fake()
+    add(window, qtbot, "retry")
+    assert window.replyLine.text() == "› Back in the line: 2 links."
+    add(window, qtbot, "clear")
+    assert window.replyLine.text() == "› Nothing needs you."
+
+
+def test_already_under_needs_you_reply(make_fake, qtbot, fake):
+    fake.seed("https://a.example/w1", title="W1")
+    fake.seed("https://a.example/w2", title="W2")
+    fake.seed_failed(LINK, "download", "Removed or private.", title="F1")
+    window = make_fake()
+    add(window, qtbot, LINK)
+    assert window.replyLine.text() == "› Already under Needs you as number 3. Press its Retry to try again."
+    assert window.replyLine.property("kind") == "plain"
+    assert [i.url for i in fake.snapshot().waiting] == ["https://a.example/w1", "https://a.example/w2"]  # not put back
+    assert [i.url for i in fake.snapshot().failed] == [LINK]
+
+
+# ---- tag completions ------------------------------------------------------------------------------------------------
+
+TAGS = ["automation", "n8n", "pandas", "python", "Pytorch", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10"]
+
+
+def popup_rows(window) -> list[str]:
+    popup = window.tagCompleter.popup()
+    model = popup.model()
+    return [model.index(i, 0).data() for i in range(model.rowCount())] if popup.isVisible() else []
+
+
+def type_text(window, qtbot, text):
+    window.addBox.setFocus()
+    window.addBox.clear()
+    qtbot.keyClicks(window.addBox, text)
+
+
+def test_tag_completions_offer_the_part_being_typed(make_fake, qtbot, fake):
+    window = make_fake(tags=lambda: list(TAGS))
+    type_text(window, qtbot, f"{LINK} py")
+    wait_for(qtbot, lambda: popup_rows(window) == ["python", "Pytorch"])  # case-insensitive prefix, list order
+    assert window.tagCompleter.popup().objectName() == "tagPopup"
+    type_text(window, qtbot, f"{LINK} python, pa")  # after the last comma
+    wait_for(qtbot, lambda: popup_rows(window) == ["pandas"])
+    type_text(window, qtbot, f"{LINK}  N8")
+    wait_for(qtbot, lambda: popup_rows(window) == ["n8n"])
+    type_text(window, qtbot, f"{LINK} zzz")
+    wait_for(qtbot, lambda: popup_rows(window) == [])  # nothing matches: no popup
+
+
+def test_tag_completions_are_not_offered_while_the_link_is_typed(make_fake, qtbot):
+    window = make_fake(tags=lambda: list(TAGS))
+    type_text(window, qtbot, "https://example.com/py")  # no space yet: this is still the link
+    qtbot.wait(80)
+    assert popup_rows(window) == []
+    type_text(window, qtbot, "py")
+    qtbot.wait(80)
+    assert popup_rows(window) == []
+    type_text(window, qtbot, f"{LINK} ")  # nothing typed of the tag yet
+    qtbot.wait(80)
+    assert popup_rows(window) == []
+
+
+def test_tag_completions_show_at_most_eight_rows(make_fake, qtbot):
+    window = make_fake(tags=lambda: list(TAGS))
+    type_text(window, qtbot, f"{LINK} t")
+    wait_for(qtbot, lambda: len(popup_rows(window)) == 8)
+    assert popup_rows(window) == ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"]
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Return, Qt.Key.Key_Tab])
+def test_enter_or_tab_accepts_the_chosen_tag_without_adding_the_link(make_fake, qtbot, fake, key):
+    window = make_fake(tags=lambda: list(TAGS))
+    type_text(window, qtbot, f"{LINK} python, pa")
+    wait_for(qtbot, lambda: popup_rows(window) == ["pandas"])
+    popup = window.tagCompleter.popup()
+    qtbot.keyClick(popup, Qt.Key.Key_Down)
+    qtbot.keyClick(popup, key)
+    wait_for(qtbot, lambda: window.addBox.text() == f"{LINK} python, pandas")
+    qtbot.wait(40)
+    assert fake.snapshot().waiting == []  # accepting a tag is not adding the link
+    assert not popup.isVisible()
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)  # now Enter adds it, tags as chosen
+    assert [i.topic for i in fake.snapshot().waiting] == ["python, pandas"]
+
+
+def test_tag_completions_are_styled_with_the_list_tokens(make_fake, qtbot, qapp):
+    window = make_fake(tags=lambda: list(TAGS))
+    t = theme.TOKENS["dark"]
+    sheet = qapp.styleSheet()
+    rules = re.findall(r"[^{}]*#tagPopup[^{}]*\{[^}]*\}", sheet)
+    assert len(rules) >= 3  # the popup, its rows, the chosen row
+    rule = " ".join(rules)
+    for token in ("win", "text", "line", "sel", "accentText"):
+        assert t[token] in rule, token
+    assert window.tagCompleter.maxVisibleItems() == 8
+
+
+def test_tags_are_read_once_and_a_new_filed_row_adds_its_tags(make_fake, qtbot, fake, wall):
+    reads: list[int] = []
+
+    def tags():
+        reads.append(1)
+        return ["alpha", "gamma"]
+
+    fake.filed_rows.append(filed("First", tags=("alpha",), at=NOON - 300))
+    window = make_fake(tags=tags)
+    assert len(reads) == 1  # once, at open (the repo is not scanned again)
+    qtbot.wait(120)
+    wall.now = NOON + 180  # the age text moves on ("5m" to "8m"): nothing new
+    qtbot.wait(120)
+    assert len(reads) == 1
+    type_text(window, qtbot, f"{LINK} be")
+    qtbot.wait(60)
+    assert popup_rows(window) == []  # "beta" is not known yet
+    fake.filed_rows.insert(0, filed("Second", rel="tiktok/b.md", tags=("beta", "alpha", "Beta2"), at=NOON + 100))
+    wait_for(qtbot, lambda: len(rows(window)) == 2)
+    type_text(window, qtbot, f"{LINK} be")
+    wait_for(qtbot, lambda: popup_rows(window) == ["Beta2", "beta"])  # case-insensitive, in the cached (sorted) order
+    assert len(reads) == 1  # still once: the new row's tags were merged, not scanned for
+    assert window._tags == sorted({"alpha", "gamma", "beta", "Beta2"})  # sorted, unique
+    type_text(window, qtbot, f"{LINK} ga")
+    wait_for(qtbot, lambda: popup_rows(window) == ["gamma"])  # what was read at open is still offered
+
+
+def test_typed_number_means_the_link_drawn_with_it_even_if_the_line_moved(make_fake, qtbot, fake):
+    """The worker takes the first waiting link after the redraw; Enter then must not hit the link that moved up."""
+    a = fake.seed("https://a.example/a", title="A")
+    fake.seed("https://a.example/b", title="B")
+    c = fake.seed("https://a.example/c", title="C")
+    f1 = fake.seed_failed("https://a.example/f1", "download", "Gone.", title="F1")
+    f2 = fake.seed_failed("https://a.example/f2", "check", "Bad.", title="F2")
+    window = make_fake(poll_ms=3_600_000)  # drawn once; the window will not redraw before Enter
+    assert fake.next().id == a.id  # the worker takes A: live numbers B=1, C=2, F1=3, F2=4 (drawn 2, 3, 4, 5)
+    add(window, qtbot, "remove 2")  # drawn as 2: B. Live, number 2 is C.
+    assert window.replyLine.text() == "› Removed: https://a.example/b. Paste it again to put it back."
+    assert [i.id for i in fake.snapshot().waiting] == [c.id]
+    assert [n.id for n in fake.snapshot().failed] == [f1.id, f2.id]
+
+
+def test_a_typed_number_under_needs_you_means_the_failed_link_drawn_with_it(make_fake, qtbot, fake):
+    a = fake.seed("https://a.example/a", title="A")
+    fake.seed("https://a.example/b", title="B")
+    f1 = fake.seed_failed("https://a.example/f1", "download", "Gone.", title="F1")
+    f2 = fake.seed_failed("https://a.example/f2", "transcribe", "Stopped.", title="F2", audio="C:/x.mp3")
+    window = make_fake(poll_ms=3_600_000)  # drawn: A=1, B=2, F1=3, F2=4
+    assert fake.next().id == a.id  # live: B=1, F1=2, F2=3
+    add(window, qtbot, "retry 4")  # drawn as 4: F2 (and its kept audio). Live, number 4 is nothing.
+    assert window.replyLine.text() == "› Back in the line: F2. The kept audio is reused."
+    assert fake.calls == [("retry", f2.id)]
+    assert [n.id for n in fake.snapshot().failed] == [f1.id]
+
+
+def test_a_number_that_is_not_on_the_drawn_board_answers_nothing_there(make_fake, qtbot, fake):
+    fake.seed("https://a.example/a", title="A")
+    window = make_fake(poll_ms=3_600_000)
+    fake.seed("https://a.example/late", title="Late")  # arrived after the redraw: not on screen, so not number 2
+    add(window, qtbot, "remove 2")
+    assert window.replyLine.text() == "› Nothing waiting at number 2."
+    assert len(fake.snapshot().waiting) == 2
+    add(window, qtbot, "retry 2")
+    assert window.replyLine.text() == "› Nothing under Needs you at number 2."
+
+
+def _typing_state(fake):
+    """One waiting link and three failed: drawn numbers W=1, F1=2, F2=3, F3=4."""
+    w = fake.seed("https://a.example/w", title="W")
+    f1 = fake.seed_failed("https://a.example/f1", "download", "Gone.", title="F1")
+    f2 = fake.seed_failed("https://a.example/f2", "download", "Gone.", title="F2")
+    f3 = fake.seed_failed("https://a.example/f3", "download", "Gone.", title="F3")
+    return w, f1, f2, f3
+
+
+CHANGED = "› The list changed while you typed. Check the number and type it again."
+
+
+def test_a_redraw_after_the_digit_refuses_the_command(make_fake, qtbot, fake):
+    """`clear 3` typed against one board; a redraw moves a different link under 3 before Enter: nothing is cleared."""
+    w, f1, f2, f3 = _typing_state(fake)
+    window = make_fake()  # polls every 20 ms
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 3)
+    window.addBox.setFocus()
+    qtbot.keyClicks(window.addBox, "clear 3")  # on screen, 3 is the second failure
+    assert fake.next().id == w.id  # the worker takes the waiting link: live numbers F1=1, F2=2, F3=3
+    wait_for(qtbot, lambda: needs_texts(needs_rows(window)[0])[0] == "1")  # and the window redrew
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)
+    assert window.replyLine.text() == CHANGED and window.replyLine.property("kind") == "plain"
+    assert fake.calls == []  # neither F2 (typed against) nor F3 (number 3 now) was touched
+    assert [i.id for i in fake.snapshot().failed] == [f1.id, f2.id, f3.id]
+    assert window.addBox.text() == ""  # submitted: type it again
+
+
+def test_a_redraw_before_the_digit_refuses_the_command_the_same_way(make_fake, qtbot, fake):
+    w, f1, f2, f3 = _typing_state(fake)
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 3)
+    window.addBox.setFocus()
+    qtbot.keyClicks(window.addBox, "clear ")  # the board is taken at the first keystroke
+    assert fake.next().id == w.id
+    wait_for(qtbot, lambda: needs_texts(needs_rows(window)[0])[0] == "1")  # redrawn before the number is typed
+    qtbot.keyClicks(window.addBox, "3")  # chosen from the new board: F3
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)
+    assert window.replyLine.text() == CHANGED
+    assert fake.calls == [] and [i.id for i in fake.snapshot().failed] == [f1.id, f2.id, f3.id]
+
+
+def test_a_command_with_no_change_between_typing_and_enter_acts(make_fake, qtbot, fake):
+    w, f1, f2, f3 = _typing_state(fake)
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 3)
+    window.addBox.setFocus()
+    qtbot.keyClicks(window.addBox, "clear 3")
+    qtbot.wait(80)  # several polls, nothing new
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)
+    assert fake.calls == [("clear", f2.id)]
+    assert window.replyLine.text() == "› Cleared: F2. Paste the link again to bring it back."
+
+
+def test_a_redraw_that_leaves_the_number_on_the_same_link_still_acts(make_fake, qtbot, fake):
+    w, f1, f2, f3 = _typing_state(fake)
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 3)
+    window.addBox.setFocus()
+    qtbot.keyClicks(window.addBox, "remove 1")  # W
+    fake.seed("https://a.example/x", title="X")  # another link joins the end of Waiting; Needs you numbers shift
+    wait_for(qtbot, lambda: needs_texts(needs_rows(window)[0])[0] == "3")
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)  # number 1 is still W on both boards
+    assert fake.calls == [("remove", w.id)]
+    assert window.replyLine.text().startswith("› Removed: https://a.example/w.")
+
+
+def test_a_number_on_only_one_of_the_boards_is_refused(make_fake, qtbot, fake):
+    w, f1, f2, f3 = _typing_state(fake)
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 3)
+    window.addBox.setFocus()
+    qtbot.keyClicks(window.addBox, "clear 4")  # F3 is number 4 on the board it was typed on
+    assert fake.next().id == w.id  # after the redraw there are only 3 numbers
+    wait_for(qtbot, lambda: needs_texts(needs_rows(window)[0])[0] == "1")
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)
+    assert window.replyLine.text() == CHANGED and fake.calls == []
+
+
+def test_clearing_the_box_and_typing_again_takes_the_fresh_board(make_fake, qtbot, fake):
+    w, f1, f2, f3 = _typing_state(fake)
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 3)
+    window.addBox.setFocus()
+    qtbot.keyClicks(window.addBox, "clear 3")
+    assert fake.next().id == w.id
+    wait_for(qtbot, lambda: needs_texts(needs_rows(window)[0])[0] == "1")
+    window.addBox.clear()  # the typing board goes
+    qtbot.keyClicks(window.addBox, "clear 3")  # a fresh one is taken: 3 is F3 now
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)
+    assert fake.calls == [("clear", f3.id)]
+    assert [i.id for i in fake.snapshot().failed] == [f1.id, f2.id]
+
+
+def test_the_typing_board_is_dropped_when_the_command_is_submitted(make_fake, qtbot, fake):
+    w, f1, f2, f3 = _typing_state(fake)
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 3)
+    add(window, qtbot, "clear 3")  # F2, by the board it was typed on
+    assert fake.calls == [("clear", f2.id)]
+    assert fake.next().id == w.id  # from now on: F1=1, F3=2
+    wait_for(qtbot, lambda: needs_texts(needs_rows(window)[0])[0] == "1")
+    add(window, qtbot, "clear 2")  # a fresh typing: 2 is F3 on the new drawing
+    assert fake.calls[-1] == ("clear", f3.id)
+
+
+def test_a_pasted_command_is_refused_if_the_list_changed_before_enter(make_fake, qtbot, fake):
+    w, f1, f2, f3 = _typing_state(fake)
+    window = make_fake(poll_ms=3_600_000)
+    window.addBox.setText("retry 2")  # a paste: the box goes from empty to holding text at once (2 is F1)
+    assert fake.next().id == w.id
+    window._poll()  # the window redraws before Enter: 2 is F2 now
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)
+    assert window.replyLine.text() == CHANGED and fake.calls == []
 
 
 # ---- notices -----------------------------------------------------------------------------------------------------
@@ -356,27 +1362,36 @@ def test_no_notices_leaves_no_gap(make):
 
 # ---- outside text ------------------------------------------------------------------------------------------------
 
-def test_outside_text_shown_as_plain_text(make, qtbot, box):
-    window = make(notices=[StartNotice("ERROR", HOSTILE)])
+def test_outside_text_shown_as_plain_text(make_fake, qtbot, box, fake):
+    window_notice = [StartNotice("ERROR", HOSTILE)]
     note = Path("C:/notes/a.md")
+    fake.seed(HOSTILE + "/w", HOSTILE, title=HOSTILE, platform="tiktok")
+    fake.seed_failed(HOSTILE + "/f", "download", HOSTILE, title=HOSTILE)
+    fake.filed_rows.append(filed(HOSTILE, "tiktok", (HOSTILE,), rel=str(note)))
+    window = make_fake(notices=window_notice)
     box.set(Progress("download", 1000.0, None))
     box.set_info(HOSTILE, "tiktok")
-    box.add_filed(filed(HOSTILE, "TikTok", (HOSTILE,), str(note)))
     box.reply(Reply("plain", f"Already filed: {HOSTILE} (TikTok)", note))
     wait_for(qtbot, lambda: window.nowTitle.text() == HOSTILE and len(rows(window)) == 1)
-    wait_for(qtbot, lambda: window.replyLine.isVisible())
+    wait_for(qtbot, lambda: window.replyLine.isVisible() and len(waiting_rows(window)) == 1)
     assert window.nowTitle.text() == HOSTILE
     assert window.replyLine.text() == f"› Already filed: {HOSTILE} (TikTok)"
     assert row_texts(rows(window)[0])[0] == HOSTILE
     assert row_texts(rows(window)[0])[1] == f"TikTok · {HOSTILE}"
+    assert waiting_texts(waiting_rows(window)[0])[1] == HOSTILE
+    assert needs_texts(needs_rows(window)[0])[1] == HOSTILE and needs_texts(needs_rows(window)[0])[4] == HOSTILE
     assert label(window.notices, "noticeText").text() == HOSTILE
     labels = window.findChildren(QLabel)
-    assert len(labels) >= 18  # a real count (it is 18 today): the loop below must have labels to look at
+    assert len(labels) >= 30  # a real count: the loop below must have labels to look at
     for each in labels:
         assert each.textFormat() == Qt.TextFormat.PlainText, (each.objectName(), each.text())
+    for each in window.findChildren(QAbstractButton):  # buttons draw their text as given; none carries outside text
+        assert "<" not in each.text() and each.text() not in (HOSTILE,)
     # The tooltips show the same characters: as a rich-text tooltip they read back as the text itself.
     tipped = [w for w in window.findChildren(QWidget) if w.toolTip()]
-    assert len(tipped) >= 4  # now title, reply line, filed title and meta at least
+    assert len(tipped) >= 9  # now title, reply line, and the title or sub line of each new row at least
+    names = {w.objectName() for w in tipped}
+    assert {"rowTitle", "rowSub", "rowSite", "rowReason", "filedTitle", "filedMeta"} <= names
     texts = {w.toolTip() for w in tipped}
     assert any("&lt;b&gt;x&lt;/b&gt;" in t for t in texts)
     shown = {each.text() for each in labels}
@@ -403,17 +1418,75 @@ def test_plain_sets_plain_text_on_labels_fields_and_buttons(qtbot):
     label_ = QLabel()
     label_.setTextFormat(Qt.TextFormat.RichText)
     field = QLineEdit()
-    button = QPushButton()
-    for widget in (label_, field, button):
+    button_ = QPushButton()
+    for widget in (label_, field, button_):
         qtbot.addWidget(widget)
         ui.plain(widget, HOSTILE)
         assert widget.text() == HOSTILE
     assert label_.textFormat() == Qt.TextFormat.PlainText
 
 
+# ---- hover, focus and colour ---------------------------------------------------------------------------------------
+
+def test_outlined_buttons_turn_their_border_to_the_text_colour_on_hover(make_fake, qtbot, fake, qapp):
+    fake.seed("https://a.example/1", title="One")
+    fake.seed_failed("https://a.example/f", "download", "Gone.", title="F")
+    fake.filed_rows.append(filed("Done"))
+    window = make_fake()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 1 and len(needs_rows(window)) == 1 and len(rows(window)) == 1)
+    outlined = [button(waiting_rows(window)[0], "removeButton"), button(needs_rows(window)[0], "retryButton"),
+                button(needs_rows(window)[0], "dropFileButton"), button(needs_rows(window)[0], "clearButton"),
+                button(rows(window)[0], "openNoteButton"), window.replyButton]
+    assert all(b.property("role") == "outlined" for b in outlined)
+    sheet = qapp.styleSheet()
+    text = theme.TOKENS["dark"]["text"]
+    accent_text = theme.TOKENS["dark"]["accentText"]
+    hover = sheet[sheet.index('QPushButton[role="outlined"]:hover'):]
+    hover = hover[:hover.index("}")]
+    assert f"border: 1px solid {text}" in hover
+    focus = sheet[sheet.index('QPushButton[role="outlined"]:focus'):]
+    focus = focus[:focus.index("}")]
+    assert f"border: 1px solid {accent_text}" in focus  # keyboard focus keeps the amber text border
+    assert sheet.index('QPushButton[role="outlined"]:focus') > sheet.index('QPushButton[role="outlined"]:hover')
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_state_colours_of_the_new_parts_are_readable(mode):
+    """A pair for every part of the new lists that shows a word or a state, measured as drawn (these are opaque
+    colours, nothing translucent): text 4.5:1; the border that shows hover or keyboard focus 3:1."""
+    def luminance(hex_colour):
+        channels = [int(hex_colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    def contrast(a, b):
+        high, low = sorted((luminance(a), luminance(b)), reverse=True)
+        return (high + 0.05) / (low + 0.05)
+
+    t = theme.TOKENS[mode]
+    words = [("danger", "win"),         # the number and reason of a failed row, and the step tag
+             ("danger", "panel"),       # NEEDS YOU {n} in its header strip
+             ("muted", "win"),          # the sub line, the site, the empty words, a waiting number
+             ("muted", "panel"),        # WAITING and FILED TODAY headers
+             ("text", "win"),           # a title, Remove, Clear, Open note
+             ("text", "panel"),         # Clear all
+             ("accentText", "win"),     # Retry
+             ("accentText", "panel")]   # Retry all, Open in Obsidian
+    states = [("text", "win"),          # an outlined button's border on hover
+              ("accentText", "win"),    # an outlined button's border with keyboard focus
+              ("accentText", "panel")]  # a header link-button with keyboard focus
+    assert len(words) == 8 and len(states) == 3  # the lists above are what was checked
+    assert {p: round(contrast(t[p[0]], t[p[1]]), 2) for p in words if contrast(t[p[0]], t[p[1]]) < 4.5} == {}
+    assert {p: round(contrast(t[p[0]], t[p[1]]), 2) for p in states if contrast(t[p[0]], t[p[1]]) < 3} == {}
+    # The checker itself fires on a failing pair (the dark muted text on the light window colour).
+    assert contrast(theme.TOKENS["dark"]["muted"], theme.TOKENS["light"]["win"]) < 4.5
+
+
 # ---- the worker never touches a widget -------------------------------------------------------------------------
 
 def test_worker_never_touches_widgets(make, qtbot, box, line, monkeypatch):
+    from study_transcriber.line import FiledNote  # the logic half's name
+
     main_thread = threading.get_ident()
     window = make()
     off_main: list[str] = []
@@ -460,9 +1533,8 @@ def test_worker_never_touches_widgets(make, qtbot, box, line, monkeypatch):
             box.set(Progress("transcribe", 1005.0, 886))
             box.set_progress(570, 886)
             box.say("working")
-            box.add_filed(filed("A title", "TikTok", ("python",), at=NOON))
             box.reply(Reply("ok", "Filed: A title (TikTok)", Path("C:/notes/a.md")))
-            line.done(item.id)
+            line.done(item.id, FiledNote("tiktok/a.md", "A title", "tiktok", ("python",), NOON))
         except BaseException as error:  # a failure in the thread must fail the test, not vanish
             failures.append(error)
 
@@ -477,3 +1549,101 @@ def test_worker_never_touches_widgets(make, qtbot, box, line, monkeypatch):
     assert window.nowTitle.text() == "A title"
     assert window.replyLine.text() == "› Filed: A title (TikTok)"
     assert off_main == []
+
+
+# ---- the real line (needs the logic half's code: expected to fail in the window half's folder until the join) --------
+
+def test_board_draws_from_real_line(make, qtbot, line, wall, opened, repo):
+    from study_transcriber.line import FiledNote
+
+    line.add("https://www.tiktok.com/@a/video/1", "python")
+    line.add("https://www.youtube.com/watch?v=two", "")
+    line.add("https://www.instagram.com/reel/three", "data, n8n")
+    line.add("https://example.com/four", "")
+    line.add("https://example.com/five", "")
+    done_item = line.next()
+    line.done(done_item.id, FiledNote("tiktok/2026-11-19-one.md", "One", "tiktok", ("python",), NOON - 120))
+    failed_item = line.next()
+    line.fail(failed_item.id, "download", "Removed or private.")
+    window = make()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 3 and len(needs_rows(window)) == 1 and len(rows(window)) == 1)
+    assert window.waitingHeader.text() == "WAITING 3" and window.needsHeader.text() == "NEEDS YOU 1"
+    assert [waiting_texts(r)[0] for r in waiting_rows(window)] == ["1", "2", "3"]
+    assert waiting_texts(waiting_rows(window)[0]) == ["1", "instagram.com/reel/three", "Instagram · data, n8n"]
+    assert waiting_texts(waiting_rows(window)[1]) == ["2", "example.com/four", "Other site"]
+    assert needs_texts(needs_rows(window)[0]) == [
+        "4", "youtube.com/watch?v=two", "YouTube", "DOWNLOAD", "Removed or private."]
+    assert row_texts(rows(window)[0]) == ["One", "TikTok · python", "2m"]
+    qtbot.mouseClick(button(waiting_rows(window)[1], "removeButton"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Removed: https://example.com/four. Paste it again to put it back."
+    qtbot.mouseClick(button(needs_rows(window)[0], "retryButton"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Back in the line: youtube.com/watch?v=two"
+    qtbot.mouseClick(button(rows(window)[0], "openNoteButton"), Qt.MouseButton.LeftButton)
+    assert opened == [repo / "tiktok/2026-11-19-one.md"]
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 3 and needs_rows(window) == [])
+
+
+# ---- screenshots of the board, both themes (grabbed from the widget, never the real screen) ------------------------
+
+def _fill_board(fake: FakeLine) -> None:
+    fake.seed("https://www.tiktok.com/@maker/video/7001", "python, data", title="How I built a nightly backup job")
+    fake.seed("https://www.youtube.com/watch?v=abc123", "", title="A long talk about automating a small business")
+    fake.seed("https://www.instagram.com/reel/C8login", "n8n")
+    fake.seed("https://example.com/some/very/long/path/that/goes/on/and/on/and/on/video.mp4?x=1", "")
+    fake.seed("https://x.com/someone/status/1234567890", "writing, video-editing")
+    fake.seed_failed("https://www.instagram.com/reel/C8login2", "download", "Needs a login.")
+    fake.seed_failed("https://www.youtube.com/watch?v=zzz", "transcribe",
+                     "No new text for 10 minutes, so the run was stopped. The audio is kept.",
+                     title="A talk that stalled", platform="youtube", audio="C:/runs/x/a.mp3")
+    fake.seed_failed("https://x.com/someone/status/99", "details", "This X post can't be read (deleted, protected, "
+                     "or X refused).", platform="x")
+    for index, (title, platform, tags, minutes) in enumerate([
+            ("Error handling in n8n workflows", "youtube", ("n8n", "automation"), 4),
+            ("Why my wiki is a git repo", "tiktok", ("notes",), 38),
+            ("Pandas in ten minutes", "youtube", ("python", "data"), 95),
+            ("A very long title that does not fit in the narrow column and has to be cut at the end", "other", (), 130),
+    ]):
+        fake.filed_rows.append(filed(title, platform, tags, rel=f"{platform}/note-{index}.md", at=NOON - minutes * 60))
+
+
+SHOT_CASES = {
+    "filled": lambda fake: _fill_board(fake),
+    "all-empty": lambda fake: None,
+    "waiting-empty": lambda fake: (_fill_board(fake), [fake.remove(i.id) for i in fake.snapshot().waiting]),
+    "needs-empty": lambda fake: (_fill_board(fake), fake.clear_failed()),
+    "filed-empty": lambda fake: (_fill_board(fake), fake.filed_rows.clear()),
+}
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_board_screenshots_in_both_themes(qtbot, qapp, tmp_path, box, clock, wall, mode):
+    """Grab the window's own widget (``QWidget.grab``) in each state. Into ``T7_SHOTS`` when that names a folder,
+    else into the test's own folder. Each picture must really show the window: not blank, and the themes differ."""
+    folder = Path(os.environ["T7_SHOTS"]) if os.environ.get("T7_SHOTS") else tmp_path
+    folder.mkdir(parents=True, exist_ok=True)
+    theme.apply(qapp, mode)
+    brightness = {}
+    for name, fill in SHOT_CASES.items():
+        fake = FakeLine()
+        fill(fake)
+        window = MainWindow(fake, ProgressBox(), [], False, lambda target: None, tmp_path / "home",
+                            tmp_path / "transcripts", lambda: ["python"], clock=clock, wall=wall, poll_ms=3_600_000)
+        qtbot.addWidget(window)
+        window.show()
+        window.resize(1040, 760)
+        QApplication.processEvents()
+        window.show_reply(Reply("plain", "Added as number 3, tags: python. Its title shows once the download starts."))
+        QApplication.processEvents()
+        image = window.grab().toImage()
+        path = folder / f"board-{mode}-{name}.png"
+        assert image.save(str(path)), path
+        assert path.stat().st_size > 5000
+        assert image.width() == 1040 and image.height() == 760
+        colours = {image.pixelColor(x, y).name() for x in range(0, 1040, 13) for y in range(0, 760, 13)}
+        assert len(colours) >= 6, (mode, name)
+        brightness[name] = image.pixelColor(2, 400).lightness()
+        window.close()
+    t = theme.TOKENS[mode]
+    assert {n: b for n, b in brightness.items()} == {n: brightness["filled"] for n in SHOT_CASES}  # one window colour
+    from PySide6.QtGui import QColor
+    assert abs(brightness["filled"] - QColor(t["win"]).lightness()) <= 2  # the body is the theme's window colour

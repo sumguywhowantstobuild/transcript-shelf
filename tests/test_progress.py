@@ -1,22 +1,32 @@
 """What the worker hands the window, and the pure functions that turn it into words (``progress.py``)."""
 
 import threading
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from study_transcriber import progress
-from study_transcriber.line import MemoryLine
 from study_transcriber.progress import (
-    CHIPS, IDLE, IDLE_BLOCKED, Filed, NowView, Progress, ProgressBox, Reply, add_reply, age_text, blocks,
-    clock_text, failed_reporter, finished_reporter, info_reporter, now_view, site_name, step_reporter,
+    CHIPS, IDLE, IDLE_BLOCKED, STEP_TAGS, Board, NowView, Progress, ProgressBox, Reply, add_reply, age_text, blocks,
+    board, clear_all_reply, clear_reply, clock_text, failed_reporter, finished_reporter, info_reporter,
+    now_view, obsidian_url, remove_reply, retry_all_reply, retry_reply, row_sub, row_title, site_for, site_name,
+    step_reporter,
 )
 from study_transcriber.worker import Outcome
+from test_window import FakeLine  # the line as the frozen connection describes it (a helper, not a test)
 
 
 class FakeClock:
     def __init__(self, t=0.0): self.t = t
     def __call__(self): return self.t
+
+
+def new_line():
+    """A fresh line kept in memory. The window half's tests use the fake that follows the frozen connection; the
+    real ones are checked against the same words by ``test_board_draws_from_real_line`` after the join."""
+    return FakeLine()
 
 
 # -- words ---------------------------------------------------------------------------------------
@@ -122,15 +132,11 @@ def test_replies_come_out_oldest_first_once_and_say_is_a_plain_reply():
     assert box.take_replies() == []
 
 
-def test_filed_list_is_newest_first():
+def test_the_box_no_longer_keeps_filed_rows():
+    """The filed rows live in the line now (``done(id, filed)``); the box only carries steps, info and replies."""
     box = ProgressBox()
-    first = Filed("a", "YouTube", ("x",), Path("a.md"), 1.0)
-    second = Filed("b", "TikTok", (), Path("b.md"), 2.0)
-    box.add_filed(first)
-    box.add_filed(second)
-    assert box.filed() == [second, first]
-    box.filed().clear()  # a copy: the box's own list is not reachable
-    assert box.filed() == [second, first]
+    assert not hasattr(box, "add_filed") and not hasattr(box, "filed")
+    assert not hasattr(progress, "Filed")
 
 
 def test_every_box_method_is_safe_from_two_threads():
@@ -202,23 +208,20 @@ def test_a_new_link_after_a_finished_one_starts_the_clock_again():
     assert box.get().started == 60.0
 
 
-def test_a_filed_link_clears_the_step_adds_to_filed_and_replies_ok_with_open_note(monkeypatch):
+def test_a_filed_link_clears_the_step_and_replies_ok_with_open_note():
     box = ProgressBox()
     box.set(Progress("write", 0.0, None))
     box.set_info("A talk", "youtube")
-    monkeypatch.setattr(progress.time, "time", lambda: 1234.5)
     note = Path("youtube/x.md")
     finished_reporter(box)(Outcome("filed", note, "Filed youtube/x.md", "A talk", "youtube", ("python", "n8n")))
     assert box.get() is None and box.info() == ("", "")
-    assert box.filed() == [Filed("A talk", "YouTube", ("python", "n8n"), note, 1234.5)]
-    assert box.take_replies() == [Reply("ok", "Filed: A talk (YouTube)", note)]
+    assert box.take_replies() == [Reply("ok", "Filed: A talk (YouTube)", note)]  # no row: the line keeps it
 
 
 def test_already_filed_reply_has_open_note():
     box = ProgressBox()
     note = Path("tiktok/x.md")
     finished_reporter(box)(Outcome("duplicate", note, "Already filed as tiktok/x.md", "A clip", "tiktok"))
-    assert box.filed() == []
     assert box.take_replies() == [Reply("plain", "Already filed: A clip (TikTok)", note)]
 
 
@@ -226,14 +229,14 @@ def test_a_failure_clears_the_step_and_adds_no_reply():
     box = ProgressBox()
     box.set(Progress("download", 0.0, None))
     finished_reporter(box)(None)
-    assert box.get() is None and box.take_replies() == [] and box.filed() == []
+    assert box.get() is None and box.take_replies() == []
 
 
-def test_failed_reporter_words_the_reply_bad_with_the_retry_hint():
+def test_failed_reporter_words_the_reply_bad_and_says_where_the_link_is():
     box = ProgressBox()
     failed_reporter(box)("https://a", "download", "Could not download that link.")
     assert box.take_replies() == [Reply("bad", "Not filed (download): Could not download that link. "
-                                               "Type retry to try it again.")]
+                                               "It's under Needs you.")]
 
 
 def test_info_reporter_sets_the_title_and_site():
@@ -304,25 +307,25 @@ def test_now_view_blocked_does_not_change_a_running_view():
 
 
 def test_blank_says_paste_a_link_first():
-    assert add_reply("", MemoryLine(), False, "") == (Reply("plain", "Paste a link first."), None)
-    assert add_reply("   ", MemoryLine(), False, "") == (Reply("plain", "Paste a link first."), None)
+    assert add_reply("", new_line(), False, "") == (Reply("plain", "Paste a link first."), None)
+    assert add_reply("   ", new_line(), False, "") == (Reply("plain", "Paste a link first."), None)
 
 
 def test_add_box_refuses_non_link():
-    line = MemoryLine()
+    line = new_line()
     assert add_reply("hello there", line, False, "") == (Reply("bad", "That isn't a link or a video file."), None)
     assert line.snapshot().waiting == []
 
 
 def test_other_refusals_say_why():
-    line = MemoryLine()
+    line = new_line()
     assert add_reply("https://a -topic", line, False, "") == (Reply("bad", "Not added: the topic starts with a dash."), None)
     assert add_reply("https://a x://y", line, False, "") == (Reply("bad", "Not added: the topic looks like a link."), None)
     assert line.snapshot().waiting == []
 
 
 def test_add_box_adds_and_replies_number():
-    line = MemoryLine()
+    line = new_line()
     assert add_reply("https://a Python, n8n", line, False, "") == (
         Reply("plain", "Added as number 1, tags: python, n8n. Its title shows once the download starts."), None)
     assert add_reply("https://b", line, False, "") == (
@@ -332,20 +335,20 @@ def test_add_box_adds_and_replies_number():
 
 
 def test_added_tags_are_the_notes_tags():
-    line = MemoryLine()
+    line = new_line()
     reply, _ = add_reply("https://a C++ , AI tools", line, False, "")
     assert reply.text == "Added as number 1, tags: cplusplus, ai-tools. Its title shows once the download starts."
 
 
 def test_added_while_blocked_is_kept_with_the_blocked_words():
-    line = MemoryLine()
+    line = new_line()
     reply, action = add_reply("https://a Python", line, True, "")
     assert (reply, action) == (Reply("plain", "Added as number 1. It starts once the problem is fixed."), None)
     assert [i.url for i in line.snapshot().waiting] == ["https://a"]
 
 
 def test_the_number_counts_from_the_place_in_waiting_not_the_id():
-    line = MemoryLine()
+    line = new_line()
     line.add("https://old", "")
     line.next()  # running: not waiting
     reply, _ = add_reply("https://a", line, False, "")
@@ -354,18 +357,22 @@ def test_the_number_counts_from_the_place_in_waiting_not_the_id():
     assert reply.text.startswith("Added as number 2.")
 
 
-def test_requeued_a_failed_link_pasted_again():
-    line = MemoryLine()
+def test_already_under_needs_you_reply():
+    line = new_line()
     line.add("https://a", "")
     line.fail(line.next().id, "download", "x")
     line.add("https://b", "")
-    reply, _ = add_reply("https://a", line, False, "")
-    assert reply == Reply("plain", "Put back in the line as number 2.")
-    assert [i.url for i in line.snapshot().waiting] == ["https://b", "https://a"]
+    line.add("https://c", "")
+    reply, action = add_reply("https://a", line, False, "")
+    # one running number: the two waiting links are 1 and 2, so the failed one is 3
+    assert (reply, action) == (
+        Reply("plain", "Already under Needs you as number 3. Press its Retry to try again."), None)
+    assert [i.url for i in line.snapshot().waiting] == ["https://b", "https://c"]  # not put back
+    assert [i.url for i in line.snapshot().failed] == ["https://a"]
 
 
 def test_already_running_and_already_waiting():
-    line = MemoryLine()
+    line = new_line()
     line.add("https://run", "")
     line.add("https://wait1", "")
     line.add("https://wait2", "")
@@ -377,7 +384,7 @@ def test_already_running_and_already_waiting():
 
 
 def test_a_link_the_worker_took_before_the_snapshot_is_number_one():
-    class Racing(MemoryLine):
+    class Racing(FakeLine):
         def snapshot(self):  # the worker took the only waiting link between add and snapshot
             self.next()
             return super().snapshot()
@@ -387,15 +394,309 @@ def test_a_link_the_worker_took_before_the_snapshot_is_number_one():
     assert reply.text.startswith("Added as number 1")
 
 
-def test_commands_still_work_until_the_buttons_replace_them():
-    line = MemoryLine()
+def test_bare_retry_and_clear_give_the_all_replies_and_quit_is_unchanged():
+    line = new_line()
     line.add("https://a", "")
     line.fail(line.next().id, "download", "x")
-    assert add_reply("retry", line, False, "") == (Reply("plain", "Put 1 failed link(s) back in the line"), None)
+    assert add_reply("retry", line, False, "") == (Reply("plain", "Back in the line: 1 link."), None)
     line.fail(line.next().id, "download", "x")
-    assert add_reply("clear", line, False, "") == (Reply("plain", "Cleared 1 failed link(s)"), None)
+    assert add_reply("clear", line, False, "") == (
+        Reply("plain", "Cleared 1. Paste a link again to bring it back."), None)
+    assert add_reply("retry", line, False, "") == (Reply("plain", "Nothing needs you."), None)
+    assert add_reply("clear", line, False, "") == (Reply("plain", "Nothing needs you."), None)
     assert add_reply("quit", line, False, "") == (None, "quit")
 
 
 def test_a_command_works_while_blocked():
-    assert add_reply("quit", MemoryLine(), True, "") == (None, "quit")
+    assert add_reply("quit", new_line(), True, "") == (None, "quit")
+
+
+# -- the lists: numbers, rows and replies (Task 7) -----------------------------------------------
+
+
+def _state():
+    """Two waiting links (ids 1, 2), then two failed (ids 3, 4): numbers 1, 2 then 3, 4."""
+    line = new_line()
+    line.seed("https://www.tiktok.com/@a/video/1", "Python", title="First")
+    line.seed("https://www.youtube.com/watch?v=two", "")
+    line.seed_failed("https://example.com/three", "download", "Needs a login.", title="Three")
+    line.seed_failed("https://x.com/a/status/4", "transcribe", "Stopped.", title="Four", audio="C:/runs/4/a.mp3")
+    return line
+
+
+def test_the_board_numbers_waiting_then_failed_with_one_running_number():
+    line = _state()
+    result = board(line.snapshot())
+    assert isinstance(result, Board)
+    assert [(n, i.id) for n, i in result.waiting] == [(1, 1), (2, 2)]
+    assert [(n, i.id) for n, i in result.failed] == [(3, 3), (4, 4)]
+    assert board(new_line().snapshot()) == Board([], [])
+
+
+def test_numbers_follow_run_order_after_a_removal():
+    line = _state()
+    assert line.remove(1) is not None
+    result = board(line.snapshot())
+    assert [(n, i.id) for n, i in result.waiting] == [(1, 2)]
+    assert [(n, i.id) for n, i in result.failed] == [(2, 3), (3, 4)]
+    line.next()  # the worker takes the first waiting link: it is running, so it has no number
+    result = board(line.snapshot())
+    assert result.waiting == [] and [(n, i.id) for n, i in result.failed] == [(1, 3), (2, 4)]
+
+
+def test_a_retried_link_goes_to_the_back_of_the_numbers():
+    line = _state()
+    assert line.retry(3)
+    result = board(line.snapshot())
+    assert [(n, i.id) for n, i in result.waiting] == [(1, 1), (2, 2), (3, 3)]
+    assert [(n, i.id) for n, i in result.failed] == [(4, 4)]
+
+
+@pytest.mark.parametrize("title, url, expected", [
+    ("A title", "https://a.example/x", "A title"),
+    ("", "https://www.tiktok.com/@a/video/1", "tiktok.com/@a/video/1"),
+    ("", "http://example.com/a?b=1", "example.com/a?b=1"),
+    ("", "HTTPS://WWW.Example.com/Path", "Example.com/Path"),
+    ("", "https://wwwx.example.com/", "wwwx.example.com/"),  # only a leading "www." goes
+    ("", "https://www.www.example.com/", "www.example.com/"),  # and only once
+])
+def test_row_title_is_the_title_else_the_link_without_scheme_and_www(title, url, expected):
+    assert row_title(SimpleNamespace(title=title, url=url)) == expected
+
+
+@pytest.mark.parametrize("url, site", [
+    ("https://www.tiktok.com/@a/video/1", "TikTok"), ("https://vm.tiktok.com/abc/", "TikTok"),
+    ("https://www.youtube.com/watch?v=a", "YouTube"), ("https://m.youtube.com/watch?v=a", "YouTube"),
+    ("https://youtu.be/abc", "YouTube"), ("https://www.facebook.com/x/videos/1", "Facebook"),
+    ("https://fb.watch/abc/", "Facebook"), ("https://www.instagram.com/reel/a/", "Instagram"),
+    ("https://x.com/a/status/1", "X"), ("https://twitter.com/a/status/1", "X"),
+    ("https://mobile.twitter.com/a/status/1", "X"), ("HTTPS://WWW.TIKTOK.COM/a", "TikTok"),
+    ("https://example.com/video.mp4", "Other site"), ("https://nottiktok.com/a", "Other site"),
+    ("https://tiktok.com.evil.example/a", "Other site"), ("https://evil.example/tiktok.com", "Other site"),
+    ("https://tiktok.com@evil.example/a", "Other site"), ("https://evil.example@tiktok.com/a", "TikTok"),
+    ("https://[::1/", "Other site"), ("https://", "Other site"), ("", "Other site"),
+])
+def test_site_for_reads_the_host_when_the_platform_is_not_known_yet(url, site):
+    assert site_for(SimpleNamespace(platform="", url=url)) == site
+
+
+def test_site_for_prefers_the_platform_once_the_details_are_known():
+    assert site_for(SimpleNamespace(platform="youtube", url="https://example.com/a")) == "YouTube"
+    assert site_for(SimpleNamespace(platform="other", url="https://www.tiktok.com/a")) == "Other site"
+    assert site_for(SimpleNamespace(platform="x", url="https://example.com/a")) == "X"
+
+
+def test_row_sub_is_the_site_and_the_tags():
+    assert row_sub(SimpleNamespace(platform="", url="https://www.tiktok.com/a", topic="")) == "TikTok"
+    assert row_sub(SimpleNamespace(platform="", url="https://www.tiktok.com/a", topic="python, n8n")) == (
+        "TikTok · python, n8n")
+    assert row_sub(SimpleNamespace(platform="youtube", url="https://x.example/", topic="C++ , AI tools")) == (
+        "YouTube · cplusplus, ai-tools")  # the tags the note will carry
+    assert row_sub(SimpleNamespace(platform="", url="https://x.example/", topic=" , ")) == "Other site"
+
+
+def test_step_tags():
+    assert STEP_TAGS == {"download": "DOWNLOAD", "details": "DETAILS", "transcribe": "TRANSCRIBE", "check": "CHECK",
+                         "write": "WRITE"}
+
+
+def test_remove_reply_words():
+    line = _state()
+    assert remove_reply(line, 1) == Reply("plain", "Removed: https://www.tiktok.com/@a/video/1. "
+                                                   "Paste it again to put it back.")
+    assert remove_reply(line, 1) == Reply("plain", "That link is no longer waiting.")  # gone already
+    assert remove_reply(line, 3) == Reply("plain", "That link is no longer waiting.")  # failed, not waiting
+    assert remove_reply(line, 99) == Reply("plain", "That link is no longer waiting.")
+    assert [i.id for i in line.snapshot().waiting] == [2] and [i.id for i in line.snapshot().failed] == [3, 4]
+
+
+def test_retry_reply_words():
+    line = _state()
+    assert retry_reply(line, 3) == Reply("plain", "Back in the line: Three")
+    assert retry_reply(line, 4) == Reply("plain", "Back in the line: Four. The kept audio is reused.")
+    assert retry_reply(line, 3) == Reply("plain", "That link no longer needs you.")  # it is waiting now
+    assert retry_reply(line, 1) == Reply("plain", "That link no longer needs you.")  # waiting all along
+    assert retry_reply(line, 99) == Reply("plain", "That link no longer needs you.")
+    assert [i.id for i in line.snapshot().waiting] == [1, 2, 3, 4]
+
+
+def test_retry_reply_names_the_link_by_its_title_or_its_link():
+    line = new_line()
+    line.seed_failed("https://www.instagram.com/reel/C8login", "download", "Needs a login.")
+    assert retry_reply(line, 1) == Reply("plain", "Back in the line: instagram.com/reel/C8login")
+
+
+def test_the_kept_audio_is_only_mentioned_for_a_transcribe_failure_that_has_audio():
+    line = new_line()
+    line.seed_failed("https://a.example/1", "transcribe", "Stopped.", title="NoAudio")
+    line.seed_failed("https://a.example/2", "check", "Bad.", title="CheckWithAudio", audio="C:/a.mp3")
+    line.seed_failed("https://a.example/3", "transcribe", "Stopped.", title="Both", audio="C:/b.mp3")
+    assert retry_reply(line, 1).text == "Back in the line: NoAudio"
+    assert retry_reply(line, 2).text == "Back in the line: CheckWithAudio"
+    assert retry_reply(line, 3).text == "Back in the line: Both. The kept audio is reused."
+
+
+def test_clear_reply_words():
+    line = _state()
+    assert clear_reply(line, 3) == Reply("plain", "Cleared: Three. Paste the link again to bring it back.")
+    assert clear_reply(line, 3) == Reply("plain", "That link no longer needs you.")
+    assert clear_reply(line, 1) == Reply("plain", "That link no longer needs you.")  # waiting: not cleared
+    assert [i.id for i in line.snapshot().waiting] == [1, 2] and [i.id for i in line.snapshot().failed] == [4]
+    assert clear_reply(line, 4).text == "Cleared: Four. Paste the link again to bring it back."
+
+
+def test_retry_all_and_clear_all_replies():
+    line = new_line()
+    assert retry_all_reply(line) == Reply("plain", "Nothing needs you.")
+    assert clear_all_reply(line) == Reply("plain", "Nothing needs you.")
+    line.seed_failed("https://a.example/1", "download", "x")
+    assert retry_all_reply(line) == Reply("plain", "Back in the line: 1 link.")
+    line.seed_failed("https://a.example/2", "download", "x")
+    line.seed_failed("https://a.example/3", "download", "x")
+    assert retry_all_reply(line) == Reply("plain", "Back in the line: 2 links.")
+    line.seed_failed("https://a.example/4", "download", "x")
+    line.seed_failed("https://a.example/5", "download", "x")
+    assert clear_all_reply(line) == Reply("plain", "Cleared 2. Paste a link again to bring it back.")
+
+
+def test_a_button_acts_on_the_id_it_was_given_not_a_number():
+    line = new_line()
+    a = line.seed("https://a.example/a", title="A")
+    b = line.seed("https://a.example/b", title="B")
+    line.remove(a.id)  # B is number 1 now, where A was when the row was drawn
+    assert remove_reply(line, a.id).text == "That link is no longer waiting."
+    assert [i.id for i in line.snapshot().waiting] == [b.id]  # B untouched
+    assert remove_reply(line, b.id).text.startswith("Removed: https://a.example/b")
+
+
+@pytest.mark.parametrize("text, reply", [
+    ("remove 1", "Removed: https://www.tiktok.com/@a/video/1. Paste it again to put it back."),
+    ("remove 3", "Nothing waiting at number 3."),  # 3 is a failed link
+    ("remove 9", "Nothing waiting at number 9."),
+    ("retry 3", "Back in the line: Three"),
+    ("retry 4", "Back in the line: Four. The kept audio is reused."),
+    ("retry 2", "Nothing under Needs you at number 2."),  # 2 is waiting
+    ("retry 9", "Nothing under Needs you at number 9."),
+    ("clear 4", "Cleared: Four. Paste the link again to bring it back."),
+    ("clear 1", "Nothing under Needs you at number 1."),
+    ("CLEAR 9999", "Nothing under Needs you at number 9999."),
+])
+def test_typed_commands_resolve_the_number_through_the_board(text, reply):
+    line = _state()
+    assert add_reply(text, line, False, "") == (Reply("plain", reply), None)
+
+
+def test_typed_commands_change_only_the_link_at_that_number():
+    line = _state()
+    add_reply("remove 2", line, False, "")
+    assert [i.id for i in line.snapshot().waiting] == [1] and len(line.snapshot().failed) == 2
+    add_reply("retry 2", line, False, "")  # failed Three: number 2 now
+    assert [i.id for i in line.snapshot().waiting] == [1, 3] and [i.id for i in line.snapshot().failed] == [4]
+
+
+def test_typed_remove_without_a_number_is_refused_in_words():
+    line = _state()
+    assert add_reply("remove", line, False, "") == (
+        Reply("bad", "Not added: type remove and the number shown beside the link."), None)
+    assert add_reply("remove 0", line, False, "")[0].kind == "bad"
+    assert len(line.snapshot().waiting) == 2
+
+
+def test_obsidian_url_is_the_folder_percent_encoded():
+    url = obsidian_url(PureWindowsPath("C:/Users/Some One/ç&=#?/transcripts"))  # explicit, so it holds on any host
+    assert url == "obsidian://open?path=C%3A%5CUsers%5CSome%20One%5C%C3%A7%26%3D%23%3F%5Ctranscripts"
+    split = urlsplit(url)
+    assert (split.scheme, split.netloc, split.path, split.fragment) == ("obsidian", "open", "", "")
+    assert parse_qs(split.query) == {"path": [r"C:\Users\Some One\ç&=#?\transcripts"]}  # reads back as the path
+    for raw in ("&", "=", "#", " ", "\\", ":", "/"):
+        assert raw not in url.removeprefix("obsidian://open?path=")
+
+
+def test_obsidian_url_leaves_nothing_the_opener_would_refuse():
+    from study_transcriber.opener import allowed
+
+    assert allowed(obsidian_url(PureWindowsPath("C:/Users/Some One/transcripts")))
+
+
+def test_typed_numbers_resolve_against_the_board_the_window_drew():
+    """The worker takes a waiting link between the redraw and Enter: every live number shifts, but the number the
+    person read on screen still points at the link drawn with it."""
+    line = new_line()
+    a = line.seed("https://a.example/a", title="A")
+    b = line.seed("https://a.example/b", title="B")
+    c = line.seed("https://a.example/c", title="C")
+    f1 = line.seed_failed("https://a.example/f1", "download", "Gone.", title="F1")
+    f2 = line.seed_failed("https://a.example/f2", "transcribe", "Stopped.", title="F2", audio="C:/x.mp3")
+    drawn = board(line.snapshot())  # A=1, B=2, C=3, F1=4, F2=5
+    assert line.next().id == a.id  # the worker took A: live numbers are now B=1, C=2, F1=3, F2=4
+    assert add_reply("remove 2", line, False, "", board=drawn)[0].text.startswith("Removed: https://a.example/b.")
+    assert [i.id for i in line.snapshot().waiting] == [c.id]  # B went; C, which moved into place 2, did not
+    reply, _ = add_reply("retry 5", line, False, "", board=drawn)
+    assert reply.text == "Back in the line: F2. The kept audio is reused."  # drawn as 5; live it is number 4
+    assert [i.id for i in line.snapshot().failed] == [f1.id]
+    assert add_reply("clear 4", line, False, "", board=drawn)[0].text.startswith("Cleared: F1.")
+    assert line.snapshot().failed == []
+    assert b.id and c.id
+
+
+def test_a_number_not_on_the_drawn_board_answers_nothing_there():
+    line = _state()
+    drawn = board(line.snapshot())  # waiting 1, 2; failed 3, 4
+    line.seed("https://a.example/late", title="Late")  # added after the redraw: live number 3, not drawn
+    assert add_reply("remove 3", line, False, "", board=drawn)[0].text == "Nothing waiting at number 3."
+    assert add_reply("retry 9", line, False, "", board=drawn)[0].text == "Nothing under Needs you at number 9."
+    assert len(line.snapshot().waiting) == 3
+
+
+def test_a_drawn_number_whose_link_has_moved_on_says_so():
+    line = _state()
+    drawn = board(line.snapshot())
+    line.remove(1)  # gone from the line since the redraw
+    assert add_reply("remove 1", line, False, "", board=drawn)[0].text == "That link is no longer waiting."
+    line.retry(3)
+    assert add_reply("clear 3", line, False, "", board=drawn)[0].text == "That link no longer needs you."
+    assert [i.id for i in line.snapshot().waiting] == [2, 3]
+
+
+def test_without_a_drawn_board_the_numbers_come_from_the_line_now():
+    line = _state()
+    assert add_reply("remove 1", line, False, "")[0].text.startswith("Removed: ")
+
+
+CHANGED_WORDS = "The list changed while you typed. Check the number and type it again."
+
+
+def test_a_typed_number_that_means_another_link_on_the_board_drawn_now_is_refused():
+    line = _state()  # waiting 1, 2; failed 3, 4
+    typed = board(line.snapshot())
+    line.next()  # the worker takes the first waiting link: now waiting 1; failed 2, 3
+    drawn = board(line.snapshot())
+    for text in ("remove 2", "retry 3", "clear 3", "retry 4", "clear 1"):
+        assert add_reply(text, line, False, "", board=typed, drawn=drawn) == (Reply("plain", CHANGED_WORDS), None), text
+    assert [i.id for i in line.snapshot().waiting] == [2] and [i.id for i in line.snapshot().failed] == [3, 4]
+
+
+def test_a_typed_number_on_the_same_link_on_both_boards_acts():
+    line = _state()
+    typed = board(line.snapshot())
+    line.seed("https://a.example/late", title="Late")  # joins the end of Waiting; the failed numbers shift
+    drawn = board(line.snapshot())
+    reply, _ = add_reply("remove 1", line, False, "", board=typed, drawn=drawn)
+    assert reply.text.startswith("Removed: https://www.tiktok.com/@a/video/1.")
+    assert add_reply("remove 9", line, False, "", board=typed, drawn=drawn)[0].text == "Nothing waiting at number 9."
+
+
+def test_a_number_on_neither_board_still_says_nothing_is_there():
+    line = _state()
+    typed = drawn = board(line.snapshot())
+    assert add_reply("retry 9", line, False, "", board=typed, drawn=drawn)[0].text == (
+        "Nothing under Needs you at number 9.")
+
+
+def test_hostile_text_stays_text_in_replies():
+    line = new_line()
+    hostile = '<b>x</b><img src="\\\\host\\share\\p.png">'
+    item = line.seed_failed("https://a.example/1", "download", hostile, title=hostile)
+    assert retry_reply(line, item.id).text == f"Back in the line: {hostile}"
+    line.seed_failed("https://a.example/2", "download", hostile, title=hostile)
+    assert clear_reply(line, 2).text == f"Cleared: {hostile}. Paste the link again to bring it back."

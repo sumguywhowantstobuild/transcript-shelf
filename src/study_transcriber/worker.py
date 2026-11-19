@@ -29,7 +29,7 @@ from study_transcriber.download import (
     StepFailed, VideoInfo, check_length, fetch_info, probe_duration, update_ytdlp,
 )
 from study_transcriber.download import download as download_audio
-from study_transcriber.line import Item, Line
+from study_transcriber.line import FiledNote, Item, Line
 from study_transcriber.linkline import tags_from_text
 from study_transcriber.note import note_rel, render_note
 from study_transcriber.paragraphs import group
@@ -97,6 +97,7 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
         raise StepFailed("download", problem)
     info = fetch_info(tools, item.url)
     ctx.on_info(info.title, info.platform)
+    ctx.line.set_info(item.id, info.title, info.platform)
     existing = find_existing(repo, info.platform, info.video_id)
     if existing is not None:
         return Outcome("duplicate", existing, f"Already filed as {existing.relative_to(repo).as_posix()}",
@@ -193,7 +194,11 @@ def work_one(ctx: Context, finished: Callable[[Outcome | None], None]) -> bool:
         ctx.on_failed(item.url, failure.step, failure.message)
         finished(None)
     else:
-        ctx.line.done(item.id)
+        if outcome.kind == "filed" and outcome.note is not None:
+            rel = outcome.note.relative_to(ctx.settings.transcripts).as_posix()
+            ctx.line.done(item.id, FiledNote(rel, outcome.title, outcome.platform, outcome.tags, time.time()))
+        else:
+            ctx.line.done(item.id)
         finished(outcome)
     return True
 

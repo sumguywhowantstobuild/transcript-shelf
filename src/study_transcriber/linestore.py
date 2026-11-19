@@ -8,7 +8,13 @@ A busy timeout makes a write wait for the other thread instead of failing.
 Finished links stay in the table as ``done`` so the window can show "Done: n since this
 start"; ``open_line`` clears them at the next start (``remove_done``). ``added_at`` is
 the place in the queue: a nanosecond clock made strictly increasing, and a link put
-back in the line (retry, re-paste) gets a new one, which sends it to the back.
+back in the line (retry) gets a new one, which sends it to the back.
+
+The file's version is ``PRAGMA user_version`` (``SCHEMA_VERSION``). A file made before the version existed (0) is
+migrated in one ``BEGIN IMMEDIATE`` transaction, so a step that fails changes nothing; a file from a newer tool
+raises ``NewerFile`` before anything is written and is never moved. The tables beside the line are not part of it:
+``outbox`` (notes written and not yet committed), ``filed`` (notes filed, kept 30 days for the Filed today list),
+``inbox_receipts`` (Task 14) and ``meta`` (text values by key). ``recover`` and ``remove_done`` never touch them.
 
 A file SQLite cannot read (not a database, or corrupt pages) is moved aside by
 ``open_line`` and a new empty one is started. Only those two SQLite errors count as
@@ -16,6 +22,7 @@ damage; a locked or busy file is never moved.
 """
 
 import contextlib
+import json
 import sqlite3
 import threading
 import time
@@ -23,15 +30,21 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from study_transcriber.line import FAILED, IN_PROGRESS, WAITING, Item, Snapshot
+from study_transcriber.cleanup import remove_run
+from study_transcriber.line import FAILED, IN_PROGRESS, WAITING, FiledNote, Item, Snapshot, day_bounds
 
 DONE = "done"
+SCHEMA_VERSION = 2
+FILED_KEPT_SECONDS = 30 * 24 * 60 * 60
 _TIMEOUT_SECONDS = 10.0
-_COLUMNS = "id, url, topic, state, step, message, run_dir, audio, attempts, interrupted"
+_COLUMNS = ("id, url, topic, state, step, message, run_dir, audio, attempts, interrupted, "
+            "source, file_path, file_id, again, title, platform")
 _DAMAGE_CODES = (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS links (
+# The line as it was at version 1 (every file before Task 7) and the columns version 2 adds, in the order a migrated
+# file gets them; a new file is made with the same columns in the same order.
+_LINKS_SCHEMA = """
+CREATE TABLE links (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     url         TEXT    NOT NULL,
     topic       TEXT    NOT NULL,
@@ -45,6 +58,14 @@ CREATE TABLE IF NOT EXISTS links (
     added_at    INTEGER NOT NULL
 )
 """
+_NEW_LINK_COLUMNS = (
+    ("source", "TEXT NOT NULL DEFAULT 'paste'"),  # paste, phone, command, file
+    ("file_path", "TEXT"),
+    ("file_id", "TEXT"),
+    ("again", "INTEGER NOT NULL DEFAULT 0"),
+    ("title", "TEXT NOT NULL DEFAULT ''"),
+    ("platform", "TEXT NOT NULL DEFAULT ''"),
+)
 
 # Notes written and not yet committed: the path inside the transcripts repo and the SHA-256 of the bytes written.
 # Not part of the line: ``recover`` and ``remove_done`` never touch it, so rows survive a restart.
@@ -54,10 +75,38 @@ CREATE TABLE IF NOT EXISTS outbox (
     sha256 TEXT NOT NULL
 )
 """
+# GitHub's global issue id is the key, so an inbox item is recorded once however often it is seen (Task 14 fills it).
+_RECEIPTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS inbox_receipts (
+    id          INTEGER PRIMARY KEY,
+    repo        TEXT    NOT NULL,
+    number      INTEGER NOT NULL,
+    received_at INTEGER NOT NULL
+)
+"""
+_FILED_SCHEMA = """
+CREATE TABLE IF NOT EXISTS filed (
+    rel      TEXT NOT NULL,
+    title    TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    tags     TEXT NOT NULL,
+    filed_at REAL NOT NULL
+)
+"""
+_META_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+)
+"""
 
 
 class DamagedFile(Exception):
     """The file is not a readable SQLite database."""
+
+
+class NewerFile(Exception):
+    """The file was saved by a newer Transcriber than this one. It is left exactly as it is."""
 
 
 def _is_damage(exc: sqlite3.DatabaseError) -> bool:
@@ -73,9 +122,9 @@ class LineStore:
         self._lock = threading.Lock()
         self._conns: list[sqlite3.Connection] = []
         try:
+            self._refuse_newer()
             conn = self._conn()
-            conn.execute(_SCHEMA)
-            conn.execute(_OUTBOX_SCHEMA)
+            self._prepare(conn)
             if conn.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                 raise DamagedFile("the integrity check failed")
         except sqlite3.DatabaseError as exc:
@@ -112,6 +161,55 @@ class LineStore:
         for conn in conns:
             conn.close()
 
+    @staticmethod
+    def _version(conn: sqlite3.Connection) -> int:
+        return conn.execute("PRAGMA user_version").fetchone()[0]
+
+    def _refuse_newer(self) -> None:
+        """Raise ``NewerFile`` for a file from a newer tool before any writable connection exists. A writable open
+        switches a rollback-journal file to WAL, and a writable close can checkpoint a WAL an unclean shutdown left,
+        so the version is read through a read-only connection, which also sees a version that is only in the
+        uncheckpointed WAL and changes neither the database nor the -wal file."""
+        if not self._path.exists():
+            return
+        conn = sqlite3.connect(f"{self._path.absolute().as_uri()}?mode=ro", uri=True, timeout=self._timeout)
+        try:
+            version = self._version(conn)
+        finally:
+            conn.close()
+        if version > SCHEMA_VERSION:
+            raise NewerFile(f"the line is at version {version}")
+
+    def _prepare(self, conn: sqlite3.Connection) -> None:
+        """Bring the file to ``SCHEMA_VERSION``. A newer file is refused before anything is written. Making a new
+        file and migrating an old one are the same steps in one transaction, so a step that fails changes nothing."""
+        version = self._version(conn)
+        if version > SCHEMA_VERSION:
+            raise NewerFile(f"the line is at version {version}")
+        if version == SCHEMA_VERSION:
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            version = self._version(conn)  # another start may have finished while this one waited for the lock
+            if version > SCHEMA_VERSION:
+                raise NewerFile(f"the line is at version {version}")
+            if version < SCHEMA_VERSION:
+                has_links = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'links'")
+                if has_links.fetchone() is None:
+                    conn.execute(_LINKS_SCHEMA)
+                have = {row[1] for row in conn.execute("PRAGMA table_info(links)")}
+                for name, definition in _NEW_LINK_COLUMNS:
+                    if name not in have:
+                        conn.execute(f"ALTER TABLE links ADD COLUMN {name} {definition}")
+                for schema in (_OUTBOX_SCHEMA, _RECEIPTS_SCHEMA, _FILED_SCHEMA, _META_SCHEMA):
+                    conn.execute(schema)
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+
     @contextlib.contextmanager
     def _write(self):
         conn = self._conn()
@@ -131,10 +229,7 @@ class LineStore:
             row = c.execute("SELECT id, state FROM links WHERE url = ? AND state != ? ORDER BY id LIMIT 1",
                             (url, DONE)).fetchone()
             if row is not None:
-                if row[1] != FAILED:
-                    return "already in the line"
-                self._requeue(c, [row[0]])
-                return "requeued"
+                return "needs you" if row[1] == FAILED else "already in the line"
             c.execute("INSERT INTO links (url, topic, state, added_at) VALUES (?, ?, ?, ?)",
                       (url, topic, WAITING, self._stamp(c)))
             return "added"
@@ -156,9 +251,17 @@ class LineStore:
         with self._write() as c:
             c.execute("UPDATE links SET step = ? WHERE id = ?", (step, id))
 
-    def done(self, id: int) -> None:
+    def set_info(self, id: int, title: str, platform: str) -> None:
+        with self._write() as c:
+            c.execute("UPDATE links SET title = ?, platform = ? WHERE id = ?", (title, platform, id))
+
+    def done(self, id: int, filed: FiledNote | None = None) -> None:
+        """The link is finished; the filed row goes in with it, in the same transaction."""
         with self._write() as c:
             c.execute("UPDATE links SET state = ? WHERE id = ?", (DONE, id))
+            if filed is not None:
+                c.execute("INSERT INTO filed (rel, title, platform, tags, filed_at) VALUES (?, ?, ?, ?, ?)",
+                          (filed.rel, filed.title, filed.platform, json.dumps(list(filed.tags)), filed.filed_at))
 
     def fail(self, id: int, step: str, message: str) -> None:
         with self._write() as c:
@@ -172,6 +275,34 @@ class LineStore:
         with self._write() as c:
             c.execute("UPDATE links SET audio = ? WHERE id = ?", (path, id))
 
+    def remove(self, id: int) -> Item | None:
+        """Delete a waiting row and return it; None, with nothing changed, for any other state or id."""
+        with self._write() as c:
+            row = c.execute(f"SELECT {_COLUMNS} FROM links WHERE id = ? AND state = ?", (id, WAITING)).fetchone()
+            if row is None:
+                return None
+            c.execute("DELETE FROM links WHERE id = ?", (id,))
+            return Item(*row)
+
+    def retry(self, id: int) -> bool:
+        """Put a failed row at the back of the line; False, with nothing changed, for any other state or id."""
+        with self._write() as c:
+            if c.execute("SELECT 1 FROM links WHERE id = ? AND state = ?", (id, FAILED)).fetchone() is None:
+                return False
+            self._requeue(c, [id])
+            return True
+
+    def clear(self, id: int) -> Item | None:
+        """Delete a failed row, then its run folder; None, with nothing changed, for any other state or id."""
+        with self._write() as c:
+            row = c.execute(f"SELECT {_COLUMNS} FROM links WHERE id = ? AND state = ?", (id, FAILED)).fetchone()
+            if row is None:
+                return None
+            c.execute("DELETE FROM links WHERE id = ?", (id,))
+        item = Item(*row)
+        remove_run(self._path.parent, item.run_dir)  # after the commit: a folder is never removed for a row that stayed
+        return item
+
     def retry_failed(self) -> int:
         with self._write() as c:
             ids = [r[0] for r in c.execute("SELECT id FROM links WHERE state = ? ORDER BY id", (FAILED,))]
@@ -183,7 +314,9 @@ class LineStore:
             items = [Item(*r) for r in c.execute(f"SELECT {_COLUMNS} FROM links WHERE state = ? ORDER BY id",
                                                  (FAILED,))]
             c.execute("DELETE FROM links WHERE state = ?", (FAILED,))
-            return items
+        for item in items:
+            remove_run(self._path.parent, item.run_dir)
+        return items
 
     def snapshot(self) -> Snapshot:
         c = self._conn()
@@ -199,6 +332,35 @@ class LineStore:
         finally:
             c.execute("COMMIT")
         return Snapshot(done, Item(*row) if row else None, waiting, failed)
+
+    # -- the filed list and the meta values --------------------------------------
+
+    def filed_today(self, now: float | None = None) -> list[FiledNote]:
+        """The notes filed on the local calendar day of ``now`` (default: the present), newest first."""
+        start, end = day_bounds(now)
+        rows = self._conn().execute("SELECT rel, title, platform, tags, filed_at FROM filed "
+                                    "WHERE filed_at >= ? AND filed_at < ? ORDER BY filed_at DESC, rowid DESC",
+                                    (start, end)).fetchall()
+        return [FiledNote(rel, title, platform, tuple(json.loads(tags)), filed_at)
+                for rel, title, platform, tags, filed_at in rows]
+
+    def filed_since(self, at: float) -> int:
+        return self._conn().execute("SELECT count(*) FROM filed WHERE filed_at >= ?", (at,)).fetchone()[0]
+
+    def prune_filed(self, now: float | None = None) -> None:
+        """Forget filed notes older than 30 days (the notes themselves are untouched)."""
+        cutoff = (time.time() if now is None else now) - FILED_KEPT_SECONDS
+        with self._write() as c:
+            c.execute("DELETE FROM filed WHERE filed_at < ?", (cutoff,))
+
+    def meta_get(self, key: str) -> str | None:
+        row = self._conn().execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return None if row is None else row[0]
+
+    def meta_set(self, key: str, value: str) -> None:
+        with self._write() as c:
+            c.execute("INSERT INTO meta (key, value) VALUES (?, ?) "
+                      "ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, value))
 
     # -- the outbox --------------------------------------------------------------
 
@@ -238,7 +400,7 @@ class LineStore:
         if again:
             messages.append(f"{again} link(s) were stopped by the last shutdown and will run again.")
         if gave_up:
-            messages.append(f"{gave_up} link(s) were stopped twice and are now failed; type retry to try again.")
+            messages.append(f"{gave_up} link(s) were stopped twice and are now under Needs you.")
         return messages
 
     def remove_done(self) -> None:
@@ -273,6 +435,7 @@ def open_line(path: Path, timeout: float = _TIMEOUT_SECONDS) -> tuple[LineStore,
         message = (f"The saved line could not be read, so it was moved to {aside.name} "
                    "and a new empty line was started.")
     store.remove_done()
+    store.prune_filed()
     return store, message
 
 

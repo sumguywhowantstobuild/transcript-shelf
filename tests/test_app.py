@@ -2,6 +2,7 @@
 (marked ``# runs after the join``) uses the real ones. Every timer a test starts is owned by the test and stopped when
 it ends, so a timer that never fired cannot end a later test's event loop."""
 
+import os
 import runpy
 import subprocess
 import sys
@@ -321,7 +322,7 @@ def test_the_worker_reports_through_the_box_the_window_reads(start, qapp):
     ctx.backup(4)
     ctx.on_failed("https://a", "download", "Could not download that link.")
     assert box.take_replies() == [Reply("plain", "commit: refused"), Reply(
-        "bad", "Not filed (download): Could not download that link. Type retry to try it again.")]
+        "bad", "Not filed (download): Could not download that link. It's under Needs you.")]
     assert box.backup_notice() == "backup pending: 4 commits"
     assert isinstance(box.get(), Progress)
 
@@ -404,6 +405,73 @@ def test_a_damaged_line_and_an_interrupted_link_are_info_notices_before_the_rest
     levels = [n.level for n in start.window.notices]
     assert levels[0] == "INFO" and levels[-2:] == ["WARN", "ERROR"]
     assert "could not be read" in start.window.notices[0].text
+
+
+# -- Task 7: a line from a newer version, and what the window is given ------------------------------------
+
+NEWER_LINE = "This line was saved by a newer Transcriber, so it was not opened."
+NEWER_LINE_MORE = "Install the newer version, or move line.db out of the working folder to start with an empty line."
+
+
+def make_newer_line(tmp_path) -> bytes:
+    """A line.db whose version is above this tool's, in WAL mode as the tool leaves it; returns its bytes."""
+    import sqlite3
+
+    db = tmp_path / "line.db"
+    raw = sqlite3.connect(db, isolation_level=None)
+    raw.execute("PRAGMA journal_mode=WAL")
+    raw.execute("CREATE TABLE links (id INTEGER PRIMARY KEY, url TEXT)")
+    raw.execute("INSERT INTO links (url) VALUES ('https://kept')")
+    raw.execute("PRAGMA user_version = 3")
+    raw.close()
+    return db.read_bytes()
+
+
+def test_a_line_from_a_newer_version_says_so_in_a_box_and_does_not_open(start, qapp, tmp_path):
+    before = make_newer_line(tmp_path)
+    assert run(qapp) == 1
+    (box,) = start.boxes
+    assert box["title"] == "Transcriber" and box["icon"] == QMessageBox.Icon.Critical
+    assert box["buttons"] == QMessageBox.StandardButton.Ok and box["format"] == Qt.TextFormat.RichText
+    assert box["text"] == f"<b>{NEWER_LINE}</b>" and box["more"] == NEWER_LINE_MORE
+    assert FakeWindow.instances == [] and start.worker_started.wait(0.3) is False  # no window, no worker
+    assert (tmp_path / "line.db").read_bytes() == before  # never changed
+    assert list(tmp_path.glob("line.db.damaged-*")) == []  # and never moved aside
+
+
+def test_a_line_from_a_newer_version_leaves_the_lock_and_the_pipe_free(start, qapp, monkeypatch, tmp_path):
+    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    monkeypatch.setattr(app, "server_name", lambda: name)
+    make_newer_line(tmp_path)
+    assert run(qapp) == 1
+    from study_transcriber.lock import acquire
+
+    again = acquire(tmp_path)
+    assert again is not None  # a new copy can start (and say the same thing)
+    again.release()
+
+
+def test_the_window_is_given_the_working_folder_the_repo_and_the_tag_completions(start, qapp, monkeypatch, tmp_path):
+    transcripts = tmp_path / "my-transcripts"
+    (tmp_path / "settings.env").write_text(f"TRANSCRIPTS_PATH={transcripts}\n", encoding="utf-8")
+    asked = []
+    monkeypatch.setattr(app, "existing_tags", lambda repo: asked.append(repo) or ["python", "n8n"])
+    assert run(qapp) == 0
+    window = start.window
+    assert window.blocked is False and window.open_outside is app.open_outside
+    assert window.kwargs["home"] == tmp_path and window.kwargs["repo"] == transcripts
+    assert set(window.kwargs) == {"home", "repo", "tags"}
+    assert asked == []  # nothing is read until the window asks
+    assert window.kwargs["tags"]() == ["python", "n8n"] and asked == [transcripts]
+
+
+def test_without_usable_settings_the_window_has_no_repo_and_no_tags(start, qapp, monkeypatch, tmp_path):
+    (tmp_path / "settings.env").write_text("ENGINE_PATHS=D:\\typo\n", encoding="utf-8")
+    monkeypatch.setattr(app, "existing_tags", lambda repo: pytest.fail("no repo is known, so none is read"))
+    assert run(qapp) == 0
+    window = start.window
+    assert window.blocked is True and window.kwargs["home"] == tmp_path and window.kwargs["repo"] is None
+    assert window.kwargs["tags"]() == []
 
 
 # -- the end ----------------------------------------------------------------------------------------
@@ -562,6 +630,17 @@ def test_the_real_window_opens_with_the_real_theme(qapp, tmp_path, monkeypatch, 
     from PySide6.QtWidgets import QApplication
 
     monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(tmp_path))
+    # An explicit transcripts folder with one made-up note: the real window scans it for tag completions, and the
+    # default would be the real repo on this laptop.
+    transcripts = tmp_path / "test-transcripts"
+    (transcripts / "youtube").mkdir(parents=True)
+    (transcripts / "youtube" / "made-up.md").write_text(
+        "---\ntype: transcript\ntags: [made-up]\nsummary: x\n---\n\nbody\n", encoding="utf-8")
+    (tmp_path / "settings.env").write_text(f"TRANSCRIPTS_PATH={transcripts}\n", encoding="utf-8")
+    assert app.load_settings(tmp_path, os.environ).transcripts == transcripts
+    scanned: list[Path] = []
+    real_tags = app.existing_tags
+    monkeypatch.setattr(app, "existing_tags", lambda repo: scanned.append(repo) or real_tags(repo))
     monkeypatch.setattr(app, "server_name", lambda: f"study-transcriber-test-{uuid.uuid4().hex}"[:60])
     monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
     monkeypatch.setattr(app, "repo_problem", lambda settings: None)
@@ -582,3 +661,4 @@ def test_the_real_window_opens_with_the_real_theme(qapp, tmp_path, monkeypatch, 
     finally:
         timers.stop_all()
     assert "Transcriber" in titles
+    assert set(scanned) <= {transcripts}  # whatever the window scanned was the made-up folder, never another repo
