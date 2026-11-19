@@ -9,6 +9,7 @@ Every piece of outside text (titles, links, sites, tags, reasons, replies, notic
 """
 
 import re
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -27,6 +28,9 @@ from study_transcriber import progress, theme, ui
 from study_transcriber.line import Line
 from study_transcriber.notices import LastOpen, Notice, Recheck
 from study_transcriber.progress import ProgressBox, Reply
+from study_transcriber.tray import (
+    CloseQuestion, Notifier, StillWorking, TrayIcon, Watcher, is_busy, status_line, tray_state,
+)
 
 NARROW_BELOW = 880  # narrower than this, the window takes the narrow layout (the design draws it at 400 to 480)
 _BAR_BLOCKS = 48
@@ -851,6 +855,18 @@ class MainWindow(QMainWindow):
         label.setMinimumHeight(22)  # the chips' height, so the row does not jump when they come and go
         self.nowLabel = label
         top.addWidget(label)
+        self.nowTag = QLabel()  # "STARTED AGAIN AFTER A STOP", right of NOW while the running link was restarted
+        self.nowTag.setObjectName("nowTag")
+        self.nowTag.setFont(theme.mono(11, spacing_em=0.04))
+        self.nowTag.setFixedHeight(20)
+        ui.plain(self.nowTag, "STARTED AGAIN AFTER A STOP")
+        self.nowTag.hide()
+        top.addWidget(self.nowTag)
+        self._now_top = top
+        self._tag_row = QHBoxLayout()  # where the tag goes on a narrow window: a row of its own under NOW
+        self._tag_row.setContentsMargins(0, 0, 0, 0)
+        self._tag_row.addStretch(1)  # the tag keeps its own width
+        self._tag_shown = False
         self.nowChips = QWidget()
         self.nowChips.setObjectName("nowChips")
         self._chip_layout = QHBoxLayout(self.nowChips)
@@ -864,6 +880,7 @@ class MainWindow(QMainWindow):
         self.nowElapsed = _label("nowElapsed", theme.mono(12))
         top.addWidget(self.nowElapsed)
         panel.addLayout(top)
+        panel.addLayout(self._tag_row)
 
         self._info_row = QWidget()
         info = QHBoxLayout(self._info_row)
@@ -1067,12 +1084,7 @@ class MainWindow(QMainWindow):
     # ---- the add box and the reply line ----------------------------------------------------------------------
 
     def bring_to_front(self) -> None:
-        if self.isMinimized():
-            self.showNormal()
-        elif not self.isVisible():
-            self.show()
-        self.raise_()
-        self.activateWindow()
+        self._surface()  # also from the tray: a hidden window is shown, a minimised one restored
         self.show_reply(Reply("plain", "Already open: brought to the front."))
 
     def show_reply(self, reply: Reply) -> None:
@@ -1152,18 +1164,24 @@ class MainWindow(QMainWindow):
     # ---- drawing what the worker left in the box and the line ------------------------------------------------
 
     def closeEvent(self, event) -> None:
-        self._timer.stop()
-        try:
-            notice_words.mark_closed_cleanly(self._line)  # the next open then does not say "closed unexpectedly"
-        except Exception:  # a line that cannot be written must never stop the window closing
-            pass
+        if not self._closing:
+            choice = self._close_choice()
+            if choice == "cancel":
+                event.ignore()
+                return
+            if choice == "keep":
+                event.ignore()
+                self._hide_to_tray()
+                return
+            self._shut_down()
         super().closeEvent(event)
 
     def _poll(self) -> None:
         replies = self._box.take_replies()
         if replies:
             self.show_reply(replies[-1])
-        if self._box.take_stuck():
+        stuck = self._box.take_stuck()  # taken once: the board's notice and the tray both get it
+        if stuck:
             self.notices.set("stuck", notice_words.stuck_notice())
         backup = self._box.backup()
         backup_notice = notice_words.backup_notice(backup, self._repo)
@@ -1174,6 +1192,7 @@ class MainWindow(QMainWindow):
         self._draw_now()
         self._draw_lists()
         self._draw_since(backup)
+        self._tray_poll(stuck)
 
     def _draw_since(self, backup) -> None:
         """The heading's counts (or, narrow, the counts line): filed since the last open, what needs you and what
@@ -1245,6 +1264,7 @@ class MainWindow(QMainWindow):
         self.nowDetail.setFont(theme.mono(12) if running else theme.sans(13))
         self._detail_row.setVisible(not (narrow and running))  # idle, the sentence still shows on a narrow window
         self._detail_layout.setContentsMargins(0, 6 if has_bar else 12 if running else 10, 0, 0)
+        self._draw_tag()
 
     def _draw_lists(self) -> None:
         """Read the line once and draw the three lists; each is rebuilt only when what it shows has changed."""
@@ -1424,3 +1444,146 @@ class MainWindow(QMainWindow):
         open_note.clicked.connect(lambda _checked=False, rel=rel: self._open_filed_note(rel))
         layout.addWidget(open_note, 0, Qt.AlignmentFlag.AlignVCenter)
         return row
+
+    # ---- the tray, the close question and quitting (Task 9) --------------------------------------------------
+    # The defaults are class attributes, so a window made without ``attach_tray`` (and the first ``_poll`` of the
+    # constructor, which runs before it) closes and quits the way it always did.
+
+    _tray: TrayIcon | None = None
+    _notifier: Notifier | None = None
+    _watcher: Watcher | None = None
+    _quitting: threading.Event | None = None
+    _quit_app: Callable[[], None] | None = None
+    _closing = False  # the window has decided to quit: its closing is no longer asked about
+    _asking = False  # the close question is on screen
+
+    def attach_tray(self, tray: TrayIcon | None, notifier: Notifier, quitting: threading.Event | None,
+                    quit_app: Callable[[], None]) -> None:
+        """Give the window its tray (None when the system has none: then closing never asks, there being nowhere to
+        keep working), the event the worker looks at once the app is quitting, and the way to end the app."""
+        self._tray, self._notifier, self._quitting, self._quit_app = tray, notifier, quitting, quit_app
+        if tray is not None:
+            self._watcher = Watcher(self._line.filed_since)
+            tray.openRequested.connect(self._surface)
+            tray.quitRequested.connect(self.request_quit)
+            tray.notificationClicked.connect(self.open_at)
+        self._tray_poll()
+
+    def _tray_poll(self, stuck: bool = False) -> None:
+        """Last in every poll: the tray's icon and words, and the notifications that are now due. ``stuck`` is the
+        box's ``take_stuck()`` of this poll, taken by ``_poll`` (it can be taken only once)."""
+        tray = self._tray
+        if tray is None:
+            return
+        snapshot = self._line.snapshot()
+        blocked = self._blocked
+        tray.set_state(tray_state(snapshot, blocked), status_line(snapshot, self._box.get(), blocked))
+        events = self._watcher.update(snapshot, blocked, self._box.backup().state, self._clock(), self._wall(),
+                                      stuck)
+        for event in events:
+            if self._notifier.should_notify(event, self._window_active()):
+                tray.popup(*self._notifier.words(event))
+
+    def _window_active(self) -> bool:
+        """The window is in front of the person: shown, not minimised and the active window."""
+        return self.isVisible() and not self.isMinimized() and self.isActiveWindow()
+
+    def _surface(self) -> None:
+        """Show the window and bring it to the front, from hidden (in the tray) or minimised."""
+        QApplication.setQuitOnLastWindowClosed(True)  # off only while hidden, so the tray keeps the app alive
+        if self.isMinimized():
+            self.showNormal()
+        elif not self.isVisible():
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def open_at(self, target: str) -> None:
+        """A click on a notification: the window, at the part that needs you when ``target`` is ``"needs"``
+        (the NEEDS YOU tab when narrow; the Needs you list scrolled to its top when wide)."""
+        self._surface()
+        if target == "needs":
+            if self._narrow:
+                self._select_tab("needs")
+            else:
+                self._needs.scroll.verticalScrollBar().setValue(0)
+
+    def request_quit(self) -> None:
+        """The tray's Quit: the same as closing the window (asks while links run or wait, else quits)."""
+        self.close()
+
+    def _close_choice(self) -> str:
+        """What closing does now: ``"quit"``, or what the person answers while links run or wait: ``"keep"``,
+        ``"quit"`` or ``"cancel"``. With no tray there is nowhere to keep working, so it quits."""
+        if self._tray is None:
+            return "quit"
+        if self._asking:  # a second close while the question is up (the tray's Quit): the first one is answered
+            return "cancel"
+        try:
+            snapshot = self._line.snapshot()
+        except Exception:  # a line that cannot be read must never stop the window closing
+            return "quit"
+        if not is_busy(snapshot, self._blocked):
+            return "quit"
+        self._asking = True
+        try:
+            return self._ask_close(1 if snapshot.current is not None else 0, len(snapshot.waiting))
+        finally:
+            self._asking = False
+
+    def _ask_close(self, running: int, waiting: int) -> str:
+        question = CloseQuestion(running, waiting, self if self.isVisible() else None)
+        question.exec()
+        return question.choice
+
+    def _hide_to_tray(self) -> None:
+        """Keep working in the tray: the window goes, the app stays (and keeps watching the line). The person is told
+        once per hide: only when the window was showing and now is not (Keep working chosen again from the tray's
+        Quit, with the window already hidden, says nothing more)."""
+        QApplication.setQuitOnLastWindowClosed(False)
+        was_showing = self.isVisible()
+        self.hide()
+        event = StillWorking()
+        if was_showing and self._notifier.should_notify(event, self._window_active()):
+            self._tray.popup(*self._notifier.words(event))
+
+    def _shut_down(self) -> None:
+        """Quit now, or an idle close: the worker is told first (it then records nothing and takes nothing), the
+        running link goes back to the front of the line, not counted as a stop, the close is marked clean, and the
+        app ends (which ends every program it started)."""
+        self._closing = True
+        self._timer.stop()
+        if self._quitting is not None:
+            self._quitting.set()
+        try:
+            running = self._line.snapshot().current
+            if running is not None:
+                self._line.put_back(running.id)
+        except Exception:  # whatever cannot be written is recovered as a stop at the next open
+            pass
+        try:
+            notice_words.mark_closed_cleanly(self._line)  # the next open then does not say "closed unexpectedly"
+        except Exception:  # a line that cannot be written must never stop the window closing
+            pass
+        if self._tray is not None:
+            self._tray.hide()
+        if self._quit_app is not None:
+            self._quit_app()
+
+    def _draw_tag(self) -> None:
+        """The tag on Now while the link running now was started again after a stop; right of NOW, or in a row of its
+        own under it when narrow."""
+        current = self._line.snapshot().current
+        shown = current is not None and current.interrupted >= 1
+        tag = self.nowTag
+        in_row = self._tag_row.indexOf(tag) >= 0
+        if self._narrow and not in_row:
+            self._now_top.removeWidget(tag)
+            self._tag_row.insertWidget(0, tag)
+        elif not self._narrow and in_row:
+            self._tag_row.removeWidget(tag)
+            self._now_top.insertWidget(1, tag)
+        self._tag_row.setContentsMargins(0, 8 if shown and self._narrow else 0, 0, 0)
+        if shown != self._tag_shown:
+            self._tag_shown = shown
+            tag.setVisible(shown)

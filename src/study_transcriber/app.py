@@ -19,7 +19,7 @@ from collections.abc import Callable
 from datetime import date
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from study_transcriber import theme
 from study_transcriber.instance import InstanceServer, ask_first_to_show, server_name
@@ -33,6 +33,7 @@ from study_transcriber.progress import (
 from study_transcriber.repo import existing_tags, repo_problem
 from study_transcriber.settings import Settings, SettingsError, home_dir, load_settings
 from study_transcriber.startup import check_tools, tools_from
+from study_transcriber.tray import Notifier, TrayIcon, carrying_words
 from study_transcriber.window import MainWindow
 from study_transcriber.worker import Context, worker_loop
 
@@ -62,11 +63,13 @@ class _Checks:
     worker runs, only the warnings are looked at again with the settings it was started with, and a second worker is
     never started."""
 
-    def __init__(self, home, line, box: ProgressBox, infos: list[str]) -> None:
+    def __init__(self, home, line, box: ProgressBox, infos: list[str],
+                 quitting: threading.Event | None = None) -> None:
         self._home = home
         self._line = line
         self._box = box
         self._infos = infos  # what the start recovered: shown once, never checked again
+        self._quitting = quitting  # set by the window when the app quits; the worker then records nothing more
         self.settings: Settings | None = None
         self.running = False
 
@@ -104,9 +107,13 @@ class _Checks:
         ctx = Context(settings, tools_from(settings, shutil.which), self._line, date.today, step_reporter(box),
                       say=box.say, backup=box.set_backup, on_bytes=box.set_bytes, on_progress=box.set_progress,
                       on_info=info_reporter(box), on_failed=failed_reporter(box),
-                      wants_backup=box.take_backup_request)
+                      wants_backup=box.take_backup_request, quitting=self._quitting)
         threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()
         self.running = True
+
+
+def _tray_available() -> bool:
+    return QSystemTrayIcon.isSystemTrayAvailable()
 
 
 def _tags_of(checks: _Checks) -> Callable[[], list[str]]:
@@ -134,6 +141,7 @@ def main_window(argv: list[str] | None = None) -> int:
         _error_box(_NOT_ANSWERING, _NOT_ANSWERING_MORE)
         return 1
     server = None
+    tray = None
     try:
         box = ProgressBox()
         try:
@@ -142,7 +150,10 @@ def main_window(argv: list[str] | None = None) -> int:
             _error_box(_NEWER_LINE, _NEWER_LINE_MORE)
             return 1
         last_open = read_last_open(line, time.time())  # before anything else can close the window
-        checks = _Checks(home, line, box, ([damaged] if damaged else []) + line.recover())
+        # The link a stop left running starts again once; the window says so with its title (recover does not).
+        carrying = carrying_words(line.snapshot().current)
+        quitting = threading.Event()  # the window sets it when quitting; the worker looks at it
+        checks = _Checks(home, line, box, ([damaged] if damaged else []) + line.recover(), quitting)
         # Links already in the line stay saved and wait for a start that works.
         notices, blocked = checks.run(first=True)
         settings = checks.settings
@@ -153,12 +164,21 @@ def main_window(argv: list[str] | None = None) -> int:
         # last because what it calls is the window.
         server = InstanceServer(server_name(), window.bring_to_front)
         server.listen()  # a pipe that cannot be taken is ignored: the window still works
+        # With no system tray there is nowhere to keep working, so closing never asks; the quit is still clean.
+        tray = TrayIcon() if _tray_available() else None
+        window.attach_tray(tray, Notifier(), quitting, application.quit)
+        if tray is not None:
+            tray.show()
         window.show()
         if blocked:
             window.show_reply(Reply("plain", _STARTED_WITH_PROBLEM))
+        elif carrying:
+            window.show_reply(Reply("plain", carrying))
         application.exec()
         return 0
     finally:
+        if tray is not None:
+            tray.hide()
         if server is not None:
             server.close()
         lock.release()

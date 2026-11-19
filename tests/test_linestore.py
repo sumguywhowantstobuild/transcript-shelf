@@ -56,7 +56,7 @@ def test_in_progress_retried_once(db):
     messages = second.recover()
     waiting = second.snapshot().waiting
     assert [(i.url, i.state, i.interrupted) for i in waiting] == [("https://a", "waiting", 1)]
-    assert messages and all(isinstance(m, str) for m in messages)
+    assert messages == []  # a restart is said by the window, with the link's title (Task 9); only a second stop here
     item = second.next(); second.set_step(item.id, "transcribe")  # in progress again, then the tool stops again
     second.close()
 
@@ -394,8 +394,7 @@ def test_migration_from_v1_keeps_every_link_and_outbox_row(db):
 def test_a_migrated_file_works_as_the_line(db):
     make_v1(db)
     store = LineStore(db)
-    assert store.recover() == [  # the running link was interrupted once before, so: it runs again once
-        "1 link(s) were stopped by the last shutdown and will run again."]
+    assert store.recover() == []  # the running link runs again once; the window says so (Task 9), not recover
     assert [i.url for i in store.snapshot().waiting] == ["https://waiting", "https://kept-audio", "https://running"]
     [failed] = store.snapshot().failed
     assert (failed.url, failed.step, failed.message, failed.run_dir, failed.attempts, failed.interrupted) == (
@@ -542,7 +541,7 @@ def test_recover_says_it_in_the_words_of_the_needs_you_list(db):
     first.add("https://a", ""); first.next()
     first.close()
     second = LineStore(db)
-    assert second.recover() == ["1 link(s) were stopped by the last shutdown and will run again."]
+    assert second.recover() == []  # the first stop is said by the window, with the link's title (Task 9)
     second.next()
     second.close()
     third = LineStore(db)

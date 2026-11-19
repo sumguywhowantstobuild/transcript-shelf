@@ -109,6 +109,21 @@ QLabel[role="chip"] { color: $muted; background: transparent; border: 1px solid 
                       padding: 0 8px; }
 QLabel[role="chip"][state="done"] { padding-left: 23px; }
 QLabel[role="chip"][state="active"] { color: $accentText; background: $sel; border: 1px solid $accentLine; }
+QLabel#nowTag { color: $accentText; background: $sel; border: 1px solid $accentLine; border-radius: 3px;
+                padding: 0 7px; }
+
+QDialog#closeQuestion { background: $win; }
+QLabel#closeTitle { color: $text; }
+QLabel#closeBody { color: $muted; }
+QPushButton#keepButton { background: $accent; color: $onAccent; border: 1px solid $accent; border-radius: 4px; }
+QPushButton#keepButton:focus { border: 1px solid $text; }
+QPushButton#keepButton:pressed { background: $accentText; border: 1px solid $accentText; }
+QDialog#closeQuestion QPushButton[role="outlined"] { border-radius: 4px; }
+
+QMenu { background: $panel; color: $text; border: 1px solid $line; border-radius: 6px; padding: 6px; }
+QMenu::item { height: 34px; padding: 0 10px; border-radius: 4px; background: transparent; }
+QMenu::item:selected { background: $sel; color: $accentText; }
+QMenu::item:disabled { color: $muted; background: transparent; }
 
 QFrame#waitingBox, QFrame#needsBox, QFrame#filedBox { background: transparent; border: 1px solid $hair;
                                                       border-radius: 6px; }

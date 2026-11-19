@@ -42,6 +42,7 @@ class FakeWindow:
         self.shown = False
         self.front = 0
         self.replies: list[Reply] = []
+        self.attached = None
         FakeWindow.instances.append(self)
 
     def show(self):
@@ -52,6 +53,9 @@ class FakeWindow:
 
     def show_reply(self, reply):
         self.replies.append(reply)
+
+    def attach_tray(self, tray, notifier, quitting, quit_app):
+        self.attached = (tray, notifier, quitting, quit_app)
 
 
 class Recorder:
@@ -726,3 +730,93 @@ def test_the_real_window_opens_with_the_real_theme(qapp, tmp_path, monkeypatch, 
         timers.stop_all()
     assert "Transcriber" in titles
     assert set(scanned) <= {transcripts}  # whatever the window scanned was the made-up folder, never another repo
+
+
+# -- the tray, the quit and carrying on (Task 9) ---------------------------------------------------------------
+
+
+class FakeTray:
+    instances: list["FakeTray"] = []
+
+    def __init__(self):
+        self.shown = False
+        self.was_shown = False
+        FakeTray.instances.append(self)
+
+    def show(self):
+        self.shown = self.was_shown = True
+
+    def hide(self):
+        self.shown = False
+
+
+def test_the_tray_is_made_and_given_to_the_window_when_the_system_has_one(start, qapp, monkeypatch):
+    from study_transcriber.tray import Notifier
+
+    FakeTray.instances = []
+    monkeypatch.setattr(app, "_tray_available", lambda: True)
+    monkeypatch.setattr(app, "TrayIcon", FakeTray)
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    tray, notifier, quitting, quit_app = start.window.attached
+    assert len(FakeTray.instances) == 1 and tray is FakeTray.instances[0]
+    assert tray.was_shown is True and tray.shown is False  # shown for the run, taken away when the run ends
+    assert isinstance(notifier, Notifier) and callable(quit_app)
+    assert isinstance(quitting, threading.Event) and not quitting.is_set()
+    assert start.ctx.quitting is quitting  # the one event the window sets and the worker looks at
+
+
+def test_without_a_system_tray_the_window_still_ends_the_worker_cleanly(start, qapp, monkeypatch):
+    FakeTray.instances = []
+    monkeypatch.setattr(app, "_tray_available", lambda: False)
+    monkeypatch.setattr(app, "TrayIcon", FakeTray)
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    tray, _, quitting, quit_app = start.window.attached
+    assert tray is None and FakeTray.instances == [] and callable(quit_app)
+    assert start.ctx.quitting is quitting
+
+
+def stop_the_saved_link(tmp_path, times: int, title: str = "A talk") -> None:
+    """A link left running by a tool that was stopped ``times`` times (the earlier stops were recovered)."""
+    saved, _ = open_line(tmp_path / "line.db")
+    saved.add("https://saved", "")
+    for number in range(times):
+        if number:
+            saved.recover()
+        entry = saved.next()
+        saved.set_info(entry.id, title, "youtube")
+    saved.close()
+
+
+CARRYING = ('Carrying on: "A talk" was running when Transcriber stopped, so it starts again. If it stops again, it goes '
+            "to Needs you.")
+
+
+def test_a_link_a_stop_left_running_is_said_to_start_again_with_its_title(start, qapp, tmp_path):
+    stop_the_saved_link(tmp_path, 1)
+    assert run(qapp) == 0
+    window = start.window
+    assert window.replies == [Reply("plain", CARRYING)]
+    assert window.notices == []  # recover no longer adds the "will run again" notice
+    assert waiting(tmp_path) == ["https://saved"]
+
+
+def test_a_start_with_nothing_left_running_says_nothing_of_carrying_on(start, qapp, tmp_path):
+    add_saved_link(tmp_path)
+    assert run(qapp) == 0
+    assert start.window.replies == [] and start.window.notices == []
+
+
+def test_a_link_stopped_twice_goes_to_needs_you_and_is_not_carried_on(start, qapp, tmp_path):
+    stop_the_saved_link(tmp_path, 2)
+    assert run(qapp) == 0
+    window = start.window
+    assert window.replies == []
+    assert [n.text for n in window.notices] == ["1 link(s) were stopped twice and are now under Needs you."]
+    assert waiting(tmp_path) == []
+
+
+def test_carrying_on_is_not_said_while_a_problem_holds_the_link_back(start, qapp, monkeypatch, tmp_path):
+    stop_the_saved_link(tmp_path, 1)
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport(["FFmpeg is not installed."], []))
+    assert run(qapp) == 0
+    assert start.window.replies == [Reply("plain", "Started with a problem; see the notice.")]  # it does not start now

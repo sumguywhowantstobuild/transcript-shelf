@@ -230,6 +230,16 @@ class FakeLine:
         with self._lock:
             self.meta[key] = value
 
+    def put_back(self, id: int) -> bool:
+        with self._lock:
+            self.calls.append(("put_back", id))
+            item = self.items.get(id)
+            if item is None or item.state != "in_progress":
+                return False
+            self.items[id] = self._with(item, state="waiting", step="")
+            self.queue.insert(0, id)
+            return True
+
 
 @pytest.fixture(autouse=True)
 def look(qapp):
