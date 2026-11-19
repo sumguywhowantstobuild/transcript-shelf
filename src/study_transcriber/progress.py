@@ -6,11 +6,13 @@ here imports Qt, so every string the person sees is tested without a window.
 """
 
 import math
+import re
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from study_transcriber.line import Line
 from study_transcriber.linkline import Command, Entry, Refusal, parse_line, tags_from_text
@@ -32,15 +34,6 @@ class Reply:
     kind: str  # "plain" (muted), "ok" (text colour), "bad" (danger colour)
     text: str
     note: Path | None = None  # set: the reply line shows an "Open note" button that opens this path
-
-
-@dataclass(frozen=True)
-class Filed:
-    title: str
-    site: str
-    tags: tuple[str, ...]
-    note: Path
-    filed_at: float  # time.time() when filed
 
 
 @dataclass(frozen=True)
@@ -78,7 +71,6 @@ class ProgressBox:
         self._progress: Progress | None = None
         self._info: tuple[str, str] = ("", "")
         self._replies: list[Reply] = []
-        self._filed: list[Filed] = []
         self._backup = 0
 
     def set_backup(self, commits: int) -> None:
@@ -138,14 +130,6 @@ class ProgressBox:
             taken, self._replies = self._replies, []
             return taken
 
-    def add_filed(self, filed: Filed) -> None:
-        with self._lock:
-            self._filed.insert(0, filed)
-
-    def filed(self) -> list[Filed]:
-        with self._lock:
-            return list(self._filed)
-
 
 def step_reporter(box: ProgressBox, clock: Callable[[], float] = time.monotonic) -> Callable[[str, int | None], None]:
     """The worker's ``on_step``: the window shows the step and how long it has run. A download's byte count and a
@@ -160,14 +144,14 @@ def step_reporter(box: ProgressBox, clock: Callable[[], float] = time.monotonic)
 
 def finished_reporter(box: ProgressBox) -> Callable[[Outcome | None], None]:
     """The worker's ``finished``: clear the step, and say how a link that did not fail ended. A failure has
-    already replied (``failed_reporter``), so it needs nothing here."""
+    already replied (``failed_reporter``), so it needs nothing here. The Filed today row is not added here: the
+    worker's ``line.done(id, filed)`` keeps it."""
     def finished(outcome: Outcome | None) -> None:
         box.set(None)
         if outcome is None:
             return
         site = site_name(outcome.platform)
         if outcome.kind == "filed":
-            box.add_filed(Filed(outcome.title, site, tuple(outcome.tags), outcome.note, time.time()))
             box.reply(Reply("ok", f"Filed: {outcome.title} ({site})", outcome.note))
         else:
             box.reply(Reply("plain", f"Already filed: {outcome.title} ({site})", outcome.note))
@@ -176,7 +160,7 @@ def finished_reporter(box: ProgressBox) -> Callable[[Outcome | None], None]:
 
 def failed_reporter(box: ProgressBox) -> Callable[[str, str, str], None]:
     def failed(url: str, step: str, message: str) -> None:
-        box.reply(Reply("bad", f"Not filed ({step}): {message} Type retry to try it again."))
+        box.reply(Reply("bad", f"Not filed ({step}): {message} It's under Needs you."))
     return failed
 
 
@@ -239,9 +223,44 @@ def _place(line: Line, url: str) -> int:
     return 1
 
 
-def add_reply(text: str, line: Line, blocked: bool, running_title: str) -> tuple[Reply | None, str | None]:
+CHANGED_WHILE_TYPING = "The list changed while you typed. Check the number and type it again."
+
+
+def _id_at(board_: "Board", number: int) -> int | None:
+    """The id of the link shown with ``number`` on ``board_`` (Waiting or Needs you), None when no row has it."""
+    for shown, item in (*board_.waiting, *board_.failed):
+        if shown == number:
+            return item.id
+    return None
+
+
+def _number_reply(command: Command, line: Line, typed: "Board | None", now: "Board | None") -> Reply:
+    """``remove N``, ``retry N`` or ``clear N``: N is the number shown beside a link (one running number over Waiting
+    then Needs you). It is turned into the link's id against the board the person was looking at when they began to
+    type (``typed``), not the line as it is now, which the worker may have moved since; then the same state-checked
+    reply the button gives is used. If the board drawn now (``now``) shows a different link under N (or N on one board
+    only), the list changed while the number was being chosen, so nothing is done and the person is told to type it
+    again. Without a typed board, the line's board now is used."""
+    current = typed if typed is not None else _board_now(line.snapshot())
+    if now is not None and _id_at(current, command.number) != _id_at(now, command.number):
+        return Reply("plain", CHANGED_WHILE_TYPING)
+    if command.name == "remove":
+        for number, item in current.waiting:
+            if number == command.number:
+                return remove_reply(line, item.id)
+        return Reply("plain", f"Nothing waiting at number {command.number}.")
+    for number, item in current.failed:
+        if number == command.number:
+            return (retry_reply if command.name == "retry" else clear_reply)(line, item.id)
+    return Reply("plain", f"Nothing under Needs you at number {command.number}.")
+
+
+def add_reply(text: str, line: Line, blocked: bool, running_title: str,
+              board: "Board | None" = None, drawn: "Board | None" = None) -> tuple[Reply | None, str | None]:
     """The add box's Enter or Add: act on the text and say what happened. Returns the reply and an action
-    (``"quit"`` or None). A link is added even while a start-up problem blocks the worker: it is kept."""
+    (``"quit"`` or None). A link is added even while a start-up problem blocks the worker: it is kept. ``board`` is
+    the one the person was looking at when they began to type; typed numbers are read against it. ``drawn`` is the
+    board on screen now: a number that means another link there is refused (see ``_number_reply``)."""
     parsed = parse_line(text)
     if parsed is None:
         return Reply("plain", "Paste a link first."), None
@@ -252,9 +271,9 @@ def add_reply(text: str, line: Line, blocked: bool, running_title: str) -> tuple
     if isinstance(parsed, Command):
         if parsed.name == "quit":
             return None, "quit"
-        if parsed.name == "retry":
-            return Reply("plain", f"Put {line.retry_failed()} failed link(s) back in the line"), None
-        return Reply("plain", f"Cleared {len(line.clear_failed())} failed link(s)"), None
+        if parsed.number is not None:
+            return _number_reply(parsed, line, board, drawn), None
+        return (retry_all_reply(line) if parsed.name == "retry" else clear_all_reply(line)), None
     assert isinstance(parsed, Entry)
     result = line.add(parsed.url, parsed.topic)
     if result == "added":
@@ -264,9 +283,124 @@ def add_reply(text: str, line: Line, blocked: bool, running_title: str) -> tuple
         tags = tags_from_text(parsed.topic)
         tag_words = f", tags: {', '.join(tags)}" if tags else ""
         return Reply("plain", f"Added as number {number}{tag_words}. Its title shows once the download starts."), None
-    if result == "requeued":
-        return Reply("plain", f"Put back in the line as number {_place(line, parsed.url)}."), None
-    current = line.snapshot().current
-    if current is not None and current.url == parsed.url:
+    if result == "needs you":  # a failed link is not put back by pasting it again; its Retry does that
+        current = _board_now(line.snapshot())
+        for number, item in current.failed:
+            if item.url == parsed.url:
+                words = f"Already under Needs you as number {number}. Press its Retry to try again."
+                return Reply("plain", words), None
+        return Reply("plain", "Already under Needs you. Press its Retry to try again."), None  # it moved on meanwhile
+    current_item = line.snapshot().current
+    if current_item is not None and current_item.url == parsed.url:
         return Reply("plain", f"Already running now: {running_title or parsed.url}"), None
     return Reply("plain", f"Already waiting as number {_place(line, parsed.url)}: {parsed.url}"), None
+
+
+# ---- the three lists: numbers, row words and the replies of their buttons ---------------------------------------
+
+@dataclass(frozen=True)
+class Board:
+    """Waiting then Needs you, with one running number across both (the design's one way of pointing at a link
+    everywhere): waiting rows 1..W in run order, failed rows W+1..W+F."""
+    waiting: list[tuple[int, object]]
+    failed: list[tuple[int, object]]
+
+
+def board(snapshot) -> Board:
+    waiting = list(enumerate(snapshot.waiting, start=1))
+    failed = list(enumerate(snapshot.failed, start=len(waiting) + 1))
+    return Board(waiting, failed)
+
+
+_board_now = board  # ``add_reply`` has a parameter that hides the name ``board``
+
+
+STEP_TAGS = {"download": "DOWNLOAD", "details": "DETAILS", "transcribe": "TRANSCRIBE", "check": "CHECK",
+             "write": "WRITE"}
+
+# A link's host (any subdomain too) names its site while the details are not known yet.
+_HOST_PLATFORMS = (("tiktok.com", "tiktok"), ("youtube.com", "youtube"), ("youtu.be", "youtube"),
+                   ("facebook.com", "facebook"), ("fb.watch", "facebook"), ("instagram.com", "instagram"),
+                   ("x.com", "x"), ("twitter.com", "x"))
+_SCHEME = re.compile(r"^https?://", re.IGNORECASE | re.ASCII)
+_WWW = re.compile(r"^www\.", re.IGNORECASE | re.ASCII)
+
+
+def row_title(item) -> str:
+    """The title once the details are known, else the link without ``https://`` and a leading ``www.``."""
+    if item.title:
+        return item.title
+    return _WWW.sub("", _SCHEME.sub("", item.url, count=1), count=1)
+
+
+def site_for(item) -> str:
+    """The site's name: from the platform once the details are known, else from the link's host, else
+    ``Other site``."""
+    if item.platform:
+        return site_name(item.platform)
+    try:
+        host = urllib.parse.urlsplit(item.url).hostname or ""
+    except ValueError:  # an address urllib cannot read
+        return _OTHER_SITE
+    for domain, platform in _HOST_PLATFORMS:
+        if host == domain or host.endswith("." + domain):
+            return site_name(platform)
+    return _OTHER_SITE
+
+
+def row_sub(item) -> str:
+    """The line under a waiting link's title: its site, then its tags when the topic has any."""
+    tags = tags_from_text(item.topic)
+    return site_for(item) + (f" · {', '.join(tags)}" if tags else "")
+
+
+def _failed_item(line: Line, id: int):
+    return next((i for i in line.snapshot().failed if i.id == id), None)
+
+
+def remove_reply(line: Line, id: int) -> Reply:
+    """What a Remove button (or typed ``remove N`` once N is turned into an id) says. It acts on this id only."""
+    item = line.remove(id)
+    if item is None:
+        return Reply("plain", "That link is no longer waiting.")
+    return Reply("plain", f"Removed: {item.url}. Paste it again to put it back.")
+
+
+def retry_reply(line: Line, id: int) -> Reply:
+    # Read the failure first: a retried link is waiting again, with its step and message gone.
+    item = _failed_item(line, id)
+    if not line.retry(id):
+        return Reply("plain", "That link no longer needs you.")
+    if item is None:  # it failed between the read and the retry: find it again by id for its words
+        item = next((i for i in line.snapshot().waiting if i.id == id), None)
+    if item is None:  # it has moved on again already (the worker took it): nothing more is known about it
+        return Reply("plain", "Back in the line.")
+    reused = ". The kept audio is reused." if item.step == "transcribe" and item.audio else ""
+    return Reply("plain", f"Back in the line: {row_title(item)}{reused}")
+
+
+def clear_reply(line: Line, id: int) -> Reply:
+    item = line.clear(id)
+    if item is None:
+        return Reply("plain", "That link no longer needs you.")
+    return Reply("plain", f"Cleared: {row_title(item)}. Paste the link again to bring it back.")
+
+
+def retry_all_reply(line: Line) -> Reply:
+    count = line.retry_failed()
+    if count == 0:
+        return Reply("plain", "Nothing needs you.")
+    return Reply("plain", f"Back in the line: {count} link{'' if count == 1 else 's'}.")
+
+
+def clear_all_reply(line: Line) -> Reply:
+    count = len(line.clear_failed())
+    if count == 0:
+        return Reply("plain", "Nothing needs you.")
+    return Reply("plain", f"Cleared {count}. Paste a link again to bring it back.")
+
+
+def obsidian_url(path: PurePath) -> str:
+    """The address that opens ``path`` in Obsidian: every character that is not a plain letter or digit is
+    percent-encoded (including ``/`` and ``\\``), so the path cannot add a second parameter."""
+    return "obsidian://open?path=" + urllib.parse.quote(str(path), safe="")

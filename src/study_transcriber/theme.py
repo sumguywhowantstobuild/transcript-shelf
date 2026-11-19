@@ -56,10 +56,18 @@ QFrame#replyRow { background: transparent; border: 0; border-bottom: 1px solid $
 QLabel#replyLine { color: $muted; }
 QLabel#replyLine[kind="ok"] { color: $text; }
 QLabel#replyLine[kind="bad"] { color: $danger; }
-QPushButton#replyButton { background: transparent; color: $accentText; border: 1px solid $accentLine;
-                          border-radius: 3px; padding: 0 8px; }
-QPushButton#replyButton:focus { border: 1px solid $accentText; }
-QPushButton#replyButton:pressed { background: $sel; }
+
+QPushButton[role="outlined"] { background: transparent; color: $text; border: 1px solid $line; border-radius: 3px;
+                               padding: 0 10px; }
+QPushButton[role="outlined"][tone="accent"] { color: $accentText; border: 1px solid $accentLine; }
+QPushButton[role="outlined"]:hover { border: 1px solid $text; }
+QPushButton[role="outlined"]:focus { border: 1px solid $accentText; }
+QPushButton[role="outlined"]:pressed { background: $sel; }
+QPushButton#replyButton { padding: 0 8px; }
+QPushButton[role="link"] { background: transparent; color: $text; border: 1px solid transparent; border-radius: 3px;
+                           padding: 0 2px; }
+QPushButton[role="link"][tone="accent"] { color: $accentText; }
+QPushButton[role="link"]:focus { border: 1px solid $accentText; }
 
 QFrame#notice { background: transparent; border: 1px solid $line; border-radius: 6px; }
 QFrame#notice[level="ERROR"] { border: 1px solid $dangerLine; }
@@ -79,17 +87,29 @@ QLabel[role="chip"] { color: $muted; background: transparent; border: 1px solid 
 QLabel[role="chip"][state="done"] { padding-left: 23px; }
 QLabel[role="chip"][state="active"] { color: $accentText; background: $sel; border: 1px solid $accentLine; }
 
-QFrame#filedBox { background: transparent; border: 1px solid $hair; border-radius: 6px; }
-QFrame#filedHeaderStrip { background: $panel; border: 0; border-bottom: 1px solid $hair;
-                          border-top-left-radius: 5px; border-top-right-radius: 5px; }
-QLabel#filedHeader { color: $muted; }
-QScrollArea#filedScroll { background: $win; border: 0; border-bottom-left-radius: 5px;
-                          border-bottom-right-radius: 5px; }
-QWidget#filedList { background: $win; }
-QFrame#filedRow { background: transparent; border: 0; border-bottom: 1px solid $hair; }
-QLabel#filedTitle { color: $text; }
-QLabel#filedMeta, QLabel#filedAge { color: $muted; }
-QLabel#filedEmpty { color: $muted; }
+QFrame#waitingBox, QFrame#needsBox, QFrame#filedBox { background: transparent; border: 1px solid $hair;
+                                                      border-radius: 6px; }
+QFrame#waitingHeaderStrip, QFrame#needsHeaderStrip, QFrame#filedHeaderStrip {
+    background: $panel; border: 0; border-bottom: 1px solid $hair; border-top-left-radius: 5px;
+    border-top-right-radius: 5px; }
+QLabel[role="listHeader"] { color: $muted; }
+QLabel[role="listHeader"][tone="danger"] { color: $danger; }
+QScrollArea#waitingScroll, QScrollArea#needsScroll, QScrollArea#filedScroll {
+    background: $win; border: 0; border-bottom-left-radius: 5px; border-bottom-right-radius: 5px; }
+QWidget#waitingList, QWidget#needsList, QWidget#filedList { background: $win; }
+QFrame#waitingRow, QFrame#needsRow, QFrame#filedRow { background: transparent; border: 0;
+                                                      border-bottom: 1px solid $hair; }
+QLabel#rowTitle, QLabel#filedTitle { color: $text; }
+QLabel#rowSub, QLabel#rowSite, QLabel#filedMeta, QLabel#filedAge { color: $muted; }
+QFrame#waitingRow QLabel#rowNumber { color: $muted; }
+QFrame#needsRow QLabel#rowNumber, QLabel#rowReason { color: $danger; }
+QLabel#stepTag { color: $danger; background: transparent; border: 1px solid $dangerLine; border-radius: 3px;
+                 padding: 0 5px; }
+QLabel#waitingEmpty, QLabel#needsEmpty, QLabel#filedEmpty { color: $muted; }
+
+QListView#tagPopup { background: $win; color: $text; border: 1px solid $line; outline: 0; padding: 2px; }
+QListView#tagPopup::item { padding: 4px 10px; }
+QListView#tagPopup::item:selected { background: $sel; color: $accentText; }
 
 QScrollBar:vertical { background: $win; width: 12px; margin: 0; }
 QScrollBar::handle:vertical { background: $line; border-radius: 4px; min-height: 28px; margin: 2px; }

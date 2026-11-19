@@ -16,6 +16,7 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
+from study_transcriber import checker, rules
 from study_transcriber.names import safe_id
 from study_transcriber.note import clean_line, yaml_text
 from study_transcriber.proc import Result, run
@@ -39,6 +40,60 @@ def find_existing(repo: Path, platform: str, video_id: str) -> Path | None:
         if path.is_file() and _front_matter_value(path, "video_id") == wanted:
             return path
     return None
+
+
+def existing_tags(repo: Path) -> list[str]:
+    """The sorted, unique tags in the front matter of the notes in the platform folders, for the add box's
+    completions. Only the top of each note is read, with the checker's safe reading of front matter (no anchors,
+    no code, a depth limit); only tags Obsidian accepts are kept; a note that cannot be read is skipped, and a missing
+    folder gives nothing. A platform folder or a note that is a link or junction is skipped without being opened or
+    resolved (so a link to a network share starts no network access), and so is anything that leads outside the repo."""
+    found: set[str] = set()
+    try:
+        real_repo = Path(os.path.realpath(repo))
+    except (OSError, ValueError):
+        return []
+    for platform in rules.PLATFORMS:
+        folder = repo / platform
+        if _is_link(folder) or not _stays_inside(folder, real_repo):
+            continue
+        try:
+            paths = sorted(folder.glob("*.md"))
+        except OSError:
+            continue
+        for path in paths:
+            if not _is_link(path) and _stays_inside(path, real_repo):
+                found.update(_note_tags(path))
+    return sorted(found)
+
+
+def _is_link(path: Path) -> bool:
+    """A symbolic link or junction, judged from the entry itself (nothing it points to is looked at)."""
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def _stays_inside(path: Path, real_repo: Path) -> bool:
+    """Whether ``path``, resolved, is inside the repo. Only called on a path that is not itself a link."""
+    try:
+        return Path(os.path.realpath(path)).is_relative_to(real_repo)
+    except (OSError, ValueError):
+        return False
+
+
+def _note_tags(path: Path) -> list[str]:
+    try:
+        if not path.is_file():
+            return []
+        with path.open("rb") as handle:
+            head = handle.read(_HEAD_BYTES).decode("utf-8-sig", errors="replace")
+    except OSError:
+        return []
+    block, _ = checker._front_matter(head)  # None when the closing line is not in what was read
+    if block is None:
+        return []
+    meta, _ = checker._read(block)
+    tags = meta.get("tags") if meta else None
+    return [tag for tag in tags if rules.obsidian_tag(tag)] if isinstance(tags, list) else []
 
 
 def _front_matter_value(path: Path, name: str) -> str | None:

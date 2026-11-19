@@ -147,3 +147,85 @@ def test_fuzz_accepted_links_are_safe_and_fast():
         parse_line(line)
         slowest = max(slowest, time.perf_counter() - start)
     assert slowest < 1.0, f"slowest parse_line took {slowest:.3f}s"
+
+
+# ---- typed remove N, retry N, clear N (Task 7) ------------------------------------------------------------------
+
+@pytest.mark.parametrize("text, expected", [
+    ("remove 3", Command("remove", 3)),
+    ("retry 1", Command("retry", 1)),
+    ("clear 12", Command("clear", 12)),
+    ("REMOVE 7", Command("remove", 7)),
+    ("Retry   25", Command("retry", 25)),  # one space or more
+    ("  clear 9999  ", Command("clear", 9999)),
+    ("remove 1", Command("remove", 1)),
+])
+def test_typed_number_commands(text, expected):
+    assert parse_line(text) == expected
+
+
+def test_bare_commands_keep_no_number():
+    assert parse_line("retry") == Command("retry") and parse_line("retry").number is None
+    assert parse_line("CLEAR") == Command("clear", None)
+    assert parse_line("quit") == Command("quit", None)
+
+
+@pytest.mark.parametrize("text", ["remove", "REMOVE", "  remove  "])
+def test_remove_alone_says_to_type_the_number(text):
+    assert parse_line(text) == Refusal(text.strip(), "type remove and the number shown beside the link")
+
+
+@pytest.mark.parametrize("text", [
+    "remove 0", "remove 00", "remove 05", "remove 10000", "remove 99999", "remove -1", "remove +1", "remove 1.5",
+    "remove 1e3", "remove abc", "remove 1 2", "remove two", "remove ٣", "remove ①", "remove １",
+    "remove  1", "remove 1 2", "remove https://x/1",
+])
+def test_a_number_that_is_not_plain_digits_in_range_is_refused(text):
+    result = parse_line(text)
+    assert isinstance(result, Refusal)
+    assert result.reason == "type remove and the number shown beside the link"
+
+
+def test_retry_and_clear_refusals_name_their_own_command():
+    assert parse_line("retry x").reason == "type retry and the number shown beside the link"
+    assert parse_line("clear 0").reason == "type clear and the number shown beside the link"
+
+
+@pytest.mark.parametrize("text", ["removed 3", "remove3", "removing 3", "retryx", "remove\t3"])
+def test_only_the_whole_word_and_spaces_make_a_command(text):
+    result = parse_line(text)
+    assert isinstance(result, Refusal) and result.reason == "not a link"
+
+
+def test_numbered_commands_match_an_independent_rule_for_many_inputs():
+    """Whatever follows ``remove``: a command only for plain ASCII digits 1 to 9999 without a leading zero. Checked
+    against a rule written separately, over many generated inputs, so a pattern that drifted would show."""
+    import random
+    import time
+
+    rng = random.Random(77)
+    alphabet = list("0123456789 ") + list("-+.eE_x٣①１² \t,") + ["99", "000", "10000"]
+    accepted = refused = 0
+    slowest = 0.0
+    for _ in range(20000):
+        argument = "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 8)))
+        command = rng.choice(["remove", "RETRY", "Clear"])
+        text = command + " " + argument
+        start = time.perf_counter()
+        result = parse_line(text)
+        slowest = max(slowest, time.perf_counter() - start)
+        # The independent rule: after the command and its spaces, only 1 to 4 ASCII digits, not starting with 0.
+        rest = text.strip()[len(command):].lstrip(" ")
+        wanted = rest.isascii() and rest.isdigit() and rest[0] != "0" and len(rest) <= 4
+        if wanted:
+            accepted += 1
+            assert result == Command(command.lower(), int(rest)), text
+        else:
+            refused += 1
+            assert not (isinstance(result, Command) and result.number is not None), text
+    assert accepted > 100 and refused > 100  # both sides were really exercised
+    assert slowest < 0.5, slowest
+    for text in ["remove " + "9" * 100000, "remove " + " " * 100000 + "1", "retry " + "a b " * 30000]:
+        start = time.perf_counter()
+        parse_line(text)
+        assert time.perf_counter() - start < 0.5

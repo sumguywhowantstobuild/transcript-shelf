@@ -17,7 +17,11 @@ from dataclasses import dataclass
 _LINK = re.compile(r"https?://[\x21-\x7e]+", re.IGNORECASE | re.ASCII)
 _MAX_LINK_LENGTH = 2048
 
-COMMANDS = ("retry", "clear", "quit")
+# remove, retry or clear, then (after one space or more) whatever was typed as the number. ASCII only, so a lookalike
+# letter is not a command. The number itself is checked by the allow-list below: 1 to 4 ASCII digits, no leading zero.
+_NUMBERED = re.compile(r"(remove|retry|clear)(?:[ ]+(.*))?", re.IGNORECASE | re.ASCII | re.DOTALL)
+_NUMBER = re.compile(r"[1-9][0-9]{0,3}", re.ASCII)  # 1 to 9999
+_NUMBER_REASON = "type {} and the number shown beside the link"
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,7 @@ class Refusal:
 @dataclass(frozen=True)
 class Command:
     name: str
+    number: int | None = None  # the number shown beside a link, for ``remove N``, ``retry N``, ``clear N``
 
 
 def valid_link(url: str) -> bool:
@@ -53,8 +58,19 @@ def parse_line(text: str) -> Entry | Refusal | Command | None:
     if not stripped:
         return None
     lowered = stripped.lower()
-    if lowered in COMMANDS:
+    if lowered == "quit":
         return Command(lowered)
+    numbered = _NUMBERED.fullmatch(stripped)
+    if numbered is not None:
+        name = numbered.group(1).lower()
+        argument = numbered.group(2)
+        if argument is None:
+            if name == "remove":  # remove has no "all" form: it needs the number
+                return Refusal(stripped, _NUMBER_REASON.format(name))
+            return Command(name)
+        if _NUMBER.fullmatch(argument) is None:
+            return Refusal(stripped, _NUMBER_REASON.format(name))
+        return Command(name, int(argument))
     # Any whitespace may separate the link from the topic.
     parts = stripped.split(maxsplit=1)
     url = parts[0]
