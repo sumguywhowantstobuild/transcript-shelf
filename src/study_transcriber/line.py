@@ -75,6 +75,9 @@ class Line(Protocol):
     def clear(self, id: int) -> Item | None: ...  # a failed row only; its run folder goes too
     def retry_failed(self) -> int: ...
     def clear_failed(self) -> list[Item]: ...
+    # The running link back to the front of the line, step cleared, ``interrupted`` unchanged (a deliberate quit is
+    # never counted as a stop); False, with nothing changed, for any other state or id.
+    def put_back(self, id: int) -> bool: ...
     def snapshot(self) -> Snapshot: ...
     def filed_today(self, now: float | None = None) -> list[FiledNote]: ...  # newest first
     def filed_since(self, at: float) -> int: ...
@@ -181,6 +184,15 @@ class MemoryLine:
             del self._items[id]
         self._remove_folder(item)
         return item
+
+    def put_back(self, id: int) -> bool:
+        with self._lock:
+            item = self._items.get(id)
+            if item is None or item.state != IN_PROGRESS:
+                return False
+            self._items[id] = replace(item, state=WAITING, step="")
+            self._queue.insert(0, id)  # it was the first in the line when it was taken
+            return True
 
     def retry_failed(self) -> int:
         with self._lock:

@@ -67,6 +67,9 @@ class Context:
     on_info: Callable[[str, str], None] = _ignore  # (title, platform) right after the details, before the duplicate check
     on_failed: Callable[[str, str, str], None] = _ignore  # (url, step, message), right after the line records it
     get_json: Callable[[str], object] = net.get_json  # the one outside web call (X's embed); replaced in tests
+    # Set by the window when the app is going down (Quit now, or quitting while idle): from then on no link is taken
+    # and what a link in hand ends with (its programs end with the process) is neither failed nor finished.
+    quitting: threading.Event | None = None
 
 
 @dataclass(frozen=True)
@@ -244,19 +247,34 @@ def _remove_unfinished(home: Path, recorded: str) -> None:
         pass
 
 
+def _is_quitting(ctx: Context) -> bool:
+    return ctx.quitting is not None and ctx.quitting.is_set()
+
+
 def work_one(ctx: Context, finished: Callable[[Outcome | None], None]) -> bool:
     """Take the next link and file it. ``finished`` hears how it ended: the outcome, or None for a failure.
-    Returns False when the line was empty."""
+    Returns False when the line was empty, or when the app is quitting (``Context.quitting``): then nothing is
+    taken, a link taken in the gap goes straight back, and the end of a link in hand is not recorded at all, so a
+    deliberate quit never leaves a failure behind."""
+    if _is_quitting(ctx):
+        return False
     item = ctx.line.next()
     if item is None:
+        return False
+    if _is_quitting(ctx):  # the quit came between the check above and the take: the window put nothing back
+        ctx.line.put_back(item.id)
         return False
     try:
         outcome = process(item, ctx)
     except StepFailed as failure:
+        if _is_quitting(ctx):
+            return False
         ctx.line.fail(item.id, failure.step, failure.message)
         ctx.on_failed(item.url, failure.step, failure.message)
         finished(None)
     else:
+        if _is_quitting(ctx):  # a note it wrote stays; the link runs again next time and finds it as a duplicate
+            return False
         if outcome.kind == "filed" and outcome.note is not None:
             rel = outcome.note.relative_to(ctx.settings.transcripts).as_posix()
             ctx.line.done(item.id, FiledNote(rel, outcome.title, outcome.platform, outcome.tags, time.time()))
@@ -371,9 +389,15 @@ def worker_loop(ctx: Context, finished: Callable[[Outcome | None], None], sleep=
     outcome, and pushed when that worked."""
     update_ytdlp(ctx.tools)
     backup = _Backup(ctx)
+    # While the app is going down no commit or push may start: ``work_one`` also answers False for a quit, which is
+    # not an empty line, so the quit is looked at right before every settle.
+    if _is_quitting(ctx):
+        return
     backup.settle(at_start=True)
     busy = False
     while stop is None or not stop.is_set():
+        if _is_quitting(ctx):
+            return
         if work_one(ctx, finished):
             busy = True
             try:
@@ -381,6 +405,8 @@ def worker_loop(ctx: Context, finished: Callable[[Outcome | None], None], sleep=
             except Exception:  # only the chip's words: never a reason to stop taking links
                 pass
             continue
+        if _is_quitting(ctx):
+            return
         if busy:
             busy = False
             backup.settle()

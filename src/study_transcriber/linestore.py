@@ -306,6 +306,15 @@ class LineStore:
             self._requeue(c, [id])
             return True
 
+    def put_back(self, id: int) -> bool:
+        """The running link back in the line at its old place (``added_at`` is not touched, and it was the first
+        waiting row when it was taken), step cleared, ``interrupted`` unchanged; False, with nothing changed, for
+        any other state or id."""
+        with self._write() as c:
+            changed = c.execute("UPDATE links SET state = ?, step = '' WHERE id = ? AND state = ?",
+                                (WAITING, id, IN_PROGRESS)).rowcount
+            return changed == 1
+
     def clear(self, id: int) -> Item | None:
         """Delete a failed row, then its run folder; None, with nothing changed, for any other state or id."""
         with self._write() as c:
@@ -396,9 +405,10 @@ class LineStore:
     # -- start-up ----------------------------------------------------------------
 
     def recover(self) -> list[str]:
-        """Links left in progress by a stopped tool: back in the line once, then failed.
-        Returns the start-up messages for the window."""
-        again = gave_up = 0
+        """Links left in progress by a stopped tool: back in the line once, then failed. Returns the start-up
+        messages for the window: only a link given up on has one here; the one that starts again is said by the
+        window, with its title (``tray.carrying_words``)."""
+        gave_up = 0
         with self._write() as c:
             for id, interrupted in c.execute("SELECT id, interrupted FROM links WHERE state = ? ORDER BY id",
                                              (IN_PROGRESS,)).fetchall():
@@ -409,10 +419,7 @@ class LineStore:
                 else:
                     c.execute("UPDATE links SET state = ?, step = '', interrupted = interrupted + 1 WHERE id = ?",
                               (WAITING, id))
-                    again += 1
         messages = []
-        if again:
-            messages.append(f"{again} link(s) were stopped by the last shutdown and will run again.")
         if gave_up:
             messages.append(f"{gave_up} link(s) were stopped twice and are now under Needs you.")
         return messages
