@@ -31,6 +31,9 @@ SELF_CHECK_FLAG = "--self-check"
 PART_NAME = "captions.srt.part"
 CAPTIONS_NAME = "captions.srt"
 _SAMPLE_RATE = 16000  # what FFmpeg is asked for, and what the model reads
+# The demuxers FFmpeg may use on the audio: self-contained media files only (mp4/m4a/mov, mkv/webm, mp3, wav, aac, ogg,
+# flac, avi, wma/wmv). The tool's own FFprobe look at a dropped file uses the same list (``worker.FILE_FORMATS``).
+FORMAT_WHITELIST = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,wav,aac,ogg,flac,avi,asf"
 _BLOCK_SECONDS = 30  # the self-check encodes one block this long: the model's own window
 _BLOCK_FRAMES = 3000  # the feature frames in one block
 _MAX_MILLISECONDS = 359_999_999  # 99:59:59,999: the most an ``HH:MM:SS,mmm`` stamp the tool reads can hold
@@ -69,9 +72,12 @@ def progress_line(at: float, of: float) -> str:
 
 def ffmpeg_command(audio: Path) -> list[str]:
     """Decode to raw 16 kHz mono 16-bit samples on stdout (FFmpeg found on ``PATH``): the design's flags, the ones
-    the trial proved. faster-whisper's own decoder is not used (it fails on the ``av`` 19 a plain install picks)."""
-    return ["ffmpeg", "-nostdin", "-threads", "0", "-i", str(audio), "-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le",
-            "-ar", str(_SAMPLE_RATE), "-"]
+    the trial proved. faster-whisper's own decoder is not used (it fails on the ``av`` 19 a plain install picks).
+    The input may only be read as a plain file (``-protocol_whitelist file``) and only as one of the self-contained
+    media formats of ``FORMAT_WHITELIST``, so a playlist or list of files that points at other media (HLS, concat)
+    is never followed, whatever the file is called."""
+    return ["ffmpeg", "-nostdin", "-threads", "0", "-protocol_whitelist", "file", "-format_whitelist", FORMAT_WHITELIST,
+            "-i", str(audio), "-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le", "-ar", str(_SAMPLE_RATE), "-"]
 
 
 def srt_time(seconds: float) -> str:

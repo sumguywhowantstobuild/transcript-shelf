@@ -6,6 +6,14 @@ downloaded; the note keeps this cleaned address. The parameters kept are an allo
 unknown site may address its video by a parameter, so for it only the fragment is dropped.
 """
 
+import urllib.parse
+
+# A link's host (any subdomain too) names its site while the video's own details are not known: the table of
+# ``platform_for_host``, in the order it is read.
+_HOST_PLATFORMS = (("tiktok.com", "tiktok"), ("youtube.com", "youtube"), ("youtu.be", "youtube"),
+                   ("facebook.com", "facebook"), ("fb.watch", "facebook"), ("instagram.com", "instagram"),
+                   ("x.com", "x"), ("twitter.com", "x"))
+
 # Exact, case-sensitive parameter names that address the video. ``x`` is here before the platform mapping
 # gives X its own name (a later task), so a link filed as ``other`` today keeps all its parameters.
 _KEPT_PARAMETERS = {
@@ -31,3 +39,16 @@ def clean_page_url(url: str, platform: str) -> str:
     base, mark, query = without_fragment.partition("?")
     pieces = [piece for piece in query.split("&") if piece.partition("=")[0] in kept] if mark else []
     return base + "?" + "&".join(pieces) if pieces else base
+
+
+def platform_for_host(url: str) -> str:
+    """The platform a link's host names (``youtube``, ``x`` ...), or ``other`` for any other host or text that is not
+    a link. The host must be the site's domain or one of its subdomains (``youtube.com.evil.example`` is not)."""
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:  # an address urllib cannot read
+        return "other"
+    for domain, platform in _HOST_PLATFORMS:
+        if host == domain or host.endswith("." + domain):
+            return platform
+    return "other"

@@ -565,3 +565,19 @@ def test_a_failed_commit_is_no_pause(store, settings, repo):
     file_note(store, repo)
     result = flush_outbox(store, settings, git=hook)
     assert result.refused and result.paused is None
+
+
+def test_every_git_call_takes_no_optional_lock(tmp_path):
+    """The tool looks at the repo in the background (the hand-change scan after every batch): a ``git status`` there
+    must never hold the index lock a session's own commit needs, so every call runs with ``GIT_OPTIONAL_LOCKS=0``."""
+    seen = []
+
+    def git(cmd, env=None, timeout=None):
+        seen.append(env)
+        return Result(0, "", "")
+
+    commit.hand_changes(tmp_path, git)
+    assert len(seen) == 1 and seen[0]["GIT_OPTIONAL_LOCKS"] == "0"  # the scan's own status call, through _git
+    commit._git(git, tmp_path, ["rev-parse", "HEAD"], 5, extra_env={"GIT_EDITOR": "true"})
+    assert all(env["GIT_OPTIONAL_LOCKS"] == "0" for env in seen)
+    assert seen[-1]["GIT_EDITOR"] == "true" and seen[-1]["GIT_TERMINAL_PROMPT"] == "0"

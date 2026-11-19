@@ -1,5 +1,6 @@
 """What the worker hands the window, and the pure functions that turn it into words (``progress.py``)."""
 
+import re
 import threading
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
@@ -324,8 +325,9 @@ def test_now_view_blocked_does_not_change_a_running_view():
 
 
 def test_blank_says_paste_a_link_first():
-    assert add_reply("", new_line(), False, "") == (Reply("plain", "Paste a link first."), None)
-    assert add_reply("   ", new_line(), False, "") == (Reply("plain", "Paste a link first."), None)
+    words = "Paste a link first, or drop a video file on the window."
+    assert add_reply("", new_line(), False, "") == (Reply("plain", words), None)
+    assert add_reply("   ", new_line(), False, "") == (Reply("plain", words), None)
 
 
 def test_add_box_refuses_non_link():
@@ -726,7 +728,7 @@ POST_DETAIL = "Text as given by X's embed; may be cut short."
 
 def test_chips_for_each_route():
     assert CHIPS == ("DOWNLOAD", "TRANSCRIBE", "FILE")  # unchanged
-    assert CHIPS_FOR == {"video": CHIPS, "post": ("GET POST", "FILE")}
+    assert CHIPS_FOR == {"video": CHIPS, "post": ("GET POST", "FILE"), "file": ("TRANSCRIBE", "FILE")}
     assert Progress("download", 0.0, None).route == "video"
 
 
@@ -904,6 +906,32 @@ def test_filed_and_duplicate_replies_carry_no_button():
     assert [r.again for r in box.take_replies()] == [None, None]
 
 
+def test_a_refused_dropped_file_carries_its_file_to_the_button():
+    from dataclasses import replace
+    from datetime import date
+
+    box = ProgressBox()
+    outcome = replace(_deleted_outcome(), file_path="C:/v/talk.mp4")
+    finished_reporter(box, today=lambda: date(2026, 11, 19))(outcome)
+    [reply] = box.take_replies()
+    assert (reply.again, reply.again_file) == (("https://youtu.be/abc123", "n8n"), "C:/v/talk.mp4")
+
+
+def test_file_it_anyway_for_a_dropped_file_adds_the_file_again_marked_again():
+    from study_transcriber.line import MemoryLine
+    from study_transcriber.progress import file_anyway_reply
+
+    line = MemoryLine()
+    line.add("https://example.com/first", "")
+    line.add("https://youtu.be/abc123", "")  # the plain link waiting too: the file is its own item
+    reply = file_anyway_reply(line, "https://youtu.be/abc123", "n8n", file_path="C:/v/talk.mp4")
+    assert reply == Reply("plain", "Added as number 3. It comes off the deleted list once it is filed.")
+    added = line.snapshot().waiting[2]
+    assert (added.url, added.topic, added.source, added.file_path, added.again) == (
+        "https://youtu.be/abc123", "n8n", "file", "C:/v/talk.mp4", 1)
+    assert added.file_id.startswith("file-") and len(added.file_id) == len("file-") + 12
+
+
 def test_file_it_anyway_adds_the_link_marked_again_and_says_where_it_stands():
     from study_transcriber.line import MemoryLine
     from study_transcriber.progress import file_anyway_reply
@@ -983,3 +1011,281 @@ def test_the_box_keeps_whether_the_deleted_list_could_be_read():
     assert box.deleted_list_problem() is True
     box.set_deleted_list_problem(None)
     assert box.deleted_list_problem() is False
+
+# -- Task 10: a video file in place of a link --------------------------------------------------------------------
+
+COPY_WORDS = "The file is copied when its turn comes; yours is never moved."
+FILE_CHIPS = ("TRANSCRIBE", "FILE")
+
+
+@pytest.fixture
+def video(tmp_path):
+    path = tmp_path / "Course week 3.mp4"
+    path.write_bytes(b"x")
+    return path
+
+
+def test_file_without_a_link_is_added_and_says_it_goes_under_other(video):
+    line = new_line()
+    reply, action = add_reply(f'"{video}"', line, False, "")
+    assert (reply, action) == (Reply("plain", "Added as number 1: Course week 3.mp4. No link, so it is filed under "
+                                              f"other. {COPY_WORDS}"), None)
+    [(verb, url, topic, source, path, file_id, again)] = line.calls
+    assert (verb, url, topic, source, path, again) == ("add", "", "", "file", str(video), False)
+    assert re.fullmatch(r"file-[0-9a-f]{12}", file_id)
+
+
+def test_file_with_a_link_says_which_site_and_keeps_the_tags(video):
+    line = new_line()
+    reply, _ = add_reply(f'"{video}" https://www.facebook.com/watch/?v=1 Error handling, AI', line, False, "")
+    assert reply == Reply("plain", f"Added as number 1: Course week 3.mp4, with its Facebook link. {COPY_WORDS}")
+    assert line.calls[0][1:5] == ("https://www.facebook.com/watch/?v=1", "error handling, ai", "file", str(video))
+
+
+@pytest.mark.parametrize("link, words", [
+    ("https://youtu.be/abc", "its YouTube link"), ("https://x.com/a/status/1", "its X link"),
+    ("https://example.org/v/1", "its link"),
+])
+def test_a_file_reply_names_the_links_site_or_just_says_link(video, link, words):
+    reply, _ = add_reply(f'"{video}" {link}', new_line(), False, "")
+    assert reply.text == f"Added as number 1: Course week 3.mp4, with {words}. {COPY_WORDS}"
+
+
+def test_file_added_while_a_problem_blocks_starts_once_it_is_fixed(video):
+    line = new_line()
+    reply, _ = add_reply(f'"{video}"', line, True, "")
+    assert reply == Reply("plain", "Added as number 1: Course week 3.mp4. It starts once the problem is fixed.")
+    assert len(line.snapshot().waiting) == 1  # kept, not refused
+
+
+def test_a_folder_is_refused_at_once_and_nothing_is_added(tmp_path):
+    folder = tmp_path / "Videos"
+    folder.mkdir()
+    line = new_line()
+    for text in (f'"{folder}"', f'"{folder}\\"', f'"{folder}" https://youtu.be/abc ai'):
+        assert add_reply(text, line, False, "") == (Reply("bad", "Drop one video or audio file, not a folder."), None)
+    assert line.calls == []
+
+
+def test_a_file_that_is_not_there_is_refused_with_its_own_words(tmp_path):
+    line = new_line()
+    reply, _ = add_reply(f'"{tmp_path / "gone.mp4"}"', line, False, "")
+    assert reply == Reply("bad", "File not found: check the location and try again.")
+    assert line.calls == []
+
+
+@pytest.mark.parametrize("path", ["\\\\server\\share\\a.mp4", "//server/share/a.mp4", "\\\\?\\C:\\a.mp4"])
+def test_a_network_path_is_refused_as_text_before_any_disk_call(path, monkeypatch):
+    def touched(self, *args, **kwargs):
+        raise AssertionError(f"the disk was asked about {self}")
+
+    for name in ("is_dir", "is_file", "exists"):
+        monkeypatch.setattr(Path, name, touched)
+    line = new_line()
+    reply, action = add_reply(f'"{path}" https://a.example/1 ai', line, False, "")
+    assert (reply, action) == (Reply("bad", "That file is on a network drive. Copy it to this laptop first, then "
+                                            "drop it."), None)
+    assert line.calls == []
+
+
+def test_a_relative_path_is_refused_with_how_to_write_it():
+    line = new_line()
+    reply, _ = add_reply('"Videos\\talk.mp4"', line, False, "")
+    assert reply == Reply("bad", "Not added: use the file's full location, like C:\\Videos\\talk.mp4.")
+    assert line.calls == []
+
+
+def test_the_same_file_added_twice_is_two_items_with_their_own_ids(video):
+    line = new_line()
+    first, _ = add_reply(f'"{video}"', line, False, "")
+    second, _ = add_reply(f'"{video}"', line, False, "")
+    assert first.text.startswith("Added as number 1:") and second.text.startswith("Added as number 2:")
+    ids = [item.file_id for item in line.snapshot().waiting]
+    assert len(set(ids)) == 2
+
+
+def test_a_files_number_is_found_by_its_own_id_not_by_the_link_it_shares(video):
+    line = new_line()
+    line.seed("https://a.example/1")
+    first, _ = add_reply(f'"{video}" https://a.example/1', line, False, "")  # the file shares the link of waiting #1
+    assert first.text.startswith("Added as number 2:")
+    reply, _ = add_reply("https://a.example/9", line, False, "")
+    assert reply.text.startswith("Added as number 3.")
+    line2 = new_line()
+    add_reply(f'"{video}" https://a.example/1', line2, False, "")  # a file first ...
+    reply, _ = add_reply("https://a.example/1", line2, False, "")  # ... then the link itself: its own row
+    assert reply.text.startswith("Added as number 2.") and len(line2.snapshot().waiting) == 2
+
+
+def test_a_link_pasted_again_finds_the_link_row_not_a_file_row_with_the_same_link(video):
+    line = new_line()
+    add_reply(f'"{video}" https://a.example/1', line, False, "")
+    add_reply("https://a.example/1", line, False, "")
+    reply, _ = add_reply("https://a.example/1", line, False, "")
+    assert reply.text == "Already waiting as number 2: https://a.example/1"
+
+
+def test_row_title_of_a_file_is_its_name_with_the_extension():
+    item = SimpleNamespace(title="A talk", url="https://youtu.be/abc", file_path="C:\\Users\\you\\Videos\\Course week 3.mp4")
+    assert row_title(item) == "Course week 3.mp4"
+    assert row_title(SimpleNamespace(title="", url="", file_path="\\\\server\\share\\a b.mkv")) == "a b.mkv"
+    assert row_title(SimpleNamespace(title="", url="https://www.x.example/a", file_path=None)) == "x.example/a"
+
+
+@pytest.mark.parametrize("url, topic, platform, words", [
+    ("https://www.facebook.com/watch/?v=1", "", "", "Facebook link · your file"),
+    ("https://www.facebook.com/watch/?v=1", "AI, n8n", "", "Facebook link · your file · ai, n8n"),
+    ("", "", "", "no link, filed under other · your file"),
+    ("", "python", "", "no link, filed under other · your file · python"),
+    ("https://example.org/v", "", "", "Link · your file"),
+    ("https://example.org/v", "", "other", "Link · your file"),
+    ("https://example.org/v", "", "youtube", "YouTube link · your file"),  # the site once the details said so
+])
+def test_row_sub_of_a_file(url, topic, platform, words):
+    item = SimpleNamespace(url=url, topic=topic, platform=platform, file_path="C:\\a.mp4", again=0)
+    assert row_sub(item) == words
+
+
+@pytest.mark.parametrize("platform, url, topic, words", [
+    ("", "https://www.tiktok.com/a", "", "TikTok · filed again on purpose"),
+    ("youtube", "https://x.example/", "AI tools", "YouTube · filed again on purpose · ai-tools"),
+    ("", "https://x.example/", "", "Other site · filed again on purpose"),
+])
+def test_row_sub_of_a_link_marked_again(platform, url, topic, words):
+    assert row_sub(SimpleNamespace(url=url, topic=topic, platform=platform, file_path=None, again=1)) == words
+
+
+def test_row_sub_of_a_plain_link_is_unchanged_by_the_new_fields():
+    item = SimpleNamespace(url="https://www.tiktok.com/a", topic="python", platform="", file_path=None, again=0)
+    assert row_sub(item) == "TikTok · python"
+
+
+def test_remove_reply_for_a_file_names_the_file_not_an_empty_link():
+    line = new_line()
+    item = line.seed("", file_path="C:\\Users\\you\\Videos\\Course week 3.mp4", source="file")
+    assert remove_reply(line, item.id) == Reply("plain", "Removed: Course week 3.mp4. Drop it again to put it back.")
+
+
+def test_retry_reply_names_a_file_by_its_file_name():
+    line = new_line()
+    item = line.seed_failed("", "transcribe", "x", file_path="C:\\Videos\\talk.mp4", source="file")
+    assert retry_reply(line, item.id) == Reply("plain", "Back in the line: talk.mp4")
+
+
+def test_the_host_table_lives_in_links_and_site_for_uses_it():
+    from study_transcriber import links
+
+    assert not hasattr(progress, "_HOST_PLATFORMS")
+    assert links.platform_for_host("https://fb.watch/x") == "facebook"
+    assert site_for(SimpleNamespace(platform="", url="https://fb.watch/x")) == "Facebook"
+
+
+def test_chips_exist_for_the_file_route():
+    assert CHIPS_FOR["file"] == FILE_CHIPS and CHIPS_FOR["video"] == CHIPS and CHIPS_FOR["post"] == ("GET POST", "FILE")
+
+
+def test_the_file_step_puts_the_link_on_the_file_route_and_details_keeps_it_off_the_post_route():
+    box = ProgressBox()
+    clock = FakeClock(1.0)
+    report = step_reporter(box, clock)
+    report("file", None)  # the worker's first word for a file: the route, before any real step
+    assert box.get() == Progress("transcribe", 1.0, None, route="file")
+    clock.t = 3.0
+    report("details", None)
+    assert box.get() == Progress("details", 1.0, None, route="file")  # details and transcribe are one chip, one clock
+    clock.t = 4.0
+    report("transcribe", None)
+    report("transcribe", 84)
+    assert box.get() == Progress("transcribe", 1.0, 84, route="file")
+    clock.t = 9.0
+    report("check", None)
+    assert box.get() == Progress("check", 9.0, None, route="file")
+    clock.t = 11.0
+    report("write", None)
+    assert box.get() == Progress("write", 9.0, None, route="file")
+
+
+def test_the_file_route_ends_with_the_link_and_the_next_link_starts_on_video():
+    box = ProgressBox()
+    report = step_reporter(box, FakeClock(1.0))
+    report("file", None)
+    report("write", None)
+    finished_reporter(box)(None)
+    assert box.get() is None
+    report("download", None)
+    assert box.get().route == "video"
+    finished_reporter(box)(Outcome("filed", Path("other/a.md"), "Filed other/a.md", "A", "other", ()))
+    report("details", None)
+    assert box.get().route == "post"  # details on a link alone is still the post route
+
+
+def test_the_file_route_survives_a_late_byte_count_and_takes_the_engines_position():
+    box = ProgressBox()
+    report = step_reporter(box, FakeClock(1.0))
+    report("file", None)
+    box.set_bytes(5)
+    assert box.get().downloaded_bytes is None
+    report("transcribe", 100)
+    box.set_progress(25.0, 100.0)
+    assert box.get() == Progress("transcribe", 1.0, 100, None, 25.0, 100.0, route="file")
+
+
+def test_file_route_view_transcribe_chip():
+    view = now_view(Progress("transcribe", 10.0, 100, None, 25.0, 100.0, route="file"), ("Course week 3", "Other site"),
+                    13.0, False)
+    assert view == NowView(0, "transcribe · 0:03", "Other site", "Course week 3", "at 0:25 of 1:40", 0.25, "25%",
+                           FILE_CHIPS)
+    view = now_view(Progress("transcribe", 10.0, None, route="file"), ("T", "X"), 11.0, False)
+    assert (view.active, view.detail, view.fraction) == (0, "getting ready", None)
+
+
+def test_file_route_view_details_step_lights_the_transcribe_chip():
+    view = now_view(Progress("details", 10.0, None, route="file"), ("", ""), 12.0, False)
+    assert view == NowView(0, "transcribe · 0:02", "", "", "looking up the link's details", None, "", FILE_CHIPS)
+
+
+@pytest.mark.parametrize("step", ["check", "write"])
+def test_file_route_view_file_chip(step):
+    view = now_view(Progress(step, 10.0, 84, None, 40.0, 80.0, route="file"), ("T", "X"), 11.0, False)
+    assert view == NowView(1, "file · 0:01", "X", "T", "checking and writing the note", None, "", FILE_CHIPS)
+
+
+def test_file_note_on_a_failed_row_whose_link_has_a_file_in_the_line():
+    line = new_line()
+    failed = line.seed_failed("https://a.example/1", "download", "Gone.")
+    line.seed("https://other.example/x")
+    line.seed("https://a.example/1", file_path="C:\\a.mp4", source="file")
+    now = board(line.snapshot())
+    assert progress.file_note(failed, now, None) == (
+        "Your file is in the line as number 2; this leaves once it is filed.")
+
+
+def test_file_note_says_running_now_while_the_file_runs():
+    line = new_line()
+    failed = line.seed_failed("https://a.example/1", "download", "Gone.")
+    running = line.seed("https://a.example/1", file_path="C:\\a.mp4", source="file")
+    line.next_specific(running.id)
+    snapshot = line.snapshot()
+    assert progress.file_note(failed, board(snapshot), snapshot.current) == (
+        "Your file is running now; this leaves once it is filed.")
+
+
+def test_file_note_is_empty_without_a_file_for_that_link():
+    line = new_line()
+    failed = line.seed_failed("https://a.example/1", "download", "Gone.")
+    line.seed("https://a.example/1")  # a link row, not a file
+    line.seed("https://a.example/2", file_path="C:\\a.mp4", source="file")  # another link's file
+    line.seed("", file_path="C:\\b.mp4", source="file")  # a file with no link
+    snapshot = line.snapshot()
+    assert progress.file_note(failed, board(snapshot), snapshot.current) == ""
+    nolink = line.seed_failed("", "download", "x")
+    assert progress.file_note(nolink, board(line.snapshot()), None) == ""  # an empty link matches no file
+
+
+def test_file_note_counts_only_waiting_files_by_their_place_among_all_waiting_rows():
+    line = new_line()
+    failed = line.seed_failed("https://a.example/1", "download", "Gone.")
+    for n in range(3):
+        line.seed(f"https://other.example/{n}")
+    line.seed("https://a.example/1", file_path="C:\\a.mp4", source="file")
+    assert progress.file_note(failed, board(line.snapshot()), None).startswith("Your file is in the line as number 4;")

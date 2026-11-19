@@ -47,6 +47,12 @@ def _text(meta: dict, name: str, errors: list[str]) -> bool:
     return True
 
 
+def _text_problems(meta: dict, name: str) -> list[str]:
+    problems: list[str] = []
+    _text(meta, name, problems)
+    return problems
+
+
 def _date(meta: dict, name: str, errors: list[str]) -> None:
     if meta.get(name) is None:
         errors.append(f"{name} is required")
@@ -78,8 +84,13 @@ def check(meta: dict) -> list[str]:
     _date(meta, "updated", errors)
 
     _enum(meta, "platform", PLATFORMS, errors)
-    if _text(meta, "url", errors) and not meta["url"].startswith("http"):
+    # The url may be empty only for a note made from a file with no link: platform other and a good source_file.
+    no_link = (meta.get("url") in (None, "") and meta.get("platform") == "other"
+               and not _text_problems(meta, "source_file"))
+    if not no_link and _text(meta, "url", errors) and not meta["url"].startswith("http"):
         errors.append("url must start with http")
+    if meta.get("source_file") is not None:  # the file a note was made from (a recording dropped with no link)
+        _text(meta, "source_file", errors)
     for name in ("title", "creator", "video_id"):
         _text(meta, name, errors)
 

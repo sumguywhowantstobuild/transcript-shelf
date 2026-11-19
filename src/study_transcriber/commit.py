@@ -128,7 +128,8 @@ class _Unreadable(Exception):
 
 def _git(git: Callable[..., Result], repo: Path, args: list[str], timeout: float,
          extra_env: dict[str, str] | None = None) -> Result:
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(extra_env or {})}
+    # No optional locks: a background ``git status`` must never hold the index lock a session's own commit needs.
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", **(extra_env or {})}
     return git(["git", "-C", str(repo), *args], env=env, timeout=timeout)
 
 

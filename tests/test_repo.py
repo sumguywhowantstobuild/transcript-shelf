@@ -13,7 +13,7 @@ from study_transcriber.download import VideoInfo
 from study_transcriber.note import note_rel, render_note
 from study_transcriber.paragraphs import Paragraph
 from study_transcriber.proc import Result
-from study_transcriber.repo import MARKER, existing_tags, find_existing, repo_problem, write_new
+from study_transcriber.repo import MARKER, existing_tags, find_by_url, find_existing, repo_problem, write_new
 from study_transcriber.settings import Settings
 
 TODAY = date(2026, 11, 2)
@@ -97,6 +97,105 @@ def test_find_existing_ignores_a_half_written_temporary_file(tmp_path):
     path = file_note(tmp_path, video)
     path.rename(path.with_name(path.name + ".tmp-1234"))
     assert find_existing(tmp_path, "youtube", "abc123") is None
+
+
+# -- find_by_url (Task 10): a note filed under a link whose details could not be read ---------------------------
+
+
+def dead_link_note(repo: Path, url: str, video_id: str = "file-aaaaaaaaaaaa", platform: str = "facebook") -> Path:
+    video = info(platform=platform, video_id=video_id, title="From a file", creator="unknown", page_url=url)
+    return file_note(repo, video, render_note(video, [], [Paragraph(0.0, "hello")], TODAY, url))
+
+
+def test_find_by_url_returns_the_note_whose_url_is_this(tmp_path):
+    url = "https://www.facebook.com/watch/?v=1"
+    path = dead_link_note(tmp_path, url)
+    assert find_by_url(tmp_path, "facebook", url) == path
+
+
+def test_find_by_url_is_none_for_another_link_platform_or_an_empty_repo(tmp_path):
+    assert find_by_url(tmp_path, "facebook", "https://www.facebook.com/watch/?v=1") is None  # no folder yet
+    dead_link_note(tmp_path, "https://www.facebook.com/watch/?v=1")
+    assert find_by_url(tmp_path, "facebook", "https://www.facebook.com/watch/?v=2") is None
+    assert find_by_url(tmp_path, "facebook", "https://www.facebook.com/watch/?v=1&x=1") is None
+    assert find_by_url(tmp_path, "tiktok", "https://www.facebook.com/watch/?v=1") is None
+
+
+def test_find_by_url_compares_the_address_as_the_note_stores_it(tmp_path):
+    # the note keeps the address with ( ) and spaces percent-encoded; the cleaned link is looked up the same way
+    url = "https://other.example/a(b)?id=1"
+    path = dead_link_note(tmp_path, url, platform="other")
+    assert "%28b%29" in path.read_text(encoding="utf-8")
+    assert find_by_url(tmp_path, "other", url) == path
+
+
+def test_find_by_url_never_matches_an_empty_url(tmp_path):
+    video = info(platform="other", video_id="file-bbbbbbbbbbbb", page_url="")
+    text = render_note(video, [], [Paragraph(0.0, "x")], TODAY, "", source_file="a.mp4")
+    file_note(tmp_path, video, text)
+    assert find_by_url(tmp_path, "other", "") is None
+
+
+def test_find_by_url_ignores_a_note_without_front_matter_and_a_temporary_file(tmp_path):
+    url = "https://www.facebook.com/watch/?v=1"
+    path = dead_link_note(tmp_path, url)
+    (tmp_path / "facebook" / "2026-11-02-junk-x.md").write_text(f'url: "{url}"\n', encoding="utf-8")
+    path.rename(path.with_name(path.name + ".tmp-1234"))
+    assert find_by_url(tmp_path, "facebook", url) is None
+
+
+URL = "https://www.facebook.com/watch/?v=1"
+
+
+def test_find_by_url_does_not_follow_a_platform_folder_that_is_a_junction(tmp_path):
+    outside = tmp_path / "unrelated"
+    dead_link_note(outside, URL)  # outside/facebook/<note>
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    make_dir_link(repo / "facebook", outside / "facebook")
+    assert find_by_url(repo, "facebook", URL) is None  # not offered as the existing note
+
+
+def test_find_by_url_never_enumerates_or_resolves_a_linked_platform_folder(tmp_path, monkeypatch):
+    outside = tmp_path / "unrelated"
+    dead_link_note(outside, URL)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    make_dir_link(repo / "facebook", outside / "facebook")
+    touched = []
+    real_glob, real_real = Path.glob, os.path.realpath
+    monkeypatch.setattr(Path, "glob", lambda self, *a, **k: touched.append(("glob", self)) or real_glob(self, *a, **k))
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: touched.append(("real", Path(p))) or real_real(p, *a, **k))
+    assert find_by_url(repo, "facebook", URL) is None
+    assert repo / "facebook" not in [path for _, path in touched]  # neither listed nor resolved
+
+
+def test_find_by_url_does_not_open_a_note_that_is_a_link(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    good = dead_link_note(repo, "https://www.facebook.com/watch/?v=2", video_id="file-bbbbbbbbbbbb")
+    linked = repo / "facebook" / "2026-11-02-linked-x.md"
+    linked.write_bytes(good.read_bytes().replace(b"v=2", b"v=1"))  # a note that holds the address looked for
+    real = os.path.islink
+    monkeypatch.setattr(os.path, "islink", lambda p: Path(p).name == linked.name or real(p))  # the system says: a link
+    opened = []
+    real_open = Path.open
+    monkeypatch.setattr(Path, "open", lambda self, *a, **k: opened.append(self.name) or real_open(self, *a, **k))
+    assert find_by_url(repo, "facebook", URL) is None
+    assert linked.name not in opened  # the link was refused before it was opened
+
+
+def test_find_by_url_does_not_use_a_note_that_resolves_outside_the_repo(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    odd = dead_link_note(repo, URL)
+    real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: tmp_path / "elsewhere" / Path(p).name
+                        if Path(p).name == odd.name else real(p, *a, **k))
+    assert find_by_url(repo, "facebook", URL) is None
+
+
+def test_find_by_url_still_finds_a_note_in_a_plain_platform_folder(tmp_path):
+    path = dead_link_note(tmp_path / "repo", URL)
+    assert find_by_url(tmp_path / "repo", "facebook", URL) == path
 
 
 # -- write_new -----------------------------------------------------------------------------------

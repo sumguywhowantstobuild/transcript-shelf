@@ -19,6 +19,8 @@ commits or restores them.
 """
 
 import hashlib
+import math
+import re
 import shutil
 import threading
 import time
@@ -40,11 +42,13 @@ from study_transcriber.download import (
 )
 from study_transcriber.download import download as download_audio
 from study_transcriber.line import FiledNote, Item, Line
-from study_transcriber.linkline import tags_from_text
+from study_transcriber.engine_helper import FORMAT_WHITELIST
+from study_transcriber.linkline import NETWORK_REFUSED, is_network_path, tags_from_text, valid_file_path
+from study_transcriber.links import clean_page_url, platform_for_host
 from study_transcriber.note import note_rel, render_note, render_post_note
 from study_transcriber.paragraphs import group
 from study_transcriber.proc import Result, run
-from study_transcriber.repo import find_existing, repo_problem, write_new
+from study_transcriber.repo import find_by_url, find_existing, repo_problem, write_new
 from study_transcriber.settings import Settings
 from study_transcriber.startup import Tools
 from study_transcriber.xpost import XPostError, fetch_post, post_title, status_id
@@ -95,6 +99,7 @@ class Outcome:
     url: str = ""  # "deleted" only: the link and topic, for the reply's File it anyway
     topic: str = ""
     deleted_on: date | None = None  # "deleted" only: the day the list says it was deleted
+    file_path: str | None = None  # "deleted" only, for a dropped file: the file File it anyway adds again
 
 
 def process(item: Item, ctx: Context) -> Outcome:
@@ -117,6 +122,8 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
         ctx.line.set_step(item.id, name)
         ctx.on_step(name, seconds)
 
+    if item.file_path:
+        return _file_from_disk(item, ctx, step)
     step("download")
     problem = repo_problem(settings)
     if problem:
@@ -138,7 +145,7 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
         _take_off_the_list(ctx, info.platform, info.video_id, info.title)  # filed already: no entry may outlive its note
         return Outcome("duplicate", existing, f"Already filed as {existing.relative_to(repo).as_posix()}",
                        info.title, info.platform)
-    words =_words_of_post(info, item.url, ctx) if info.platform == "x" else None
+    words = _words_of_post(info, item.url, ctx) if info.platform == "x" else None
     audio, run_dir, info = _audio(item, ctx, info)
 
     step("transcribe", info.duration_seconds or None)
@@ -164,7 +171,7 @@ def _refused_as_deleted(item: Item, ctx: Context, platform: str, video_id: str, 
         return None
     shown = entry.title or title
     return Outcome("deleted", None, f"You deleted this on {entry.deleted_on.isoformat()}: {shown}", shown, platform,
-                   url=item.url, topic=item.topic, deleted_on=entry.deleted_on)
+                   url=item.url, topic=item.topic, deleted_on=entry.deleted_on, file_path=item.file_path)
 
 
 def _take_off_the_list(ctx: Context, platform: str, video_id: str, title: str) -> None:
@@ -179,6 +186,180 @@ def _take_off_the_list(ctx: Context, platform: str, video_id: str, title: str) -
     except ListNotUpdated:
         ctx.say(f"deleted.json could not be updated, so {title} is still on the deleted list. It comes off the next "
                 "time it is filed.")
+    except Exception:
+        pass
+
+
+FILE_NOT_FOUND = "File not found: it was moved or deleted after it was added."
+FILE_UNREADABLE = "That file can't be read as video or audio."
+# The formats a dropped file may be (FFprobe's ``-format_whitelist``, and the engine's FFmpeg takes the same list): the
+# self-contained media files. A playlist or list of files (HLS, concat ...) is not one: it points at other media.
+FILE_FORMATS = FORMAT_WHITELIST
+_FILE_FORMAT_NAMES = frozenset({"mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "mp3", "wav", "aac", "ogg", "flac", "avi",
+                                "asf"})  # what FFprobe calls those demuxers in ``format_name`` (exactly, as one text)
+_PROBE_SECONDS = 30  # FFprobe reads a header in a moment; one that takes longer is stuck and is stopped
+_COPY_EXTENSION = re.compile(r"\.[a-z0-9]{1,8}")
+
+
+def _file_from_disk(item: Item, ctx: Context, step: Callable[..., None]) -> Outcome:
+    """A video or audio file the person gave in place of a link (``item.file_path``, which holds a path already
+    checked when it was added and checked again here). The file is copied into a fresh run folder (the original is
+    only read: never moved, changed or deleted), checked with FFprobe, transcribed and filed.
+
+    * With a link whose details yt-dlp can still read, the note is that link's (site, title, creator, id), and the
+      duplicate check is the link route's, so the same video is filed once.
+    * With a link whose details fail (private, removed, login only: the usual reason to drop a file), the note goes
+      under the site the link's host names, titled from the file name, creator ``unknown``, with the item's own
+      ``file-<hex>`` as its id and the cleaned link as its ``url``; the duplicate check is by that link.
+    * With no link, it goes under ``other``, titled from the file name, with the item's own id, an empty ``url`` and
+      the file's name as ``source_file``. The same file twice is two notes.
+
+    The steps shown are ``details`` (only with a link), then ``transcribe`` (copy, FFprobe, the engine), ``check`` and
+    ``write``; every failure before the note is checked is reported at ``transcribe``."""
+    settings, tools, repo = ctx.settings, ctx.tools, ctx.settings.transcripts
+    ctx.on_step("file", None)  # first word for the window: this link is a file (its chips are Transcribe, File)
+    step("details" if item.url else "transcribe")
+    if is_network_path(item.file_path):  # as text, before any call that would reach that machine
+        raise StepFailed("transcribe", NETWORK_REFUSED)
+    if not valid_file_path(item.file_path):  # decided on the text alone, before the disk is touched
+        raise StepFailed("transcribe", FILE_UNREADABLE)
+    problem = repo_problem(settings)
+    if problem:
+        raise StepFailed("write", problem)
+    source = Path(item.file_path)
+    copy = Path(item.audio) if item.audio and Path(item.audio).is_file() else None  # a retry reuses its copy
+    if copy is None:
+        try:
+            kind = "file" if source.is_file() else "other" if source.exists() else "missing"
+        except OSError:
+            kind = "other"
+        if kind != "file":
+            raise StepFailed("transcribe", FILE_NOT_FOUND if kind == "missing" else FILE_UNREADABLE)
+
+    info: VideoInfo | None = None
+    if item.url:
+        try:
+            info = fetch_info(tools, item.url)
+        except StepFailed:  # a link whose details cannot be read still files the file, under what the link names
+            info = None
+    file_id = item.file_id or f"file-{item.id}"
+    if info is not None:
+        platform, title = info.platform, info.title
+    else:
+        platform = platform_for_host(item.url) if item.url else "other"
+        title = _file_title(source)
+    cleaned = clean_page_url(item.url, platform) if item.url else ""
+    ctx.on_info(title, platform)
+    ctx.line.set_info(item.id, title, platform)
+    if info is not None:  # a working link: the link route's deleted check, then its duplicate check
+        refused = _refused_as_deleted(item, ctx, info.platform, info.video_id, title)
+        if refused is not None:
+            return refused
+        existing = find_existing(repo, info.platform, info.video_id)
+    else:
+        existing = find_by_url(repo, platform, cleaned) if cleaned else None  # no link: no address, nothing to match
+    if existing is not None:
+        if info is not None:
+            _take_off_the_list(ctx, info.platform, info.video_id, title)  # filed already: no entry may outlive its note
+        return Outcome("duplicate", existing, f"Already filed as {existing.relative_to(repo).as_posix()}",
+                       title, platform)
+
+    if item.url:
+        step("transcribe")
+    if copy is None:
+        run_dir = _new_run_dir(settings.home, item.id)
+        ctx.line.set_run_dir(item.id, str(run_dir))
+        if item.run_dir:
+            _remove_unfinished(settings.home, item.run_dir)
+        copy = _copy_file(source, run_dir)
+    else:
+        run_dir = Path(item.run_dir) if item.run_dir else copy.parent
+    measured = _probe_file(tools, copy)  # refuses what is not a self-contained media file with sound
+    ctx.line.set_audio(item.id, str(copy))  # recorded only once it has passed: a retry reuses it
+    seconds = measured if measured is not None else (info.duration_seconds if info is not None else None)
+    step("transcribe", seconds or None)
+    cues = transcribe(tools, settings, copy, run_dir / f"engine-{item.attempts}", on_progress=ctx.on_progress)
+    paragraphs = group(cues)
+
+    today = ctx.today()
+    tags = tags_from_text(item.topic)
+    if info is not None:
+        made = replace(info, duration_seconds=seconds)
+    else:
+        made = VideoInfo(platform, file_id, title, "unknown", seconds or 0, cleaned, False)
+    rel = note_rel(made, today)
+    text = render_note(made, tags, paragraphs, today, item.url, source_file=None if item.url else source.name,
+                       stamp_links=info is not None)
+    _check_and_write(ctx, step, rel, text)
+    if info is not None:
+        _take_off_the_list(ctx, info.platform, info.video_id, title)
+    if item.url:
+        _clear_link_rows(ctx.line, item.url)
+    return Outcome("filed", repo / rel, f"Filed {rel}", title, platform, tuple(tags))
+
+
+def _file_title(source: Path) -> str:
+    """A title from a file's name: its name without the extension, underscores as spaces, spaces collapsed."""
+    return " ".join(source.stem.replace("_", " ").split()) or source.name
+
+
+def _copy_file(source: Path, run_dir: Path) -> Path:
+    """Copy ``source`` into ``run_dir`` under a fixed name (its own name is never used, only a plain extension), so the
+    copy is inside the run folder whatever the file is called. A copy that fails leaves no part of itself behind."""
+    suffix = source.suffix.lower()
+    copy = run_dir / ("file-copy" + (suffix if _COPY_EXTENSION.fullmatch(suffix) else ""))
+    try:
+        shutil.copyfile(source, copy)
+    except OSError as error:  # gone since it was looked at, or not readable (a cloud file not downloaded, a lock)
+        try:
+            copy.unlink(missing_ok=True)
+        except OSError:
+            pass
+        gone = isinstance(error, FileNotFoundError)
+        raise StepFailed("transcribe", FILE_NOT_FOUND if gone else FILE_UNREADABLE) from None
+    return copy
+
+
+def _probe_command(tools: Tools, copy: Path) -> list[str]:
+    """FFprobe's one look at the copy: its format, whether it has an audio stream, and its length. FFprobe may only
+    read a plain file (``-protocol_whitelist file``) and only as one of ``FILE_FORMATS``, so a playlist or list of
+    files that points at other media is refused before anything it names is opened."""
+    return [*tools.ffprobe, "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", FILE_FORMATS,
+            "-select_streams", "a", "-show_entries", "stream=codec_type:format=format_name,duration",
+            "-of", "default=noprint_wrappers=1", str(copy)]
+
+
+def _probe_file(tools: Tools, copy: Path) -> int | None:
+    """The copy's length in whole seconds (None when FFprobe cannot say), after checking that FFprobe opens it as one
+    of the self-contained media formats and finds an audio stream in it. Anything else (a picture, a text file, a
+    playlist, a video with no sound, a stuck or failed FFprobe) raises ``StepFailed`` at ``transcribe``."""
+    try:
+        result = run(_probe_command(tools, copy), timeout=_PROBE_SECONDS)
+    except OSError:
+        raise StepFailed("transcribe", FILE_UNREADABLE) from None
+    if result.timed_out or result.code != 0:
+        raise StepFailed("transcribe", FILE_UNREADABLE)
+    values: dict[str, list[str]] = {}
+    for line in result.out.splitlines():
+        key, _, value = line.strip().partition("=")
+        values.setdefault(key, []).append(value)
+    names = values.get("format_name", [])
+    if len(names) != 1 or names[0] not in _FILE_FORMAT_NAMES or "audio" not in values.get("codec_type", []):
+        raise StepFailed("transcribe", FILE_UNREADABLE)
+    try:
+        seconds = float(values.get("duration", [""])[0])
+    except ValueError:
+        return None
+    return math.floor(seconds) if math.isfinite(seconds) and seconds >= 0 else None
+
+
+def _clear_link_rows(line: Line, url: str) -> None:
+    """The file with this link is filed: the failed rows of the link itself (no file) leave Needs you. Whatever goes
+    wrong here never undoes a note that is written."""
+    try:
+        for failed in line.snapshot().failed:
+            if failed.file_path is None and failed.url == url:
+                line.clear(failed.id)
     except Exception:
         pass
 

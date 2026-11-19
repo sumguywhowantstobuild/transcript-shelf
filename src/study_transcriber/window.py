@@ -15,12 +15,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, Qt, QTimer, Signal,
+    QDir, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QApplication, QCompleter, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QPushButton, QScrollArea,
-    QSizePolicy, QVBoxLayout, QWidget,
+    QApplication, QCompleter, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QPushButton,
+    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from study_transcriber import notices as notice_words
@@ -37,7 +37,13 @@ NARROW_BELOW = 880  # narrower than this, the window takes the narrow layout (th
 _BAR_BLOCKS = 48
 _BAR_BLOCKS_NARROW = 24
 _BAR_GAP = 3
-_NO_REPLY_CLEAR = "Paste a link first."  # the one reply that leaves the typed text in the box
+_NO_REPLY_CLEAR = progress.EMPTY_BOX  # the one reply that leaves the typed text in the box
+_PLACEHOLDER = "Paste a link, then tags · or drop a video file"
+_PLACEHOLDER_NARROW = "Paste a link or drop a file"
+_DROPPED = "A file was dropped on the window. Press Add, or type tags after it."
+DROP_FILE_TITLE = "Choose the video or audio file"
+DROP_FILE_FILTER = ("Video and audio files (*.mp4 *.mkv *.webm *.mov *.avi *.m4v *.mp3 *.m4a *.wav *.aac *.ogg "
+                    "*.opus *.flac);;All files (*)")
 _MAX_TAG_ROWS = 8
 _TAG_POPUP_WIDTH = 220
 # What is being typed after the link: the link, whitespace, then the tags. The part being typed is what follows the
@@ -307,6 +313,13 @@ def _set_property(widget: QWidget, name: str, value: str) -> None:
 def _set_text(label: QLabel, text: str) -> None:
     if label.text() != text:
         ui.plain(label, text)
+
+
+def _ask_for_file(parent: QWidget) -> str:
+    """The file picker of Drop file…: the path chosen, or ``""`` when it was cancelled. Kept apart so a test can answer
+    for it (a real dialog is never opened in a test)."""
+    path, _filter = QFileDialog.getOpenFileName(parent, DROP_FILE_TITLE, "", DROP_FILE_FILTER)
+    return path
 
 
 def _outlined_button(name: str, text: str, height: int = 28, accent: bool = False) -> QPushButton:
@@ -675,10 +688,12 @@ class MainWindow(QMainWindow):
         self._wall = wall
         self._reply_note: Path | None = None
         self._reply_again: tuple[str, str] | None = None
+        self._reply_again_file: str | None = None  # a refused dropped file: File it anyway adds the file again
         self._now_tip = ""
         self._filed_key: list | None = None
 
         self.setWindowTitle("Transcriber")
+        self.setAcceptDrops(True)  # a video file dropped anywhere on the window is typed into the add box
         self.resize(1040, 760)
         self.setMinimumSize(400, 520)
         central = QWidget()
@@ -720,7 +735,9 @@ class MainWindow(QMainWindow):
         self.addBox = QLineEdit()
         self.addBox.setObjectName("addBox")
         self.addBox.setAccessibleName("Link or video file")
-        self.addBox.setPlaceholderText("Paste a link, then tags")
+        self.addBox.setPlaceholderText(_PLACEHOLDER)
+        self.addBox.setAcceptDrops(False)  # so a drop on it reaches the window, never typed in as an address
+        self.addBox.setProperty("dropping", False)  # the amber border from a drop until Add or until it is emptied
         self.addBox.setFont(theme.sans(13))
         self.addBox.setFixedHeight(34)
         self.addBox.returnPressed.connect(self._add)
@@ -1010,6 +1027,7 @@ class MainWindow(QMainWindow):
         if narrow == self._narrow:
             return
         self._narrow = narrow
+        self.addBox.setPlaceholderText(_PLACEHOLDER_NARROW if narrow else _PLACEHOLDER)
         side = 12 if narrow else 16
         self._heading_row.setContentsMargins(side, 10, side, 10)
         self._heading_row.setSpacing(6 if narrow else 8)
@@ -1097,6 +1115,7 @@ class MainWindow(QMainWindow):
     def show_reply(self, reply: Reply) -> None:
         self._reply_note = reply.note
         self._reply_again = reply.again
+        self._reply_again_file = reply.again_file
         ui.plain(self.replyLine, "› " + reply.text)
         ui.tip(self.replyLine, reply.text)
         _set_property(self.replyLine, "kind", reply.kind)
@@ -1109,10 +1128,92 @@ class MainWindow(QMainWindow):
     def _typing_changed(self, text: str) -> None:
         if not text:
             self._typing_board = None
+            self._set_dropping(False)  # emptied: the border is the line colour again
         elif self._typing_board is None:
             self._typing_board = self._board  # the first keystroke or paste: this is what the person is looking at
 
+    def _set_dropping(self, on: bool) -> None:
+        """The add box's border is amber from a drop (or a chosen file) until it is submitted or emptied: no overlay,
+        no other change on the window. A rule of the box's own over the application's style sheet, in the colour of
+        the theme in use."""
+        if self.addBox.property("dropping") is on:
+            return
+        self.addBox.setProperty("dropping", on)
+        accent = theme.tokens()["accent"]
+        self.addBox.setStyleSheet(f"QLineEdit#addBox {{ border: 1px solid {accent}; }}" if on else "")
+
+    def _type_file(self, path: str, rest: str = "") -> None:
+        """Type ``"<path>"`` (always in quotes), then ``rest``, into the add box: amber border, ready for tags and
+        Enter."""
+        quoted = f'"{QDir.toNativeSeparators(path)}"'
+        self.addBox.setText(f"{quoted} {rest}" if rest else quoted)
+        self._set_dropping(True)
+        self.addBox.setFocus()
+
+    @staticmethod
+    def _dragged_files(event) -> list[str]:
+        """The files of a drag (their paths as text, Windows separators), or ``[]`` when it holds anything else, a web
+        address included. A file URL with a server name is a network path: it is written ``\\\\server\\...`` so that it
+        is told apart as text, without any call that would reach that server."""
+        data = event.mimeData()
+        urls = data.urls() if data.hasUrls() else []
+        if not urls or not all(url.isLocalFile() for url in urls):
+            return []
+        paths = []
+        for url in urls:
+            path = QDir.toNativeSeparators(url.toLocalFile())
+            if url.host() and not progress.is_network_path(path):
+                path = "\\\\" + url.host() + "\\" + path.lstrip("\\")
+            paths.append(path)
+        return paths
+
+    @staticmethod
+    def _copy_offered(event) -> bool:
+        """Only a copy is taken: the file is read from where it is and never moved, so a drag that offers nothing but
+        Move (a source that would delete its file once the drop 'succeeded') is refused."""
+        return bool(event.possibleActions() & Qt.DropAction.CopyAction)
+
+    def dragEnterEvent(self, event) -> None:
+        if self._dragged_files(event) and self._copy_offered(event):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()  # taken, so that a folder or several files can be refused on the drop
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:
+        paths = self._dragged_files(event)
+        if not paths or not self._copy_offered(event):
+            event.ignore()
+        elif any(progress.is_network_path(path) for path in paths):  # as text, before any call that touches the disk
+            event.ignore()
+            self.show_reply(Reply("bad", progress.NETWORK_REFUSED))
+        elif len(paths) != 1 or Path(paths[0]).is_dir():
+            event.ignore()
+            self.show_reply(Reply("bad", progress.FOLDER_REFUSED))
+        else:
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            self._type_file(paths[0])
+            self.show_reply(Reply("plain", _DROPPED))
+
+    def _drop_file(self, id: int) -> None:
+        """Drop file… on a failed link's row: pick the video or audio file and type it with that row's link and tags.
+        The row is read by its id now (the list may have moved); Cancel changes nothing."""
+        path = _ask_for_file(self)
+        if not path:
+            return
+        if progress.is_network_path(QDir.toNativeSeparators(path)):  # as text: the picker may hand back a share
+            self.show_reply(Reply("bad", progress.NETWORK_REFUSED))
+            return
+        row = next((i for i in self._line.snapshot().failed if i.id == id), None)
+        rest = " ".join(part for part in (row.url, row.topic) if part) if row is not None else ""
+        self._type_file(path, rest)
+
     def _add(self) -> None:
+        self._set_dropping(False)  # submitted (the empty reply leaves text in the box, so the clear is not enough)
         reply, action = progress.add_reply(self.addBox.text(), self._line, self._blocked, self._box.info()[0],
                                            board=self._typing_board or self._board, drawn=self._board)
         self._typing_board = None  # submitted
@@ -1142,7 +1243,8 @@ class MainWindow(QMainWindow):
             self._open_note()
 
     def _file_anyway(self, url: str, topic: str) -> None:
-        self._answer(progress.file_anyway_reply(self._line, url, topic, self._box.info()[0]))
+        self._answer(progress.file_anyway_reply(self._line, url, topic, self._box.info()[0],
+                                                file_path=self._reply_again_file))
 
     # ---- the buttons of the lists: each acts on the id of its row, never on a number ---------------------------
 
@@ -1362,8 +1464,12 @@ class MainWindow(QMainWindow):
 
     def _draw_needs(self, numbered: list, waiting_count: int) -> None:
         box = self._needs
+        snapshot = self._line.snapshot()
+        now = progress.board(snapshot)
         shown = [(n, item.id, progress.row_title(item), progress.site_for(item),
-                  progress.STEP_TAGS.get(item.step, ""), item.message) for n, item in numbered]
+                  progress.STEP_TAGS.get(item.step, ""), item.message,
+                  item.step == "download" and item.file_path is None,  # Drop file… only on a link's download failure
+                  progress.file_note(item, now, snapshot.current)) for n, item in numbered]
         box.set_header(f"NEEDS YOU {len(shown)}", danger=bool(shown))
         _set_text(self._tabs["needs"], f"NEEDS YOU {len(shown)}")
         _set_property(self._tabs["needs"], "tone", "danger" if shown else "muted")
@@ -1380,7 +1486,7 @@ class MainWindow(QMainWindow):
         box.set_rows([self._needs_row(*each, slot) for each in shown], self._acted)
 
     def _needs_row(self, number: int, id: int, title_text: str, site_text: str, step_tag: str, reason_text: str,
-                   slot: int) -> QFrame:
+                   can_drop_file: bool, file_note_text: str, slot: int) -> QFrame:
         row = QFrame()
         row.setObjectName("needsRow")
         row.setProperty("rowKey", id)
@@ -1422,14 +1528,23 @@ class MainWindow(QMainWindow):
         ui.plain(reason, reason_text)
         ui.tip(reason, reason_text)
         right.addWidget(reason)
+        if file_note_text:  # a file that came with this link is in the line: the row leaves once it is filed
+            note = _label("rowFileNote", theme.mono(12), wrap=True)
+            note.setStyleSheet(f"color: {theme.tokens()['muted']};")  # muted, as the rows' other small notes
+            ui.plain(note, file_note_text)
+            right.addSpacing(3)
+            right.addWidget(note)
         right.addSpacing(8)
         buttons = QHBoxLayout()
         buttons.setSpacing(6)
         retry = _outlined_button("retryButton", "Retry", accent=True)
         retry.setAccessibleName(f"Retry number {number}")
         retry.clicked.connect(lambda _checked=False, id=id: self._retry(id))
-        drop = _outlined_button("dropFileButton", "Drop file…")  # Task 10 shows it (download failures) and wires it
-        drop.hide()
+        drop = _outlined_button("dropFileButton", "Drop file…")
+        drop.setAccessibleName(f"Drop file for number {number}")
+        drop.clicked.connect(lambda _checked=False, id=id: self._drop_file(id))
+        if not can_drop_file:
+            drop.hide()  # (never ``setVisible(True)`` before it has a parent: that would open it as a window)
         clear = _outlined_button("clearButton", "Clear")
         clear.setAccessibleName(f"Clear number {number}")
         clear.clicked.connect(lambda _checked=False, id=id: self._clear(id))

@@ -215,6 +215,66 @@ def test_a_valid_path_for_each_platform_is_accepted(rel):
     assert check_note(rel, text) == []
 
 
+# -- a note made from a file with no link (Task 10) --------------------------------------------------------------
+
+FILE_REL = "other/2026-10-29-course-week-3-file-0123456789ab.md"
+
+
+def file_note_text() -> str:
+    return test_note.render_file()
+
+
+def test_the_note_of_a_file_with_no_link_passes():
+    text = file_note_text()
+    assert "\nurl: \"\"\n" in text and "\nsource_file: \"Course week 3.mp4\"\n" in text  # the case is really there
+    assert check_note(FILE_REL, text) == []
+
+
+def other_path(platform: str) -> str:
+    return f"{platform}/2026-10-29-course-week-3-file-0123456789ab.md"
+
+
+EMPTY_URL_CASES = [
+    # (name, platform, field, new line, problems)
+    ("no source file", "other", "source_file", None, ["url is required"]),
+    ("blank source file", "other", "source_file", 'source_file: "  "', ["url is required", "source_file is required"]),
+    ("source file not text", "other", "source_file", "source_file: [a]",
+     ["url is required", "source_file must be a one-line text value"]),
+    ("source file two lines", "other", "source_file", 'source_file: "a\\nb"',
+     ["url is required", "source_file must be a single line"]),
+    ("facebook", "facebook", "platform", 'platform: "facebook"', ["url is required"]),
+    ("x", "x", "platform", 'platform: "x"', ["url is required"]),
+    ("youtube", "youtube", "platform", 'platform: "youtube"', ["url is required"]),
+    ("a url of spaces", "other", "url", 'url: "  "', ["url is required"]),
+]
+
+
+@pytest.mark.parametrize("name, platform, field, new, problems", EMPTY_URL_CASES,
+                         ids=[case[0] for case in EMPTY_URL_CASES])
+def test_empty_url_refused_unless_other_with_source_file(name, platform, field, new, problems):
+    assert check_note(other_path(platform), change(file_note_text(), field, new)) == problems
+
+
+def test_the_url_left_out_or_blank_in_obsidian_counts_as_empty_for_a_file_note():
+    assert check_note(FILE_REL, change(file_note_text(), "url", None)) == []
+    assert check_note(FILE_REL, change(file_note_text(), "url", "url:")) == []
+
+
+def test_a_file_note_with_a_link_still_needs_http_and_a_valid_source_file():
+    ok = file_note_text()
+    assert check_note(FILE_REL, change(ok, "url", 'url: "ftp://x"')) == ["url must start with http"]
+    assert check_note(FILE_REL, change(ok, "url", 'url: "https://example.com/a"')) == []
+    assert check_note(FILE_REL, change(change(ok, "url", 'url: "https://example.com/a"'), "source_file",
+                                       'source_file: "a\\nb"')) == ["source_file must be a single line"]
+
+
+def test_the_exception_is_not_made_by_a_source_file_alone():
+    no_url = change(good(), "url", None)  # a tiktok note with no url but a source file stays refused
+    with_file = change(no_url, "title", 'title: "T"\nsource_file: "a.mp4"')
+    assert check_note(REL, no_url) == ["url is required"]
+    assert check_note(REL, with_file) == ["url is required"]
+
+
 # -- the path stays in the repo ------------------------------------------------------------------
 
 

@@ -702,3 +702,63 @@ def test_a_video_note_for_x_passes_the_checker_with_and_without_the_lead():
         text = render_lead(lead)
         assert check_note("x/2026-10-29-how-to-x-1234567890123.md", text) == []
         assert split_note(text)[0]["platform"] == "x"
+
+
+# -- a note made from a file with no link (Task 10) --------------------------------------------------------------
+
+
+def file_info(**changes) -> VideoInfo:
+    return make_info(platform="other", video_id="file-0123456789ab", title="Course week 3", creator="unknown",
+                     duration_seconds=90, page_url="", **changes)
+
+
+def render_file(source_file="Course week 3.mp4", info=None, tags=()):
+    return render_note(info or file_info(), list(tags), [Paragraph(0.0, "hello there")], TODAY, "",
+                       source_file=source_file)
+
+
+def test_a_file_note_has_no_source_link_and_names_the_file():
+    text = render_file(tags=["ai"])
+    meta, head, body = split_note(text)
+    assert meta["url"] == "" and meta["source_file"] == "Course week 3.mp4"
+    assert meta["platform"] == "other" and meta["creator"] == "unknown" and meta["video_id"] == "file-0123456789ab"
+    assert "Source:" not in body and "http" not in text
+    assert body_lines(text) == ["# Course week 3", "", "[0:00] hello there"]
+    assert rules.check(meta) == []
+    assert check_note(note_rel(file_info(), TODAY), text) == []
+
+
+def test_a_file_name_from_a_stranger_stays_one_plain_line_in_the_front_matter():
+    name = 'a <b>x</b> ![p](https://e.invalid/p.png)\n"q" \\ \x00.mp4'
+    text = render_file(source_file=name)
+    meta, head, body = split_note(text)
+    assert meta["source_file"] == cleaned(name)
+    assert len([line for line in head.splitlines() if line.startswith("source_file:")]) == 1
+    assert "![" not in body and "<img" not in body
+    assert check_note(note_rel(file_info(), TODAY), text) == []
+
+
+def test_a_note_with_a_link_and_no_source_file_is_written_as_before():
+    text = render()
+    meta = split_note(text)[0]
+    assert "source_file" not in meta and meta["url"].startswith("https://")
+    assert any(line.startswith("Source: <https://") for line in body_lines(text))
+
+
+def test_stamps_carry_no_site_link_when_the_id_is_the_files_own():
+    info = make_info(platform="youtube", video_id="file-0123456789ab", page_url="https://youtu.be/zzz")
+    paragraphs = [Paragraph(5.0, "x")]
+    linked = render_note(info, [], paragraphs, TODAY, "https://youtu.be/zzz")
+    plain = render_note(info, [], paragraphs, TODAY, "https://youtu.be/zzz", stamp_links=False)
+    assert "watch?v=file-0123456789ab" in linked  # the default is unchanged
+    assert "watch?v=" not in plain and body_lines(plain)[-1] == "[0:05] x"
+    assert check_note(note_rel(info, TODAY), plain) == []
+
+
+def test_a_dead_link_file_note_keeps_the_link_as_its_source():
+    info = make_info(platform="facebook", video_id="file-0123456789ab", title="T", creator="unknown",
+                     page_url="https://www.facebook.com/watch/?v=1")
+    text = render_note(info, [], [Paragraph(0.0, "x")], TODAY, "https://www.facebook.com/watch/?v=1")
+    assert "Source: <https://www.facebook.com/watch/?v=1>" in text
+    assert split_note(text)[0]["url"] == "https://www.facebook.com/watch/?v=1" and "source_file" not in split_note(text)[0]
+    assert check_note(note_rel(info, TODAY), text) == []

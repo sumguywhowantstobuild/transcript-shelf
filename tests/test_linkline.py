@@ -4,9 +4,11 @@ from study_transcriber.linkline import (
     Command,
     Entry,
     Refusal,
+    is_network_path,
     parse_line,
     tags_from_text,
     topic_tag,
+    valid_file_path,
     valid_link,
 )
 
@@ -249,3 +251,125 @@ def test_again_only_counts_as_the_whole_word_right_after_the_link(text, topic):
 
 def test_again_then_a_bad_topic_is_still_refused():
     assert parse_line("https://x/1 again -x") == Refusal("https://x/1 again -x", "the topic starts with a dash")
+
+
+# ---- a video file in place of a link (Task 10) -----------------------------------------------------------------------
+
+FULL_LOCATION = "use the file's full location, like C:\\Videos\\talk.mp4"
+
+
+def test_quoted_path_with_spaces_parsed():
+    assert parse_line('"C:\\Users\\you\\Videos\\Course week 3.mp4"') == Entry(
+        "", "", file="C:\\Users\\you\\Videos\\Course week 3.mp4")
+
+
+def test_path_then_link_then_tags():
+    assert parse_line('"C:\\Videos\\Course week 3.mp4" https://www.facebook.com/watch/?v=1  Error   Handling, n8n') == Entry(
+        "https://www.facebook.com/watch/?v=1", "error handling, n8n", file="C:\\Videos\\Course week 3.mp4")
+
+
+def test_unquoted_drive_path_runs_to_the_first_space():
+    assert parse_line("C:\\Videos\\talk.mp4 https://x/1 ai") == Entry("https://x/1", "ai", file="C:\\Videos\\talk.mp4")
+    assert parse_line("  d:\\talk.mp4  ") == Entry("", "", file="d:\\talk.mp4")
+
+
+def test_the_text_after_a_file_that_is_not_a_link_is_the_topic():
+    assert parse_line('"C:\\Videos\\talk.mp4" Python, AI') == Entry("", "python, ai", file="C:\\Videos\\talk.mp4")
+
+
+def test_again_after_the_file_link_marks_the_entry():
+    assert parse_line('"C:\\a.mp4" https://x/1 again motion') == Entry(
+        "https://x/1", "motion", again=True, file="C:\\a.mp4")
+    assert parse_line('"C:\\a.mp4" again') == Entry("", "", again=True, file="C:\\a.mp4")
+    assert parse_line('"C:\\a.mp4" https://x/1 motion again').topic == "motion again"
+
+
+NETWORK = "That file is on a network drive. Copy it to this laptop first, then drop it."
+
+
+@pytest.mark.parametrize("path", [
+    "\\\\server\\share\\clips\\a b.mp4", "//server/share/a.mp4", "\\\\server\\share", "\\/server/share/a.mp4",
+    "/\\server\\share\\a.mp4", "\\\\?\\C:\\a.mp4", "\\\\.\\COM1", "\\\\.\\pipe\\x", "\\\\server\\share:x\\a.mp4",
+    "\\\\localhost\\c$\\a.mp4", "\\\\?\\UNC\\server\\share\\a.mp4", "\\\\", "//",
+])
+def test_a_network_path_is_refused_with_its_own_words_as_text(path):
+    for text in (f'"{path}"', f'"{path}" https://x/1 ai'):
+        assert parse_line(text) == Refusal(text, NETWORK)
+    assert is_network_path(path) is True and valid_file_path(path) is False
+
+
+@pytest.mark.parametrize("path", ["C:\\a.mp4", "C:/a.mp4", "\\Videos\\a.mp4", "/Videos/a.mp4", "talk.mp4", "", "C:\\\\a.mp4"])
+def test_a_local_or_relative_path_is_not_a_network_path(path):
+    assert is_network_path(path) is False
+
+
+@pytest.mark.parametrize("text", [
+    '"talk.mp4"', '"Videos\\talk.mp4"', '"\\Videos\\talk.mp4"', '"C:talk.mp4"', '"./talk.mp4"', '"..\\talk.mp4"',
+    '"C:\\Videos\\talk.mp4', '""', '"   "', '"C:\\a.mp4"x', '"https://x/1"',
+])
+def test_relative_path_refused(text):
+    assert parse_line(text) == Refusal(text, FULL_LOCATION)
+
+
+@pytest.mark.parametrize("path", [
+    "C:\\a\\\x00b.mp4", "C:\\a\\\nb.mp4", "C:\\a\\b?.mp4", "C:\\a\\b*.mp4", "C:\\a\\b|c.mp4", "C:\\a\\<b>.mp4",
+    "C:\\a.mp4:stream", "C:\\Videos\\CON", "C:\\Videos\\nul.mp4", "C:\\Videos\\com1.txt", "C:\\LPT9\\a.mp4",
+    "C:\\" + "a" * 2000,
+])
+def test_paths_with_device_names_streams_or_odd_characters_are_refused(path):
+    assert parse_line(f'"{path}"') == Refusal(f'"{path}"', FULL_LOCATION)
+
+
+@pytest.mark.parametrize("text", ["C:\\a?.mp4", "C:\\a|b.mp4", "C:\\Videos\\nul.mp4", "c:\\x\\prn"])
+def test_unquoted_odd_drive_paths_are_refused_too(text):
+    assert parse_line(text) == Refusal(text, FULL_LOCATION)
+
+
+def test_a_file_then_a_link_like_topic_or_a_dash_topic_is_refused():
+    assert parse_line('"C:\\a.mp4" https://x/1 https://x/2').reason == "the topic looks like a link"
+    assert parse_line('"C:\\a.mp4" -x').reason == "the topic starts with a dash"
+    assert parse_line('"C:\\a.mp4" https://x/\u00e9').reason == "the topic looks like a link"
+
+
+def test_a_plain_link_and_a_word_that_is_not_a_path_still_behave():
+    assert parse_line("https://x/1 ai") == Entry("https://x/1", "ai")
+    assert parse_line("hello there").reason == "not a link"
+    assert parse_line("C:/x/y.mp4").reason == "not a link"  # unquoted, only the drive form with a backslash is a file
+    assert parse_line("Remove 3") == Command("remove", 3)
+
+
+def test_file_parsing_is_fast_on_long_and_hostile_lines():
+    import time
+
+    texts = ['"' + "C:\\" + "a\\" * 5000 + '"', '"' * 50000, "C:\\" + "x" * 100000, '"C:\\a.mp4" ' + "a, " * 40000,
+             '"C:\\a.mp4"' + " " * 100000 + "https://x/1", "\\\\" * 50000]
+    for text in texts:
+        start = time.perf_counter()
+        parse_line(text)
+        assert time.perf_counter() - start < 0.5, text[:20]
+
+
+def test_file_path_fuzz_accepts_only_the_shapes_a_drop_makes():
+    import random
+    import time
+
+    rng = random.Random(10)
+    accepted = refused = 0
+    slowest = 0.0
+    alphabet = 'abcXYZ019 _-.:\\/?*"|<>\x00\u00e9\u202e~$'
+    for _ in range(4000):
+        body = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
+        text = rng.choice(['"C:\\' + body + '"', '"' + body + '"', "C:\\" + body, '"\\\\' + body + '"'])
+        start = time.perf_counter()
+        result = parse_line(text)
+        slowest = max(slowest, time.perf_counter() - start)
+        if isinstance(result, Entry):
+            accepted += 1
+            assert result.file is not None
+            assert not set(result.file) & set('<>"|?*\x00'), text
+            assert ":" not in result.file[2:], text
+            assert not result.file.replace("/", "\\").startswith("\\\\"), text  # never a network path
+        else:
+            refused += 1
+    assert accepted > 100 and refused > 100  # both sides were really exercised
+    assert slowest < 0.5, slowest

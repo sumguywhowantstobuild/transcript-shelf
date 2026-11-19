@@ -18,7 +18,7 @@ from pathlib import Path
 
 from study_transcriber import checker, rules
 from study_transcriber.names import safe_id
-from study_transcriber.note import clean_line, yaml_text
+from study_transcriber.note import clean_line, safe_url, yaml_text
 from study_transcriber.proc import Result, run
 from study_transcriber.settings import Settings
 
@@ -38,6 +38,35 @@ def find_existing(repo: Path, platform: str, video_id: str) -> Path | None:
         return None
     for path in candidates:
         if path.is_file() and _front_matter_value(path, "video_id") == wanted:
+            return path
+    return None
+
+
+def find_by_url(repo: Path, platform: str, url: str) -> Path | None:
+    """The note already filed under this address: a note in ``<platform>/`` whose front matter ``url`` is this
+    address, written the way a note stores it (its characters made safe). For a file filed under a link whose
+    details could not be read, which has an id of its own and so only its address to be known by. An empty address
+    matches nothing."""
+    wanted = clean_line(safe_url(url))
+    if not wanted:
+        return None
+    # As ``existing_tags`` does: a platform folder or a note that is a link or junction is skipped without being
+    # listed, opened or resolved (so a link to a network share starts no network access), and so is anything that leads
+    # outside the repo: what is found is always a note of this repo.
+    try:
+        real_repo = Path(os.path.realpath(repo))
+    except (OSError, ValueError):
+        return None
+    folder = repo / platform
+    if _is_link(folder) or not _stays_inside(folder, real_repo):
+        return None
+    try:
+        candidates = sorted(folder.glob("*.md"))
+    except OSError:
+        return None
+    for path in candidates:
+        if (not _is_link(path) and _stays_inside(path, real_repo) and path.is_file()
+                and _front_matter_value(path, "url") == wanted):
             return path
     return None
 

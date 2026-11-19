@@ -7,18 +7,22 @@ here imports Qt, so every string the person sees is tested without a window.
 
 import math
 import re
+import secrets
 import threading
 import time
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date
-from pathlib import Path, PurePath
+from pathlib import Path, PurePath, PureWindowsPath
 
 from study_transcriber import captions, download
 from study_transcriber.commit import BackupState, HandChanges
 from study_transcriber.line import Line
-from study_transcriber.linkline import Command, Entry, Refusal, parse_line, tags_from_text
+from study_transcriber.linkline import (
+    NETWORK_REFUSED, Command, Entry, Refusal, is_network_path, parse_line, tags_from_text,
+)
+from study_transcriber.links import platform_for_host
 from study_transcriber.worker import Outcome
 
 
@@ -30,7 +34,8 @@ class Progress:
     downloaded_bytes: int | None = None  # how much a download has fetched so far, once it has said
     at: float | None = None  # how far through the audio the engine says it is (seconds), once a line has come
     of: float | None = None  # the audio's length (seconds) as the engine reports it
-    route: str = "video"  # "post": a written X post (the chips Get post, File); a link ending clears it with the rest
+    route: str = "video"  # "post": a written X post (the chips Get post, File); "file": a video file from the disk
+    #                       (the chips Transcribe, File); a link ending clears it with the rest
 
 
 @dataclass(frozen=True)
@@ -39,6 +44,7 @@ class Reply:
     text: str
     note: Path | None = None  # set: the reply line shows an "Open note" button that opens this path
     again: tuple[str, str] | None = None  # (url, topic): the reply line shows "File it anyway", which adds them again
+    again_file: str | None = None  # with ``again``, for a refused dropped file: File it anyway adds this file again
 
 
 @dataclass(frozen=True)
@@ -54,8 +60,9 @@ class NowView:
 
 
 CHIPS = ("DOWNLOAD", "TRANSCRIBE", "FILE")
-CHIPS_FOR = {"video": CHIPS, "post": ("GET POST", "FILE")}
+CHIPS_FOR = {"video": CHIPS, "post": ("GET POST", "FILE"), "file": ("TRANSCRIBE", "FILE")}
 POST_DETAIL = "Text as given by X's embed; may be cut short."
+FILE_DETAILS = "looking up the link's details"  # a file with a link: the site is asked about the link first
 IDLE = "Idle."
 IDLE_BLOCKED = "Waiting for the problem above to be fixed."
 
@@ -70,6 +77,8 @@ def site_name(platform: str) -> str:
 def _chip(step: str, route: str = "video") -> int:
     if route == "post":
         return 0 if step == "details" else 1  # GET POST, then FILE for everything after
+    if route == "file":  # the link's details and the copy, check and engine are all TRANSCRIBE; then FILE
+        return 0 if step in ("details", "transcribe") else 1
     return {"download": 0, "transcribe": 1}.get(step, 2)  # check, write and anything else are the FILE chip
 
 
@@ -188,10 +197,17 @@ def step_reporter(box: ProgressBox, clock: Callable[[], float] = time.monotonic)
     """The worker's ``on_step``: the window shows the step and how long it has run. A download's byte count and a
     transcription's position arrive separately (``set_bytes``, ``set_progress``), so a new step starts without them.
     A step that keeps the same chip keeps its start time (check then write are one FILE chip). The ``details`` step
-    only happens for an X post with no video, and from there the link stays on the post route until it ends."""
+    only happens for an X post with no video, and from there the link stays on the post route until it ends. A file
+    from the disk says ``file`` before any real step: that puts the link on the file route (its ``details`` step, for
+    the link it came with, is then no post), and it stays there until the link ends."""
     def report(step: str, seconds: int | None) -> None:
         before = box.get()
-        route = "post" if step == "details" or (before is not None and before.route == "post") else "video"
+        if step == "file":
+            step, route = "transcribe", "file"  # shown as TRANSCRIBE from the first moment
+        elif before is not None and before.route == "file":
+            route = "file"
+        else:
+            route = "post" if step == "details" or (before is not None and before.route == "post") else "video"
         same = before is not None and before.route == route and _chip(before.step, route) == _chip(step, route)
         box.set(Progress(step, before.started if same else clock(), seconds, route=route))
     return report
@@ -221,7 +237,7 @@ def finished_reporter(box: ProgressBox, today: Callable[[], date] = date.today) 
         elif outcome.kind == "deleted" and outcome.deleted_on is not None:
             when = deleted_on_words(outcome.deleted_on, today())
             box.reply(Reply("plain", f"You deleted this on {when}: {outcome.title} ({site}).",
-                            again=(outcome.url, outcome.topic)))
+                            again=(outcome.url, outcome.topic), again_file=outcome.file_path))
         else:
             box.reply(Reply("plain", f"Already filed: {outcome.title} ({site})", outcome.note))
     return finished
@@ -277,27 +293,38 @@ def now_view(progress: Progress | None, info: tuple[str, str], now: float, block
     percent = ""
     if progress.route == "post":
         detail = POST_DETAIL
+    elif progress.route == "file":
+        if chip == 1:
+            detail = "checking and writing the note"
+        elif progress.step == "details":
+            detail = FILE_DETAILS
+        else:
+            detail, fraction, percent = _transcribe_view(progress)
     elif chip == 0:
         detail = f"{(progress.downloaded_bytes or 0) / 1_000_000:.1f} MB so far"
     elif chip == 1:
-        length = progress.of or progress.seconds
-        if progress.at is None:
-            detail = "getting ready"
-        elif length:
-            detail = f"at {clock_text(progress.at)} of {clock_text(length)}"
-            fraction = min(progress.at / length, 1.0)
-            percent = f"{math.floor(fraction * 100)}%"
-        else:
-            detail = f"at {clock_text(progress.at)} · length not known"
+        detail, fraction, percent = _transcribe_view(progress)
     else:
         detail = "checking and writing the note"
     return NowView(chip, elapsed, site, title, detail, fraction, percent, chips)
 
 
-def _place(line: Line, url: str) -> int:
-    """The 1-based place of ``url`` among the waiting links; 1 when the worker has already taken it."""
+def _transcribe_view(progress: Progress) -> tuple[str, float | None, str]:
+    """The words, the bar's fraction and the percentage of a transcription under way."""
+    length = progress.of or progress.seconds
+    if progress.at is None:
+        return "getting ready", None, ""
+    if length:
+        fraction = min(progress.at / length, 1.0)
+        return f"at {clock_text(progress.at)} of {clock_text(length)}", fraction, f"{math.floor(fraction * 100)}%"
+    return f"at {clock_text(progress.at)} · length not known", None, ""
+
+
+def _place(line: Line, url: str, file_id: str | None = None) -> int:
+    """The 1-based place among the waiting links of the link ``url`` (never a file that came with the same link), or
+    of the file item whose own id is ``file_id``; 1 when the worker has already taken it."""
     for place, item in enumerate(line.snapshot().waiting, start=1):
-        if item.url == url:
+        if (item.file_id == file_id) if file_id is not None else (item.url == url and item.file_path is None):
             return place
     return 1
 
@@ -342,10 +369,12 @@ def add_reply(text: str, line: Line, blocked: bool, running_title: str,
     board on screen now: a number that means another link there is refused (see ``_number_reply``)."""
     parsed = parse_line(text)
     if parsed is None:
-        return Reply("plain", "Paste a link first."), None
+        return Reply("plain", EMPTY_BOX), None
     if isinstance(parsed, Refusal):
         if parsed.reason == "not a link":
             return Reply("bad", "That isn't a link or a video file."), None
+        if parsed.reason == NETWORK_REFUSED:  # a whole sentence of its own, not a reason to put after "Not added:"
+            return Reply("bad", NETWORK_REFUSED), None
         return Reply("bad", f"Not added: {parsed.reason}."), None
     if isinstance(parsed, Command):
         if parsed.name == "quit":
@@ -354,6 +383,8 @@ def add_reply(text: str, line: Line, blocked: bool, running_title: str,
             return _number_reply(parsed, line, board, drawn), None
         return (retry_all_reply(line) if parsed.name == "retry" else clear_all_reply(line)), None
     assert isinstance(parsed, Entry)
+    if parsed.file is not None:
+        return _add_file(parsed, line, blocked), None
     result = line.add(parsed.url, parsed.topic, again=parsed.again)
     if result == "added":
         number = _place(line, parsed.url)
@@ -367,14 +398,42 @@ def add_reply(text: str, line: Line, blocked: bool, running_title: str,
     if result == "needs you":  # a failed link pasted again (without "again") is not put back; its Retry does that
         current = _board_now(line.snapshot())
         for number, item in current.failed:
-            if item.url == parsed.url:
+            if item.url == parsed.url and item.file_path is None:
                 words = f"Already under Needs you as number {number}. Press its Retry to try again."
                 return Reply("plain", words), None
         return Reply("plain", "Already under Needs you. Press its Retry to try again."), None  # it moved on meanwhile
     current_item = line.snapshot().current
-    if current_item is not None and current_item.url == parsed.url:
+    if current_item is not None and current_item.url == parsed.url and current_item.file_path is None:
         return Reply("plain", f"Already running now: {running_title or parsed.url}"), None
     return Reply("plain", f"Already waiting as number {_place(line, parsed.url)}: {parsed.url}"), None
+
+
+EMPTY_BOX = "Paste a link first, or drop a video file on the window."
+FOLDER_REFUSED = "Drop one video or audio file, not a folder."
+FILE_NOT_FOUND = "File not found: check the location and try again."
+_COPY_WORDS = "The file is copied when its turn comes; yours is never moved."
+
+
+def _add_file(parsed: Entry, line: Line, blocked: bool) -> Reply:
+    """A file typed or dropped: a folder or a path with nothing at it is refused at once; anything else joins the line,
+    which always takes a file (the same file twice is two items, as the design says). The file is not read here."""
+    path = Path(parsed.file)
+    if path.is_dir():
+        return Reply("bad", FOLDER_REFUSED)
+    if not path.is_file():
+        return Reply("bad", FILE_NOT_FOUND)
+    file_id = "file-" + secrets.token_hex(6)  # the item's own id for its notes: kept across its retries
+    line.add(parsed.url, parsed.topic, source="file", file_path=parsed.file, file_id=file_id, again=parsed.again)
+    number = _place(line, parsed.url, file_id)
+    name = PureWindowsPath(parsed.file).name
+    if blocked:
+        return Reply("plain", f"Added as number {number}: {name}. It starts once the problem is fixed.")
+    if parsed.url:
+        platform = platform_for_host(parsed.url)
+        link = f", with its {site_name(platform)} link" if platform != "other" else ", with its link"
+    else:
+        link = ". No link, so it is filed under other"
+    return Reply("plain", f"Added as number {number}: {name}{link}. {_COPY_WORDS}")
 
 
 # ---- the three lists: numbers, row words and the replies of their buttons ---------------------------------------
@@ -399,16 +458,22 @@ _board_now = board  # ``add_reply`` has a parameter that hides the name ``board`
 STEP_TAGS = {"download": "DOWNLOAD", "details": "DETAILS", "transcribe": "TRANSCRIBE", "check": "CHECK",
              "write": "WRITE"}
 
-# A link's host (any subdomain too) names its site while the details are not known yet.
-_HOST_PLATFORMS = (("tiktok.com", "tiktok"), ("youtube.com", "youtube"), ("youtu.be", "youtube"),
-                   ("facebook.com", "facebook"), ("fb.watch", "facebook"), ("instagram.com", "instagram"),
-                   ("x.com", "x"), ("twitter.com", "x"))
 _SCHEME = re.compile(r"^https?://", re.IGNORECASE | re.ASCII)
 _WWW = re.compile(r"^www\.", re.IGNORECASE | re.ASCII)
 
 
+def file_name(item) -> str:
+    """The name, with its extension, of the file an item was made from; ``""`` for a link."""
+    path = getattr(item, "file_path", None)
+    return (PureWindowsPath(path).name or path) if path else ""
+
+
 def row_title(item) -> str:
-    """The title once the details are known, else the link without ``https://`` and a leading ``www.``."""
+    """A file's name; else the title once the details are known; else the link without ``https://`` and a leading
+    ``www.``."""
+    name = file_name(item)
+    if name:
+        return name
     if item.title:
         return item.title
     return _WWW.sub("", _SCHEME.sub("", item.url, count=1), count=1)
@@ -419,20 +484,37 @@ def site_for(item) -> str:
     ``Other site``."""
     if item.platform:
         return site_name(item.platform)
-    try:
-        host = urllib.parse.urlsplit(item.url).hostname or ""
-    except ValueError:  # an address urllib cannot read
-        return _OTHER_SITE
-    for domain, platform in _HOST_PLATFORMS:
-        if host == domain or host.endswith("." + domain):
-            return site_name(platform)
-    return _OTHER_SITE
+    return site_name(platform_for_host(item.url))
 
 
 def row_sub(item) -> str:
-    """The line under a waiting link's title: its site, then its tags when the topic has any."""
+    """The line under a waiting row's title. A link: its site, then its tags when the topic has any, with
+    ``filed again on purpose`` after the site when it was added marked again. A file: ``<Site> link · your file``, or
+    ``no link, filed under other · your file`` with no link; the tags follow."""
     tags = tags_from_text(item.topic)
-    return site_for(item) + (f" · {', '.join(tags)}" if tags else "")
+    after = f" · {', '.join(tags)}" if tags else ""
+    if getattr(item, "file_path", None):
+        if not item.url:
+            return "no link, filed under other · your file" + after
+        site = site_for(item)
+        return ("Link" if site == _OTHER_SITE else f"{site} link") + " · your file" + after
+    if getattr(item, "again", 0):
+        return site_for(item) + " · filed again on purpose" + after
+    return site_for(item) + after
+
+
+def file_note(failed_item, board_: "Board", running) -> str:
+    """What a failed link's row says while a file that came with the same link is in the line (or running): where it
+    is, and that the row leaves once the file is filed. ``""`` when there is no such file; a row with no link
+    (a file's own) matches nothing."""
+    if not failed_item.url:
+        return ""
+    if running is not None and running.file_path is not None and running.url == failed_item.url:
+        return "Your file is running now; this leaves once it is filed."
+    for number, item in board_.waiting:
+        if item.file_path is not None and item.url == failed_item.url:
+            return f"Your file is in the line as number {number}; this leaves once it is filed."
+    return ""
 
 
 def _failed_item(line: Line, id: int):
@@ -444,6 +526,8 @@ def remove_reply(line: Line, id: int) -> Reply:
     item = line.remove(id)
     if item is None:
         return Reply("plain", "That link is no longer waiting.")
+    if item.file_path:  # a file with no link has no address to name: it is named by its file name
+        return Reply("plain", f"Removed: {file_name(item)}. Drop it again to put it back.")
     return Reply("plain", f"Removed: {item.url}. Paste it again to put it back.")
 
 
@@ -487,10 +571,16 @@ def obsidian_url(path: PurePath) -> str:
     return "obsidian://open?path=" + urllib.parse.quote(str(path), safe="")
 
 
-def file_anyway_reply(line: Line, url: str, topic: str, running_title: str = "") -> Reply:
+def file_anyway_reply(line: Line, url: str, topic: str, running_title: str = "", file_path: str | None = None) -> Reply:
     """The reply line's File it anyway: the refused link goes into the line marked ``again`` (the worker then skips the
     deleted check and takes the video off the list once it is filed), and the reply says where it stands. A link that
-    is already waiting or running is only marked, and is answered in the add box's words for that."""
+    is already waiting or running is only marked, and is answered in the add box's words for that. A refused dropped
+    file (``file_path``) goes in again as a file item of its own, with a new id, the same way the add box adds one."""
+    if file_path is not None:
+        file_id = "file-" + secrets.token_hex(6)
+        line.add(url, topic, source="file", file_path=file_path, file_id=file_id, again=True)
+        return Reply("plain", f"Added as number {_place(line, url, file_id)}. It comes off the deleted list once it is "
+                     "filed.")
     if line.add(url, topic, again=True) == "added":
         return Reply("plain", f"Added as number {_place(line, url)}. It comes off the deleted list once it is filed.")
     current_item = line.snapshot().current

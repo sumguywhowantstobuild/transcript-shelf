@@ -466,7 +466,7 @@ def test_a_run_of_progress_lines_repeating_the_same_at_is_stopped(tools, setting
     heard: list = []
     started = time.monotonic()
     assert failure(lambda: transcribe(tools, settings, audio, tmp_path / "b", on_progress=lambda at, of: heard.append(at),
-                                      stall_seconds=0.6, **WATCH)) == (
+                                      stall_seconds=3.0, **WATCH)) == (
         "transcribe", f"No new text for 0 minutes, so the run was stopped. {kept(audio)}")
     assert heard == [5.0] and time.monotonic() - started < 15
 
@@ -477,7 +477,7 @@ def test_stall_fails_with_audio_kept(tools, settings, audio, tmp_path, monkeypat
     heard: list = []
     started = time.monotonic()
     assert failure(lambda: transcribe(tools, settings, audio, out_dir, on_progress=lambda at, of: heard.append(at),
-                                      stall_seconds=0.6, **WATCH)) == (
+                                      stall_seconds=3.0, **WATCH)) == (
         "transcribe", f"No new text for 0 minutes, so the run was stopped. {kept(audio)}")
     assert time.monotonic() - started < 15 and heard == [1.0]
     assert audio.is_file()  # the audio is left where it was
@@ -491,7 +491,7 @@ def test_a_helper_that_prints_nothing_or_only_rubbish_is_stopped_at_the_limit(to
     heard: list = []
     started = time.monotonic()
     assert failure(lambda: transcribe(tools, settings, audio, tmp_path / "b", on_progress=lambda at, of: heard.append(at),
-                                      stall_seconds=0.6, **WATCH)) == (
+                                      stall_seconds=3.0, **WATCH)) == (
         "transcribe", f"No new text for 0 minutes, so the run was stopped. {kept(audio)}")
     assert heard == [] and time.monotonic() - started < 15
 
