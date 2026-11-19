@@ -468,15 +468,33 @@ def test_work_programs_started_by_run_are_not_given_the_breakaway_flag(monkeypat
     assert recorded.calls[0]["kwargs"]["creationflags"] & _CREATE_BREAKAWAY_FROM_JOB == 0
 
 
+def breakaway_refused_here() -> bool:
+    """True when this test process sits in a job that forbids breakaway (GitHub's Windows runner does; the laptop's
+    shells don't), found by asking Windows directly rather than guessing from the machine."""
+    try:
+        subprocess.Popen([sys.executable, "-c", "pass"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL,
+                         creationflags=_CREATE_BREAKAWAY_FROM_JOB | subprocess.CREATE_NO_WINDOW).wait(timeout=30)
+    except OSError as error:
+        if getattr(error, "winerror", None) == _ERROR_ACCESS_DENIED:
+            return True
+        raise
+    return False
+
+
 def test_start_outside_leaves_the_job_with_no_window_and_explicit_handles(monkeypatch):
+    refused = breakaway_refused_here()
     recorded = RecordedPopen(monkeypatch)
     child = proc.start_outside([sys.executable, "-c", "pass"])
-    child.wait(timeout=30)
-    (call,) = recorded.calls
-    assert call["kwargs"]["creationflags"] == _CREATE_BREAKAWAY_FROM_JOB | subprocess.CREATE_NO_WINDOW
-    assert call["kwargs"]["shell"] is False
-    assert [call["kwargs"][name] for name in ("stdin", "stdout", "stderr")] == [subprocess.DEVNULL] * 3
-    assert call["args"][0] == [sys.executable, "-c", "pass"]  # an argument list, passed as it was
+    assert child.wait(timeout=30) == 0
+    outside = _CREATE_BREAKAWAY_FROM_JOB | subprocess.CREATE_NO_WINDOW
+    # It always asks to leave the job first; only where Windows refuses that does the fallback start follow.
+    expected = [outside, subprocess.CREATE_NO_WINDOW] if refused else [outside]
+    assert [call["kwargs"]["creationflags"] for call in recorded.calls] == expected
+    for call in recorded.calls:
+        assert call["kwargs"]["shell"] is False
+        assert [call["kwargs"][name] for name in ("stdin", "stdout", "stderr")] == [subprocess.DEVNULL] * 3
+        assert call["args"][0] == [sys.executable, "-c", "pass"]  # an argument list, passed as it was
 
 
 def test_start_outside_starts_again_inside_the_job_when_windows_refuses_the_breakaway(monkeypatch):

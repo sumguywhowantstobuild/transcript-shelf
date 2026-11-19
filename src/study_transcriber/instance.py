@@ -17,6 +17,10 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 WORD_SHOW = "show"  # the only word accepted in Task 6 ("refresh" is Task 17's)
 MAX_MESSAGE = 64  # bytes read from a client before it is dropped
 _WAIT_MS = 1000  # how long a client has to send its word
+# After "ok" the pipe stays open until the client goes: Windows throws away what the client has not read when the
+# server closes its end. This is only the failsafe for a client that never goes; it outlasts the ask's default wait
+# (``ask_first_to_show``'s 3 s), the only wait the tool uses.
+_REPLY_HOLD_MS = 5000
 _SETTLE_MS = 150  # a bare "show" (no newline) is believed once nothing more has come for this long
 _ASFW_ANY = 0xFFFFFFFF  # AllowSetForegroundWindow: any process may take the foreground
 _TOKEN_QUERY = 0x0008
@@ -68,6 +72,8 @@ class _Client(QObject):
         self._on_show = on_show
         self._buffer = b""
         self._finished = False
+        self._replied = False
+        socket.setReadBufferSize(MAX_MESSAGE + 1)  # memory stays bounded however much a client sends
         self._wait = QTimer(self)
         self._wait.setSingleShot(True)
         self._wait.timeout.connect(self._drop)
@@ -85,6 +91,8 @@ class _Client(QObject):
 
     def _read(self) -> None:
         if self._finished:
+            if self._replied:  # after "ok" a client only closes; anything it sends ends the connection
+                self._drop()
             return
         self._settle.stop()
         self._buffer += bytes(self._socket.read(MAX_MESSAGE + 1))
@@ -102,6 +110,7 @@ class _Client(QObject):
         if self._finished:
             return
         self._finished = True
+        self._wait.stop()  # the word has come: nothing may drop the connection while the window is called
         self._settle.stop()
         try:
             self._on_show()
@@ -109,7 +118,8 @@ class _Client(QObject):
             pass
         self._socket.write(b"ok\n")
         self._socket.flush()
-        self._socket.disconnectFromServer()  # after the reply is written; the wait timer is the failsafe
+        self._replied = True
+        self._wait.start(_REPLY_HOLD_MS)  # the client closes once it has read "ok"; this drops one that never does
 
     def _gone(self) -> None:
         if not self._finished and self._buffer == WORD_SHOW.encode():  # "show" and then it closed: no one to answer

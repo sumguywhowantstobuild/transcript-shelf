@@ -4,6 +4,7 @@ A client that blocks while the server's event loop is the test itself would dead
 process (``tests/helpers/pipe_client.py`` for raw bytes, ``tests/helpers/ask_show.py`` for the real ask)."""
 
 import ast
+import inspect
 import subprocess
 import sys
 import time
@@ -80,6 +81,36 @@ def test_the_name_carries_the_users_sid():
 def test_show_brings_the_window_forward_and_gets_ok(qtbot, server, name, shown):
     assert send(qtbot, name, b"show\n") == b"ok\n"
     assert shown == [1]
+
+
+@pytest.mark.parametrize("hold", [0.3, 1.5])
+def test_a_second_copy_that_reads_late_still_gets_ok(qtbot, server, name, shown, hold):
+    # Windows throws away what the client has not read when the server closes its end, so the server must leave the
+    # pipe open after "ok" until the client goes (seen on GitHub's busy runner: shown, yet the ask said False).
+    assert send(qtbot, name, b"show\n", hold=hold) == b"ok\n"
+    assert shown == [1]
+
+
+def test_after_ok_a_client_that_stays_is_let_go_after_the_hold(qtbot, server, name, shown, monkeypatch):
+    monkeypatch.setattr(instance, "_REPLY_HOLD_MS", 600)
+    code, out = finish(qtbot, start_helper(PIPE_CLIENT, name, b"show\n".hex(), 0, "stay"))
+    reply, closed, seconds = ast.literal_eval(out)
+    assert code == 0 and reply == b"ok\n" and shown == [1]
+    # The pipe stayed open after "ok" (not closed at once, as before) and the server let go of it by itself.
+    assert closed == b"" and 0.4 <= seconds < 5
+
+
+def test_after_ok_a_client_that_sends_more_is_let_go_at_once(qtbot, server, name, shown, monkeypatch):
+    monkeypatch.setattr(instance, "_REPLY_HOLD_MS", 4000)
+    code, out = finish(qtbot, start_helper(PIPE_CLIENT, name, b"show\n".hex(), 0, "more"))
+    reply, closed, seconds = ast.literal_eval(out)
+    assert code == 0 and reply == b"ok\n" and shown == [1]
+    assert closed == b"" and seconds < 3  # well before the hold: bytes after "ok" end the connection
+
+
+def test_the_reply_hold_outlasts_the_asks_default_wait():
+    default = inspect.signature(instance.ask_first_to_show).parameters["timeout"].default
+    assert instance._REPLY_HOLD_MS >= default * 1000 * 1.5
 
 
 def test_show_without_a_newline_is_accepted_too(qtbot, server, name, shown):
@@ -169,7 +200,7 @@ def test_after_close_nobody_answers(qtbot, name, shown):
 
 def test_the_ask_gets_ok_from_the_first_copy_and_the_window_is_shown_once(qtbot, server, name, shown):
     code, out = finish(qtbot, start_helper(ASK_SHOW, name, 3.0))
-    assert code == 0 and out.split()[0] == "True"
+    assert code == 0 and out.split()[0] == "True", out  # the answer and its seconds: a timeout or a wrong reply
     assert shown == [1]
 
 
@@ -186,7 +217,7 @@ def test_the_ask_retries_until_the_first_copy_listens(qtbot, name, shown):
     assert found.listen() is True
     try:
         code, out = finish(qtbot, helper)
-        assert code == 0 and out.split()[0] == "True" and shown == [1]
+        assert code == 0 and out.split()[0] == "True" and shown == [1], (out, shown)
     finally:
         found.close()
 
