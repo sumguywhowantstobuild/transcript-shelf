@@ -16,17 +16,20 @@ from pathlib import Path
 import pytest
 import yaml
 
-from study_transcriber import commit, rules, worker
+from study_transcriber import commit, net, rules, worker
 from study_transcriber import download as download_module
-from study_transcriber.download import StepFailed
+from study_transcriber.checker import check_note
+from study_transcriber.download import NO_VIDEO_MESSAGE, SITE_CHANGED_MESSAGE, StepFailed
 from study_transcriber.line import FAILED, FiledNote
 from study_transcriber.linestore import LineStore
+from study_transcriber.net import NetError
 from study_transcriber.note import note_rel
 from study_transcriber.proc import Result, run
 from study_transcriber.repo import MARKER
 from study_transcriber.settings import Settings
 from study_transcriber.startup import Tools
 from study_transcriber.worker import Context, Outcome, process, work_one, worker_loop
+from study_transcriber.xpost import oembed_url
 
 FAKES = Path(__file__).parent / "fakes"
 TODAY = date(2026, 11, 2)
@@ -1082,3 +1085,388 @@ def test_a_note_filed_through_a_linked_platform_folder_keeps_its_path_in_the_rep
     work_one(ctx, lambda outcome: None)
     [filed] = line.filed_today()
     assert filed.rel == NOTE  # the path inside the repo, not where the junction leads
+# -- written X posts -------------------------------------------------------------------------------------------
+
+SID = "1234567890123"
+X_LINK = f"https://x.com/pennyfield/status/{SID}"
+X_NOTE = f"x/2026-11-02-testing-my-little-notebook-{SID}.md"
+X_VIDEO_NOTE = f"x/2026-11-02-pennyfield-testing-my-little-notebook-{SID}.md"
+X_WORDS = "testing my little notebook"
+TWEET_NO_VIDEO = f"ERROR: [twitter] {SID}: No video could be found in this tweet"
+EMBED = {"url": X_LINK, "author_name": "pennyfield", "author_url": "https://x.com/pennyfield",
+         "html": '<blockquote class="twitter-tweet" data-dnt="true"><p lang="en" dir="ltr">' + X_WORDS
+                 + "</p>&mdash; pennyfield (@pennyfield) "
+                 f'<a href="https://x.com/pennyfield/status/{SID}?ref_src=twsrc%5Etfw">June 9, 2031</a></blockquote>\n\n'}
+X_VIDEO_JSON = json.dumps({"id": SID, "extractor_key": "Twitter", "title": "pennyfield - " + X_WORDS,
+                           "uploader": "pennyfield", "duration": 84.4, "webpage_url": X_LINK, "is_live": False})
+
+
+class Embed:
+    """A recorded oEmbed answer handed to the worker through ``Context.get_json``; keeps the addresses asked for."""
+
+    def __init__(self, answer=EMBED, error: BaseException | None = None) -> None:
+        self.answer, self.error, self.asked = answer, error, []
+
+    def __call__(self, url):
+        self.asked.append(url)
+        if self.error is not None:
+            raise self.error
+        return self.answer
+
+
+@pytest.fixture
+def no_video(monkeypatch):
+    """yt-dlp's answer for a post with no video (checked at its source, extractor/twitter.py line 1377)."""
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", TWEET_NO_VIDEO)
+
+
+@pytest.fixture
+def x_video(monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", X_VIDEO_JSON)
+
+
+def x_ctx(ctx, embed=None, **changes) -> tuple[Context, Embed]:
+    embed = embed if embed is not None else Embed()
+    return replace(ctx, get_json=embed, **changes), embed
+
+
+def test_the_contexts_default_get_json_is_the_net_modules(ctx):
+    assert ctx.get_json is net.get_json
+
+
+def test_written_post_files_text_note(ctx, line, repo, no_video, steps, ytdlp_calls, engine_calls):
+    ctx, embed = x_ctx(ctx)
+    outcome = process(start(line, X_LINK, "Python, n8n"), ctx)
+    assert outcome == Outcome("filed", repo / X_NOTE, f"Filed {X_NOTE}", X_WORDS, "x", ("python", "n8n"))
+    assert repo_files(repo) == [X_NOTE]
+    meta = front_matter(repo / X_NOTE)
+    assert rules.check(meta) == []
+    assert (meta["platform"], meta["video_id"], meta["duration_seconds"], meta["review"]) == ("x", SID,0, "new")
+    assert (meta["title"], meta["creator"], meta["url"], meta["tags"]) == (X_WORDS, "pennyfield", X_LINK, ["python", "n8n"])
+    text = (repo / X_NOTE).read_text(encoding="utf-8")
+    assert text.endswith(f"Source: <{X_LINK}>\n\nPosted: June 9, 2031\n\n{X_WORDS}\n")
+    assert check_note(X_NOTE, text) == []
+    assert embed.asked == [oembed_url(X_LINK)]
+    assert downloads(ytdlp_calls()) == [] and len(metadata_calls(ytdlp_calls())) == 1 and engine_calls() == []
+    assert [s for s, _ in steps] == ["download", "details", "check", "write"]
+    assert line.outbox_pending() == [(X_NOTE, hashlib.sha256(text.encode("utf-8")).hexdigest())]
+    assert current(line).run_dir in (None, "") and not (ctx.settings.home / "runs").exists()  # no audio, no run folder
+
+
+def test_written_post_steps_are_saved_on_the_item(ctx, line, no_video):
+    seen = []
+    ctx, _ = x_ctx(ctx, on_step=lambda step, seconds: seen.append((step, current(line).step)))
+    process(start(line, X_LINK), ctx)
+    assert seen == [("download", "download"), ("details", "details"), ("check", "check"), ("write", "write")]
+
+
+def test_a_written_posts_title_and_site_go_to_the_window(ctx, line, no_video):
+    heard = []
+    ctx, _ = x_ctx(ctx, on_info=lambda title, platform: heard.append((title, platform)))
+    process(start(line, X_LINK), ctx)
+    assert heard[-1] == (X_WORDS, "x") and all(platform == "x" for _, platform in heard)
+
+
+def test_written_post_through_other_link_shapes_files_the_same_post(ctx, line, repo, no_video):
+    ctx, embed = x_ctx(ctx)
+    outcome = process(start(line, "https://mobile.twitter.com/pennyfield/status/1234567890123?s=20&t=abc#top"), ctx)
+    assert outcome.kind == "filed" and outcome.note == repo / X_NOTE
+    assert front_matter(repo / X_NOTE)["url"] == "https://mobile.twitter.com/pennyfield/status/1234567890123"
+    assert embed.asked == [oembed_url("https://mobile.twitter.com/pennyfield/status/1234567890123?s=20&t=abc#top")]
+    assert embed.asked == [oembed_url("https://mobile.twitter.com/pennyfield/status/1234567890123")]
+
+
+def test_written_post_shared_twice_filed_once(ctx, line, repo, no_video, ytdlp_calls):
+    ctx, embed = x_ctx(ctx)
+    process(start(line, X_LINK), ctx)
+    before = (repo / X_NOTE).read_bytes()
+    line.done(current(line).id)
+    outcome = process(start(line, "https://twitter.com/pennyfield/status/1234567890123?s=20"), ctx)
+    assert outcome == Outcome("duplicate", repo / X_NOTE, f"Already filed as {X_NOTE}", "X post", "x", ())
+    assert (repo / X_NOTE).read_bytes() == before and repo_files(repo) == [X_NOTE]
+    assert len(embed.asked) == 1  # the second share never asked X
+    assert len(line.outbox_pending()) == 1
+
+
+def test_a_duplicate_written_post_reports_no_details_step(ctx, line, no_video, steps):
+    ctx, _ = x_ctx(ctx)
+    process(start(line, X_LINK), ctx)
+    line.done(current(line).id)
+    steps.clear()
+    process(start(line, X_LINK + "?s=1"), ctx)
+    assert [s for s, _ in steps] == ["download"]
+
+
+def test_a_different_post_is_not_a_duplicate(ctx, line, repo, no_video):
+    ctx, embed = x_ctx(ctx)
+    process(start(line, X_LINK), ctx)
+    line.done(current(line).id)
+    assert process(start(line, "https://x.com/pennyfield/status/1234567890124"), ctx).kind == "filed"
+    assert len(embed.asked) == 2 and len(repo_files(repo)) == 2
+
+
+def test_refused_post_fails_at_details(ctx, line, repo, no_video, steps):
+    ctx, embed = x_ctx(ctx, Embed(error=NetError("The server did not give the file.")))
+    step, message = failure(process, start(line, X_LINK), ctx)
+    assert (step, message) == ("details", "This X post can't be read (deleted, protected, or X refused).")
+    assert repo_files(repo) == [] and [s for s, _ in steps] == ["download", "details"]
+
+
+@pytest.mark.parametrize("answer", [None, [], "html", {"html": 5}, {"html": ""},
+                                    {"html": "<blockquote></blockquote>", "author_name": ""}])
+def test_an_embed_that_gives_no_post_fails_at_details(ctx, line, repo, no_video, answer):
+    ctx, _ = x_ctx(ctx, Embed(answer))
+    assert failure(process, start(line, X_LINK), ctx) == (
+        "details", "This X post can't be read (deleted, protected, or X refused).")
+    assert repo_files(repo) == []
+
+
+def test_a_bug_in_reading_the_embed_is_reported_at_details_in_general_words(ctx, line, repo, no_video):
+    ctx, _ = x_ctx(ctx, Embed(error=RuntimeError("boom with SECRET words")))
+    step, message = failure(process, start(line, X_LINK), ctx)
+    assert step == "details" and message == "Something unexpected went wrong (RuntimeError)." and "SECRET" not in message
+    assert repo_files(repo) == []
+
+
+def test_a_refused_post_can_be_tried_again(ctx, line, repo, no_video):
+    ctx, embed = x_ctx(ctx, Embed(error=NetError("The connection to the server failed.")))
+    failure(process, start(line, X_LINK), ctx)
+    failed = current(line).id
+    line.fail(failed, "details", "x")
+    assert line.retry(failed)  # Task 7: Retry puts it back (pasting it again answers "needs you")
+    embed.error = None
+    assert process(line.next(), ctx).kind == "filed" and repo_files(repo) == [X_NOTE]
+
+
+def test_a_post_with_no_video_and_no_status_id_fails_at_download_as_before(ctx, line, repo, no_video):
+    for link in ("https://x.com/pennyfield", "https://t.co/AbCdEf", f"https://x.com/pennyfield/likes/{SID}"):
+        ctx, embed = x_ctx(ctx)
+        assert failure(process, start(line, link), ctx) == ("download", NO_VIDEO_MESSAGE)
+        line.fail(current(line).id, "download", "x")
+        assert embed.asked == []
+    assert repo_files(repo) == []
+
+
+def test_instagram_with_no_video_fails_at_download(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [Instagram] DRk3xYzAbCd: There is no video in this post")
+    ctx, embed = x_ctx(ctx)
+    assert failure(process, start(line, "https://www.instagram.com/p/DRk3xYzAbCd/"), ctx) == (
+        "download", "No video in this post; only X's written posts are saved as text.")
+    assert embed.asked == [] and repo_files(repo) == []
+
+
+def test_an_instagram_link_that_looks_like_an_x_status_is_never_a_written_post(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [Instagram] a: There is no video in this post")
+    ctx, embed = x_ctx(ctx)
+    assert failure(process, start(line, "https://www.instagram.com/x.com/pennyfield/status/1234567890123"), ctx)[0] == "download"
+    assert embed.asked == []
+
+
+def test_facebook_with_no_video_stays_a_site_changed_failure(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [facebook] 123: Cannot parse data")
+    ctx, embed = x_ctx(ctx)
+    assert failure(process, start(line, "https://www.facebook.com/someone/posts/123"), ctx) == (
+        "download", SITE_CHANGED_MESSAGE)
+    assert embed.asked == []
+
+
+def test_video_post_words_above_transcript(ctx, line, repo, x_video, steps, engine_calls):
+    ctx, embed = x_ctx(ctx)
+    outcome = process(start(line, X_LINK), ctx)
+    assert outcome == Outcome("filed", repo / X_VIDEO_NOTE, f"Filed {X_VIDEO_NOTE}", "pennyfield - " + X_WORDS, "x", ())
+    assert embed.asked == [oembed_url(X_LINK)]
+    text = (repo / X_VIDEO_NOTE).read_text(encoding="utf-8")
+    body = text.partition("\n---\n")[2]
+    assert body.splitlines()[:6] == [f"# pennyfield - {X_WORDS}", "", f"Source: <{X_LINK}>", "", X_WORDS, ""]
+    assert body.splitlines()[6].startswith("[0:00] Hello and welcome.") and len(body.splitlines()) == 7
+    assert "Hello and welcome." in text and len(engine_calls()) == 1
+    meta = front_matter(repo / X_VIDEO_NOTE)
+    assert (meta["platform"], meta["video_id"], meta["duration_seconds"]) == ("x", SID,84)
+    assert check_note(X_VIDEO_NOTE, text) == []
+    assert [s for s, _ in steps] == ["download", "transcribe", "check", "write"]  # no step change for the embed
+
+
+@pytest.mark.parametrize("error", [
+    NetError("The connection to the server failed."), ValueError("bad"), RuntimeError("boom"), KeyError("html"),
+    TypeError("no"), OSError("gone"), UnicodeError("odd"), RecursionError("deep"), AttributeError("x"),
+    Exception("anything at all"),
+])
+def test_video_post_filed_without_words_when_embed_fails(ctx, line, repo, x_video, steps, error):
+    ctx, embed = x_ctx(ctx, Embed(error=error))
+    outcome = process(start(line, X_LINK), ctx)
+    assert outcome.kind == "filed" and outcome.note == repo / X_VIDEO_NOTE and len(embed.asked) == 1
+    text = (repo / X_VIDEO_NOTE).read_text(encoding="utf-8")
+    assert "Hello and welcome." in text and "Posted:" not in text
+    assert [line_ for line_ in text.partition("\n---\n")[2].splitlines() if line_][:2] == [
+        "# pennyfield - " + X_WORDS, f"Source: <{X_LINK}>"]
+    assert text.partition("\n---\n")[2].splitlines()[4].startswith("[0:00] ")  # the transcript follows the source line
+    assert [s for s, _ in steps] == ["download", "transcribe", "check", "write"]
+
+
+@pytest.mark.parametrize("answer", [None, [], "html", {"html": 5}, {"html": ""}, {}])
+def test_video_post_filed_without_words_when_the_embed_gives_nothing_usable(ctx, line, repo, x_video, answer):
+    ctx, _ = x_ctx(ctx, Embed(answer))
+    assert process(start(line, X_LINK), ctx).kind == "filed"
+    assert X_WORDS not in (repo / X_VIDEO_NOTE).read_text(encoding="utf-8").partition("\n---\n")[2].replace(
+        "# pennyfield - " + X_WORDS, "").replace("pennyfield - " + X_WORDS, "")
+
+
+def test_the_embed_is_asked_only_for_x_videos(ctx, line, repo):
+    ctx, embed = x_ctx(ctx)
+    assert process(start(line, LINK), ctx).kind == "filed"  # a YouTube link
+    assert embed.asked == []
+
+
+def test_a_video_post_that_is_already_filed_is_a_duplicate_of_its_written_note(ctx, line, repo, no_video, monkeypatch):
+    ctx, _ = x_ctx(ctx)
+    process(start(line, X_LINK), ctx)
+    line.done(current(line).id)
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "ok")
+    monkeypatch.setenv("FAKE_YTDLP_JSON", X_VIDEO_JSON)
+    outcome = process(start(line, X_LINK), ctx)
+    assert outcome.kind == "duplicate" and outcome.note == repo / X_NOTE and repo_files(repo) == [X_NOTE]
+
+
+HOSTILE_EMBED = {
+    "author_name": "[a](https://evil.example) <b>pennyfield</b>", "author_url": "https://x.com/pennyfield",
+    "html": '<blockquote><p>![p](https://e.invalid/p.png) &lt;img src=x&gt; <script>alert(1)</script><b>bold</b><br>'
+            "# heading<br>- item<br>1. one<br>%%hidden%% $x$ | a | b |</p>"
+            '&mdash; x <a href="https://x.com/pennyfield/status/1234567890123">![q](https://e.invalid/q.png)</a></blockquote>',
+}
+
+
+def test_markup_in_a_written_post_never_becomes_markup_in_the_note(ctx, line, repo, no_video):
+    ctx, _ = x_ctx(ctx, Embed(HOSTILE_EMBED))
+    outcome = process(start(line, X_LINK), ctx)
+    assert outcome.kind == "filed"
+    text = outcome.note.read_text(encoding="utf-8")
+    body = text.partition("\n---\n")[2]
+    assert "![" not in body and "](" not in body and "<img" not in body and "<script" not in body and "<b>" not in body
+    assert "alert(1)" not in body and "evil.example/" not in front_matter(outcome.note)["url"]
+    assert check_note(outcome.note.relative_to(repo).as_posix(), text) == []
+    assert len(front_matter(outcome.note)) == 12
+    live = [line_ for line_ in body.splitlines() if "](" in line_ or "<http" in line_]
+    assert live == [f"Source: <{X_LINK}>"]  # the tool's own source link is the only live link
+
+
+def test_a_written_post_that_fails_the_note_check_writes_nothing(ctx, line, repo, no_video, monkeypatch):
+    real = worker.render_post_note
+    monkeypatch.setattr(worker, "render_post_note", lambda *args: "\n".join(
+        row for row in real(*args).split("\n") if not row.startswith("summary:")))
+    ctx, _ = x_ctx(ctx)
+    assert failure(process, start(line, X_LINK), ctx) == ("check", f"{X_NOTE}: summary is required")
+    assert repo_files(repo) == [] and not (repo / "x").exists() and line.outbox_pending() == []
+
+
+def test_the_written_note_is_checked_as_it_will_be_filed(ctx, line, repo, no_video, monkeypatch):
+    calls = []
+    real = worker.check_note
+    monkeypatch.setattr(worker, "check_note", lambda rel, text: calls.append((rel, text)) or real(rel, text))
+    ctx, _ = x_ctx(ctx)
+    process(start(line, X_LINK), ctx)
+    assert calls == [(X_NOTE, (repo / X_NOTE).read_text(encoding="utf-8"))]
+
+
+def test_an_x_folder_that_leads_outside_the_repo_is_never_written_to(ctx, line, repo, tmp_path, no_video):
+    outside = tmp_path / "shared"
+    outside.mkdir()
+    make_junction(repo / "x", outside)
+    ctx, _ = x_ctx(ctx)
+    assert failure(process, start(line, X_LINK), ctx) == (
+        "write", f"{X_NOTE} would be written outside the transcripts repo, so nothing was written.")
+    assert list(outside.iterdir()) == [] and repo_files(repo) == []
+
+
+def test_a_taken_name_is_never_replaced_by_a_written_post(ctx, line, repo, no_video):
+    taken = repo / X_NOTE
+    taken.parent.mkdir()
+    taken.write_bytes(b"not a note of this tool, no front matter\n")
+    ctx, _ = x_ctx(ctx)
+    step, message = failure(process, start(line, X_LINK), ctx)
+    assert step == "write" and X_NOTE in message
+    assert taken.read_bytes() == b"not a note of this tool, no front matter\n" and repo_files(repo) == [X_NOTE]
+
+
+def test_a_written_post_fails_before_anything_when_the_repo_is_missing(ctx, line, settings, tmp_path, no_video):
+    ctx, embed = x_ctx(ctx)
+    ctx = replace(ctx, settings=replace(settings, transcripts=tmp_path / "no-such-repo"))
+    step, message = failure(process, start(line, X_LINK), ctx)
+    assert step == "download" and "transcripts folder" in message and embed.asked == []
+
+
+def test_work_one_hands_a_written_post_to_finished_and_a_refusal_to_the_line(ctx, line, repo, no_video):
+    ctx, embed = x_ctx(ctx)
+    heard, failed = [], []
+    ctx = replace(ctx, on_failed=lambda *args: failed.append(args))
+    line.add(X_LINK, "")
+    assert work_one(ctx, heard.append) and [o.kind for o in heard] == ["filed"] and failed == []
+    embed.error = NetError("The server did not give the file.")
+    line.add("https://x.com/pennyfield/status/1234567890124", "")
+    assert work_one(ctx, heard.append) and heard[-1] is None
+    assert failed == [("https://x.com/pennyfield/status/1234567890124", "details",
+                       "This X post can't be read (deleted, protected, or X refused).")]
+    assert line.snapshot().failed[0].step == "details"
+
+
+# -- which address the embed is asked about on the video route ------------------------------------------------------
+
+REDIRECT = "https://share.example/r/private-token-9f3a"
+
+
+def x_video_json(**changes) -> str:
+    return json.dumps({**json.loads(X_VIDEO_JSON), **changes})
+
+
+def test_the_embed_is_asked_about_the_status_link_yt_dlp_reports_not_the_pasted_redirect(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", X_VIDEO_JSON)
+    ctx, embed = x_ctx(ctx)
+    outcome = process(start(line, REDIRECT), ctx)
+    assert outcome.kind == "filed"
+    assert embed.asked == [oembed_url(X_LINK)]
+    assert "share.example" not in embed.asked[0] and "private-token" not in embed.asked[0]
+    assert X_WORDS in (repo / X_VIDEO_NOTE).read_text(encoding="utf-8")  # the words still got to the note
+
+
+def test_the_pasted_link_is_the_fallback_only_when_it_is_an_x_status_link(ctx, line, repo, monkeypatch):
+    other = f"https://mobile.twitter.com/pennyfield/status/{SID}?s=20"
+    for page_url in ("", "https://x.com/i/broadcasts/1abcdEFGhijkl", "not a link", "https://share.example/p/1"):
+        monkeypatch.setenv("FAKE_YTDLP_JSON", x_video_json(webpage_url=page_url))
+        ctx, embed = x_ctx(ctx)
+        process(start(line, other), ctx)
+        assert embed.asked == [oembed_url(other)], page_url
+        line.done(current(line).id)
+        for note in (repo / "x").glob("*.md"):
+            note.unlink()  # so the next round is not a duplicate
+
+
+@pytest.mark.parametrize("key, page_url", [
+    ("TwitterBroadcast", "https://x.com/i/broadcasts/1abcdEFGhijkl"),
+    ("TwitterSpaces", "https://x.com/i/spaces/1abcdEFGhijkl"),
+    ("Twitter", "https://share.example/video/55"),
+    ("Twitter", ""),
+])
+def test_no_embed_call_when_neither_address_is_an_x_status_link(ctx, line, repo, monkeypatch, key, page_url):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", x_video_json(extractor_key=key, webpage_url=page_url))
+    ctx, embed = x_ctx(ctx)
+    outcome = process(start(line, REDIRECT), ctx)
+    assert outcome.kind == "filed" and outcome.platform == "x"
+    assert embed.asked == []  # nothing is sent to X: not the redirect, not the broadcast address
+    text = (repo / X_VIDEO_NOTE).read_text(encoding="utf-8")
+    assert X_WORDS not in text.partition("\n---\n")[2].replace("pennyfield - " + X_WORDS, "")
+    assert "Hello and welcome." in text
+
+
+def test_an_x_video_already_filed_makes_no_embed_call(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", X_VIDEO_JSON)
+    ctx, embed = x_ctx(ctx)
+    process(start(line, X_LINK), ctx)
+    assert len(embed.asked) == 1
+    line.done(current(line).id)
+    outcome = process(start(line, X_LINK + "?s=20"), ctx)
+    assert outcome.kind == "duplicate" and outcome.note == repo / X_VIDEO_NOTE
+    assert len(embed.asked) == 1  # the second share never asked X
+    assert repo_files(repo) == [X_VIDEO_NOTE]

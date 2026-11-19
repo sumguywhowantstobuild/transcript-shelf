@@ -24,6 +24,7 @@ FAILED_MESSAGE = "Could not download that video. It may be private, removed, or 
 REMOVED_MESSAGE = "Could not download that video: it was removed or is private."
 LOGIN_MESSAGE = "Could not download that video: it needs a login."
 SITE_CHANGED_MESSAGE = "Could not download that video: the site changed; try again tomorrow."
+NO_VIDEO_MESSAGE = "No video in this post; only X's written posts are saved as text."
 RETRY_WAIT_SECONDS = 5  # TikTok passes a 503 now and then; one more try after this wait is enough
 DOWNLOAD_STALL_SECONDS = 300  # a download that shows no progress for this long is stopped
 STALL_MESSAGE = "No new data for 5 minutes, so the download was stopped."
@@ -67,6 +68,11 @@ class StepFailed(Exception):
         self.message = message
 
 
+class NoVideo(StepFailed):
+    """yt-dlp found no video in the post (``fetch_info`` only). The worker may still save an X post as text; for
+    any other link it is an ordinary download failure."""
+
+
 @dataclass(frozen=True)
 class VideoInfo:
     platform: str
@@ -84,7 +90,7 @@ def platform_for(extractor_key: str) -> str:
     for platform in ("tiktok", "facebook", "instagram", "youtube"):
         if key.startswith(platform):
             return platform
-    return "other"
+    return "x" if key.startswith("twitter") else "other"  # yt-dlp still names X's extractors Twitter*
 
 
 def metadata_command(tools: Tools, url: str) -> list[str]:
@@ -212,14 +218,18 @@ def check_length(video_seconds: int | None, sound_seconds: int | None) -> None:
 #   tiktok.py           "TikTok is requiring login for access to this content", "Log in for access"
 #   instagram.py        "You need to log in to access this content", "... without being logged-in"
 #   twitter.py          "NSFW tweet requires authentication"
+# NO VIDEO (the post is real and has no video; only an X post can still be saved, as its words)
+#   twitter.py line 1377  "No video could be found in this tweet" (raise_no_formats: an ERROR line, exit 1)
+#   instagram.py line 530 "There is no video in this post"
+#   (facebook.py ends a post with no video in "Cannot parse data", line 843: the very words of a broken extractor,
+#   so Facebook cannot be told apart from a site change and stays in SITE CHANGED)
 # SITE CHANGED (an extractor that no longer fits the site)
 #   utils/_utils.py     bug_reports_message(): "please report this issue" (added to every error yt-dlp did not
 #                       expect, so any broken extractor carries it)
 #   extractor/common.py "Unable to extract <thing>"; tiktok.py "Unable to extract aweme detail info",
 #                       "Unexpected response from webpage request", "Unable to solve JS challenge";
 #                       facebook.py "Cannot parse data"; twitter.py "Could not retrieve guest token";
-#                       instagram.py "There is no video in this post"; YoutubeDL.py "Requested format is not
-#                       available" and "No video formats found"
+#                       YoutubeDL.py "Requested format is not available" and "No video formats found"
 # NETWORK (the connection failed: the general message, never "the site changed")
 #   extractor/common.py _request_webpage: "Unable to download webpage: <the network error>", and the same shape
 #                       for its other notes ("Unable to download XML", "Unable to download JSON metadata", ...);
@@ -235,8 +245,9 @@ def check_length(video_seconds: int | None, sound_seconds: int | None) -> None:
 #   yt-dlp marks a network error as expected, so its text has no "please report this issue" -- except the SSL,
 #   proxy and incomplete-read subclasses, which do carry it, hence this group is checked before site changed.
 # Order matters: YouTube's private message says "Sign in if you've been granted access", so removed or private
-# is checked before login (and both before network text, so "HTTP Error 404" stays a removed video); every
-# extractor's break carries "please report this issue", so site changed is last.
+# is checked before login (and both before network text, so "HTTP Error 404" stays a removed video); no video
+# comes after those and before network and site changed (the words are the post's own, and a bug-report sentence
+# may follow them); every extractor's break carries "please report this issue", so site changed is last.
 _REASONS = [
     (re.compile(
         r"private video|account is (?:either )?private|is now private|protected tweet|permission to view"
@@ -247,14 +258,14 @@ _REASONS = [
     (re.compile(
         r"sign in|log in|log into|login|logged[ -]in|logging in|authentication|--cookies|registered users"
         r"|age-restricted|confirm your age|not authorized"), LOGIN_MESSAGE),
+    (re.compile(r"no video could be found in this tweet|there is no video in this post"), NO_VIDEO_MESSAGE),
     (re.compile(
         r"unable to download [^:\n(]{1,40}:|urlopen error|getaddrinfo failed|timed out|connection (?:refused|reset|aborted)"
         r"|actively refused|forcibly closed|did not properly respond|unreachable|name or service not known"
         r"|name resolution|certificate verify failed|tunnel connection failed|proxy error"), FAILED_MESSAGE),
     (re.compile(
         r"unable to extract|please report this issue|cannot parse data|unexpected response|unsupported format"
-        r"|requested format is not available|no video formats found|unable to solve|guest token"
-        r"|no video in this post"), SITE_CHANGED_MESSAGE),
+        r"|requested format is not available|no video formats found|unable to solve|guest token"), SITE_CHANGED_MESSAGE),
 ]
 _LINK_IN_TEXT = re.compile(r"https?://\S+", re.IGNORECASE)
 _HTTP_5XX = re.compile(r"http error 5\d\d", re.IGNORECASE)
@@ -416,9 +427,11 @@ def _start_ytdlp(command: list[str]) -> Result:
 
 
 def _checked(result: Result) -> Result:
-    """The answer when yt-dlp exited 0; otherwise the download failed, for the reason its error text gives."""
+    """The answer when yt-dlp exited 0; otherwise the download failed, for the reason its error text gives
+    (``NoVideo`` when that reason is that the post holds no video)."""
     if result.code != 0:
-        raise StepFailed("download", download_reason(result.err))
+        reason = download_reason(result.err)
+        raise (NoVideo if reason == NO_VIDEO_MESSAGE else StepFailed)("download", reason)
     return result
 
 
