@@ -25,6 +25,7 @@ class Progress:
     downloaded_bytes: int | None = None  # how much a download has fetched so far, once it has said
     at: float | None = None  # how far through the audio the engine says it is (seconds), once a line has come
     of: float | None = None  # the audio's length (seconds) as the engine reports it
+    route: str = "video"  # "post": a written X post (the chips Get post, File); a link ending clears it with the rest
 
 
 @dataclass(frozen=True)
@@ -52,9 +53,12 @@ class NowView:
     detail: str
     fraction: float | None  # 0..1 for the block bar, only while transcribing with a known length
     percent: str  # "64%" with a fraction, else ""
+    chips: tuple[str, ...] = ()  # the chip names on show for this link's route; () is idle
 
 
 CHIPS = ("DOWNLOAD", "TRANSCRIBE", "FILE")
+CHIPS_FOR = {"video": CHIPS, "post": ("GET POST", "FILE")}
+POST_DETAIL = "Text as given by X's embed; may be cut short."
 IDLE = "Idle."
 IDLE_BLOCKED = "Waiting for the problem above to be fixed."
 
@@ -66,7 +70,9 @@ def site_name(platform: str) -> str:
     return _SITES.get(platform, _OTHER_SITE)
 
 
-def _chip(step: str) -> int:
+def _chip(step: str, route: str = "video") -> int:
+    if route == "post":
+        return 0 if step == "details" else 1  # GET POST, then FILE for everything after
     return {"download": 0, "transcribe": 1}.get(step, 2)  # check, write and anything else are the FILE chip
 
 
@@ -150,11 +156,13 @@ class ProgressBox:
 def step_reporter(box: ProgressBox, clock: Callable[[], float] = time.monotonic) -> Callable[[str, int | None], None]:
     """The worker's ``on_step``: the window shows the step and how long it has run. A download's byte count and a
     transcription's position arrive separately (``set_bytes``, ``set_progress``), so a new step starts without them.
-    A step that keeps the same chip keeps its start time (check then write are one FILE chip)."""
+    A step that keeps the same chip keeps its start time (check then write are one FILE chip). The ``details`` step
+    only happens for an X post with no video, and from there the link stays on the post route until it ends."""
     def report(step: str, seconds: int | None) -> None:
         before = box.get()
-        started = before.started if before is not None and _chip(before.step) == _chip(step) else clock()
-        box.set(Progress(step, started, seconds))
+        route = "post" if step == "details" or (before is not None and before.route == "post") else "video"
+        same = before is not None and before.route == route and _chip(before.step, route) == _chip(step, route)
+        box.set(Progress(step, before.started if same else clock(), seconds, route=route))
     return report
 
 
@@ -209,12 +217,15 @@ def now_view(progress: Progress | None, info: tuple[str, str], now: float, block
     """What the Now panel says for the step on show (``None`` is idle)."""
     if progress is None:
         return NowView(None, "", "", "", IDLE_BLOCKED if blocked else IDLE, None, "")
-    chip = _chip(progress.step)
+    chip = _chip(progress.step, progress.route)
+    chips = CHIPS_FOR.get(progress.route, CHIPS)
     title, site = info
-    elapsed = f"{CHIPS[chip].lower()} · {clock_text(now - progress.started)}"
+    elapsed = f"{chips[chip].lower()} · {clock_text(now - progress.started)}"
     fraction: float | None = None
     percent = ""
-    if chip == 0:
+    if progress.route == "post":
+        detail = POST_DETAIL
+    elif chip == 0:
         detail = f"{(progress.downloaded_bytes or 0) / 1_000_000:.1f} MB so far"
     elif chip == 1:
         length = progress.of or progress.seconds
@@ -228,7 +239,7 @@ def now_view(progress: Progress | None, info: tuple[str, str], now: float, block
             detail = f"at {clock_text(progress.at)} · length not known"
     else:
         detail = "checking and writing the note"
-    return NowView(chip, elapsed, site, title, detail, fraction, percent)
+    return NowView(chip, elapsed, site, title, detail, fraction, percent, chips)
 
 
 def _place(line: Line, url: str) -> int:

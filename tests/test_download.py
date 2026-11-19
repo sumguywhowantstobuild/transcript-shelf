@@ -17,8 +17,8 @@ from study_transcriber import download as download_module
 from study_transcriber import proc
 from study_transcriber.progress import Progress, ProgressBox, now_view
 from study_transcriber.download import (
-    FAILED_MESSAGE, LOGIN_MESSAGE, REMOVED_MESSAGE, RETRY_WAIT_SECONDS, SITE_CHANGED_MESSAGE,
-    StepFailed, VideoInfo, download, download_command, download_reason, fetch_info, inside_run_dir,
+    FAILED_MESSAGE, LOGIN_MESSAGE, NO_VIDEO_MESSAGE, REMOVED_MESSAGE, RETRY_WAIT_SECONDS, SITE_CHANGED_MESSAGE,
+    NoVideo, StepFailed, VideoInfo, download, download_command, download_reason, fetch_info, inside_run_dir,
     check_length, format_length, length_mismatch, metadata_command, parse_metadata, platform_for, probe_duration,
     update_command, update_ytdlp,
 )
@@ -701,7 +701,6 @@ def test_download_reason_login(stderr):
     "ERROR: [youtube] abc123: Requested format is not available. Use --list-formats for a list of available formats",
     "ERROR: [twitter] 1: Could not retrieve guest token",
     "ERROR: [TikTok] 7696244076152229151: Unable to solve JS challenge",
-    "ERROR: [Instagram] DRk3xYzAbCd: There is no video in this post",
     "ERROR: [generic] Something nobody has seen before" + BUG_REPORT,
     # a page that came back but would not parse is the site's doing, not the network's (no colon after the note)
     "ERROR: [TikTok] 7696244076152229151: Unable to download API page (caused by JSONDecodeError('Expecting "
@@ -981,3 +980,101 @@ def test_a_live_stream_after_a_retry_is_still_refused(tools, tmp_path, monkeypat
 
 def test_the_default_wait_is_the_real_sleep():
     assert fetch_info.__defaults__ == (time.sleep,)
+
+
+# -- X: written posts, and sites with no video ---------------------------------------------------------------
+
+NO_VIDEO = "No video in this post; only X's written posts are saved as text."
+X_URL = "https://x.com/pennyfield/status/1234567890123"
+# The two sentences, as yt-dlp 2026.10.26 prints them (twitter.py line 1377, instagram.py line 530)
+TWEET_NO_VIDEO = "ERROR: [twitter] 1234567890123: No video could be found in this tweet"
+INSTAGRAM_NO_VIDEO = "ERROR: [Instagram] DRk3xYzAbCd: There is no video in this post"
+FACEBOOK_CANNOT_PARSE = "ERROR: [facebook] 123: Cannot parse data" + BUG_REPORT
+
+
+def test_no_video_message_is_the_frozen_words():
+    assert NO_VIDEO_MESSAGE == NO_VIDEO
+
+
+@pytest.mark.parametrize("key, platform", [
+    ("Twitter", "x"), ("TwitterBroadcast", "x"), ("TwitterSpaces", "x"), ("twitter", "x"), ("TWITTERCARD", "x"),
+    ("TikTok", "tiktok"), ("Facebook", "facebook"), ("Instagram", "instagram"), ("Youtube", "youtube"),
+    ("XHamster", "other"), ("Vimeo", "other"), ("", "other"), ("MyTwitter", "other"),
+])
+def test_platform_x_for_twitter_extractors(key, platform):
+    assert platform_for(key) == platform
+
+
+def test_parse_metadata_gives_platform_x_for_a_twitter_post():
+    info = parse_metadata(json.dumps({"id": "1234567890123", "extractor_key": "Twitter", "title": "pennyfield - words"}))
+    assert info.platform == "x"
+
+
+@pytest.mark.parametrize("stderr", [
+    TWEET_NO_VIDEO,
+    TWEET_NO_VIDEO + BUG_REPORT,
+    INSTAGRAM_NO_VIDEO,
+    "ERROR: [twitter] 1234567890123: no video could be found in this tweet",
+    "WARNING: [twitter] 1234567890123: something\nERROR: [twitter] 1234567890123: No video could be found in this tweet",
+    "No video could be found in this tweet",
+])
+def test_a_post_with_no_video_gets_the_no_video_reason(stderr):
+    assert download_reason(stderr) == NO_VIDEO_MESSAGE
+
+
+def test_instagram_no_video_message(tools, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", INSTAGRAM_NO_VIDEO)
+    assert failure(fetch_info, tools, "https://www.instagram.com/p/DRk3xYzAbCd/") == ("download", NO_VIDEO)
+    assert download_reason(INSTAGRAM_NO_VIDEO) == NO_VIDEO_MESSAGE != SITE_CHANGED_MESSAGE
+
+
+def test_facebook_cannot_parse_stays_site_changed(tools, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", FACEBOOK_CANNOT_PARSE)
+    assert failure(fetch_info, tools, "https://www.facebook.com/someone/posts/123") == ("download", SITE_CHANGED)
+    assert download_reason(FACEBOOK_CANNOT_PARSE) == SITE_CHANGED_MESSAGE
+
+
+def test_fetch_info_raises_no_video_for_a_post_with_no_video(tools, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", TWEET_NO_VIDEO)
+    with pytest.raises(NoVideo) as raised:
+        fetch_info(tools, X_URL)
+    assert (raised.value.step, raised.value.message) == ("download", NO_VIDEO)
+    assert isinstance(raised.value, StepFailed)  # so a caller that knows nothing of it still reports a failure
+
+
+def test_only_the_no_video_reason_raises_no_video(tools, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    for stderr, expected in [("ERROR: [twitter] 1234567890123: Requested tweet is unavailable", REMOVED),
+                             ("ERROR: [twitter] 1234567890123: Could not retrieve guest token", SITE_CHANGED),
+                             ("ERROR: [twitter] 1234567890123: NSFW tweet requires authentication", LOGIN),
+                             (OFFLINE, FAILED), ("", FAILED), (FACEBOOK_CANNOT_PARSE, SITE_CHANGED)]:
+        monkeypatch.setenv("FAKE_YTDLP_STDERR", stderr)
+        with pytest.raises(StepFailed) as raised:
+            fetch_info(tools, X_URL)
+        assert not isinstance(raised.value, NoVideo), stderr
+        assert raised.value.message == expected, stderr
+
+
+def test_no_video_wins_over_the_network_and_site_changed_groups_and_loses_to_removed_and_login():
+    assert download_reason(TWEET_NO_VIDEO + BUG_REPORT + " <urlopen error timed out>") == NO_VIDEO_MESSAGE
+    assert download_reason("ERROR: [twitter] 1234567890123: Private video. " + TWEET_NO_VIDEO) == REMOVED_MESSAGE
+    assert download_reason("ERROR: [twitter] 1234567890123: Sign in. " + TWEET_NO_VIDEO) == LOGIN_MESSAGE
+
+
+def test_a_link_cannot_choose_the_no_video_reason():
+    stderr = ("ERROR: [generic] Unsupported URL: https://example.org/no-video-could-be-found-in-this-tweet"
+              "?there is no video in this post")
+    assert download_reason(stderr) == FAILED_MESSAGE
+    # the video id before the colon is not read either
+    assert download_reason("ERROR: [twitter] thereisnovideointhispost: the network dropped") == FAILED_MESSAGE
+
+
+def test_the_download_call_keeps_a_plain_step_failed_for_the_no_video_words(tools, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", TWEET_NO_VIDEO)
+    with pytest.raises(StepFailed) as raised:
+        download(tools, X_URL, tmp_path, INFO)
+    assert not isinstance(raised.value, NoVideo) and raised.value.message == NO_VIDEO

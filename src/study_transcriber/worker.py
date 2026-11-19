@@ -22,21 +22,23 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
+from study_transcriber import net
 from study_transcriber.captions import transcribe
 from study_transcriber.checker import check_note, inside
 from study_transcriber.commit import flush_outbox, push_backup
 from study_transcriber.download import (
-    StepFailed, VideoInfo, check_length, fetch_info, probe_duration, update_ytdlp,
+    NoVideo, StepFailed, VideoInfo, check_length, fetch_info, probe_duration, update_ytdlp,
 )
 from study_transcriber.download import download as download_audio
 from study_transcriber.line import Item, Line
 from study_transcriber.linkline import tags_from_text
-from study_transcriber.note import note_rel, render_note
+from study_transcriber.note import note_rel, render_note, render_post_note
 from study_transcriber.paragraphs import group
 from study_transcriber.proc import Result, run
 from study_transcriber.repo import find_existing, repo_problem, write_new
 from study_transcriber.settings import Settings
 from study_transcriber.startup import Tools
+from study_transcriber.xpost import XPostError, fetch_post, post_title, status_id
 
 _IDLE_SECONDS = 0.2
 
@@ -59,6 +61,7 @@ class Context:
     on_progress: Callable[[float, float], None] = _ignore  # how far through the audio the engine is, and its length
     on_info: Callable[[str, str], None] = _ignore  # (title, platform) right after the details, before the duplicate check
     on_failed: Callable[[str, str, str], None] = _ignore  # (url, step, message), right after the line records it
+    get_json: Callable[[str], object] = net.get_json  # the one outside web call (X's embed); replaced in tests
 
 
 @dataclass(frozen=True)
@@ -95,12 +98,19 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     problem = repo_problem(settings)
     if problem:
         raise StepFailed("download", problem)
-    info = fetch_info(tools, item.url)
+    try:
+        info = fetch_info(tools, item.url)
+    except NoVideo:
+        sid = status_id(item.url)
+        if sid is None:  # only an X status link can still be saved, as text
+            raise
+        return _file_post(item, ctx, step, sid)
     ctx.on_info(info.title, info.platform)
     existing = find_existing(repo, info.platform, info.video_id)
     if existing is not None:
         return Outcome("duplicate", existing, f"Already filed as {existing.relative_to(repo).as_posix()}",
                        info.title, info.platform)
+    words = _words_of_post(info, item.url, ctx) if info.platform == "x" else None
     audio, run_dir, info = _audio(item, ctx, info)
 
     step("transcribe", info.duration_seconds or None)
@@ -109,8 +119,57 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     today = ctx.today()
     rel = note_rel(info, today)
     tags = tags_from_text(item.topic)
-    text = render_note(info, tags, paragraphs, today, item.url)
+    text = render_note(info, tags, paragraphs, today, item.url, words)
 
+    _check_and_write(ctx, step, rel, text)
+    return Outcome("filed", repo / rel, f"Filed {rel}", info.title, info.platform, tuple(tags))
+
+
+def _words_of_post(info: VideoInfo, pasted: str, ctx: Context) -> str | None:
+    """The words of the X post a video came from, or None. X is asked only about an X status link: the one yt-dlp
+    reports, else the pasted one, else nothing is sent (a Broadcast, a Space, or a redirect from another site, whose
+    address may hold a private token). The video route never fails because of the embed service, so whatever goes
+    wrong here (a failed call, a strange answer, a bug) leaves the words out."""
+    asked = next((url for url in (info.page_url, pasted) if status_id(url) is not None), None)
+    if asked is None:
+        return None
+    try:
+        return fetch_post(asked, ctx.get_json).text or None
+    except Exception:
+        return None
+
+
+POST_UNREADABLE = "This X post can't be read (deleted, protected, or X refused)."
+
+
+def _file_post(item: Item, ctx: Context, step: Callable[..., None], sid: str) -> Outcome:
+    """An X post with no video: its words and author are the note. The duplicate check is the video route's, on the
+    post's status id; an embed that gives nothing fails at ``details``."""
+    repo = ctx.settings.transcripts
+    ctx.on_info("X post", "x")
+    existing = find_existing(repo, "x", sid)
+    if existing is not None:
+        return Outcome("duplicate", existing, f"Already filed as {existing.relative_to(repo).as_posix()}",
+                       "X post", "x")
+    step("details")
+    try:
+        post = fetch_post(item.url, ctx.get_json)
+    except XPostError:
+        raise StepFailed("details", POST_UNREADABLE) from None
+    title = post_title(post)
+    ctx.on_info(title, "x")
+    today = ctx.today()
+    tags = tags_from_text(item.topic)
+    rel = note_rel(VideoInfo("x", sid, title, post.author, 0, item.url, False), today)
+    text = render_post_note(post, sid, tags, today, item.url)
+    _check_and_write(ctx, step, rel, text)
+    return Outcome("filed", repo / rel, f"Filed {rel}", title, "x", tuple(tags))
+
+
+def _check_and_write(ctx: Context, step: Callable[..., None], rel: str, text: str) -> None:
+    """The check and write steps, the same for a video's note and a written post's: the note is checked as it will be
+    filed, written only inside the repo and never over a file, and put on the outbox in the same step."""
+    repo = ctx.settings.transcripts
     step("check")
     problems = check_note(rel, text)
     if problems:
@@ -128,7 +187,6 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     # In the same step as the write, so a note on disk has its row. (A crash between the two lines leaves one
     # note uncommitted but safe; parked in the design amendment.)
     ctx.line.outbox_add(rel, hashlib.sha256(text.encode("utf-8")).hexdigest())
-    return Outcome("filed", repo / rel, f"Filed {rel}", info.title, info.platform, tuple(tags))
 
 
 def _audio(item: Item, ctx: Context, info: VideoInfo) -> tuple[Path, Path, VideoInfo]:

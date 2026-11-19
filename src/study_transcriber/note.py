@@ -14,11 +14,15 @@ Titles, creators and caption text come from strangers. Three rules keep them har
 import re
 import unicodedata
 from datetime import date
+from typing import TYPE_CHECKING
 
 from study_transcriber.download import VideoInfo
 from study_transcriber.links import clean_page_url
 from study_transcriber.names import safe_id
 from study_transcriber.paragraphs import Paragraph, format_time, youtube_time_link
+
+if TYPE_CHECKING:
+    from study_transcriber.xpost import XPost
 
 _HEADING_MAX = 120
 _SUMMARY_MAX = 120
@@ -29,7 +33,8 @@ _SLUG_MAX = 50
 _LINE_BREAKS = re.compile("[\t\n\x0b\x0c\r\x85  ]")
 _UNWANTED = re.compile("[^\x20-\x7e\xa0-퟿-�\U00010000-\U0010ffff]")
 
-_BODY_ESCAPES = {ord(char): "\\" + char for char in "\\`*_[]()#!|~=$%"}
+# ``^`` is escaped too: a line ending in ``^name`` is an Obsidian block id, which is hidden from the rendered text.
+_BODY_ESCAPES = {ord(char): "\\" + char for char in "\\`*_[]()#!|~=$%^"}
 _BODY_ESCAPES.update({ord("&"): "&amp;", ord("<"): "&lt;", ord(">"): "&gt;"})
 _LEADING_NUMBER = re.compile(r"\d+(?=\.)")
 
@@ -78,25 +83,60 @@ def note_rel(info: VideoInfo, today: date) -> str:
     return f"{info.platform}/{today.isoformat()}-{slug(info.title)}-{safe_id(info.video_id)}.md"
 
 
-def render_note(info: VideoInfo, tags: list[str], paragraphs: list[Paragraph], today: date, pasted_url: str) -> str:
+def render_note(info: VideoInfo, tags: list[str], paragraphs: list[Paragraph], today: date, pasted_url: str,
+                lead: str | None = None) -> str:
+    """The note of a transcribed video. ``lead`` is the words of the post the video came from (an X post): each of
+    its non-empty lines goes in as its own block between the ``Source:`` line and the first timed paragraph."""
     title = clean_line(info.title) or "(untitled)"
     creator = clean_line(info.creator) or "(unknown)"
     video_id = clean_line(info.video_id) or "(unknown)"
-    summary = title[:_SUMMARY_MAX].rstrip()
-    # The heading is cut before escaping, so an escape is never split.
-    heading = title if len(title) <= _HEADING_MAX else title[:_HEADING_MAX].rstrip() + "…"
     # The address stored is cleaned of share tracking codes before it is made safe; the line keeps the pasted
     # link as it was, because that is what gets downloaded.
     url = safe_url(clean_page_url(info.page_url if info.page_url.startswith("http") else pasted_url, info.platform))
     duration = info.duration_seconds if info.duration_seconds is not None else 0
-    day = today.isoformat()
 
-    front = [
+    front = _front_matter(info.platform, url, title, creator, video_id, duration, tags, today)
+    blocks = [f"# {escape_body(_heading(title))}", f"Source: <{url}>"]
+    blocks.extend(_text_blocks(lead or ""))
+    blocks.extend(_paragraph_line(info, paragraph) for paragraph in paragraphs)
+    return _document(front, blocks)
+
+
+def render_post_note(post: "XPost", status_id: str, tags: list[str], today: date, pasted_url: str) -> str:
+    """The note of an X post with no video: its words are the body. The same front matter as a video note, with
+    platform ``x``, the post's status id as ``video_id`` (so the duplicate check works as for videos) and no length."""
+    from study_transcriber.xpost import post_title  # xpost reads text through this module, so it is imported late
+
+    title = clean_line(post_title(post)) or "(untitled)"
+    creator = clean_line(post.author) or "(unknown)"
+    video_id = clean_line(status_id) or "(unknown)"
+    url = safe_url(clean_page_url(pasted_url, "x"))
+
+    front = _front_matter("x", url, title, creator, video_id, 0, tags, today)
+    blocks = [f"# {escape_body(_heading(title))}", f"Source: <{url}>"]
+    posted = escape_body(post.posted)
+    if posted:
+        blocks.append(f"Posted: {posted}")
+    blocks.extend(_text_blocks(post.text))
+    return _document(front, blocks)
+
+
+def _heading(title: str) -> str:
+    """The title cut to 120 characters before escaping, so an escape is never split."""
+    return title if len(title) <= _HEADING_MAX else title[:_HEADING_MAX].rstrip() + "…"
+
+
+def _front_matter(platform: str, url: str, title: str, creator: str, video_id: str, duration: int,
+                  tags: list[str], today: date) -> list[str]:
+    """The front matter lines; every text value is already cleaned and one quoted line comes out of each."""
+    summary = title[:_SUMMARY_MAX].rstrip()
+    day = today.isoformat()
+    return [
         "type: transcript",
         "tags: [" + ", ".join(yaml_text(tag) for tag in tags) + "]",
         f"summary: {yaml_text(summary)}",
         f"updated: {day}",
-        f"platform: {yaml_text(info.platform)}",
+        f"platform: {yaml_text(platform)}",
         f"url: {yaml_text(url)}",
         f"title: {yaml_text(title)}",
         f"creator: {yaml_text(creator)}",
@@ -105,8 +145,14 @@ def render_note(info: VideoInfo, tags: list[str], paragraphs: list[Paragraph], t
         f"transcribed: {day}",
         "review: new",
     ]
-    blocks = [f"# {escape_body(heading)}", f"Source: <{url}>"]
-    blocks.extend(_paragraph_line(info, paragraph) for paragraph in paragraphs)
+
+
+def _text_blocks(text: str) -> list[str]:
+    """Each non-empty line of a stranger's text as its own escaped block."""
+    return [block for block in map(escape_body, text.split("\n")) if block]
+
+
+def _document(front: list[str], blocks: list[str]) -> str:
     return "---\n" + "\n".join(front) + "\n---\n" + "\n\n".join(blocks) + "\n"
 
 

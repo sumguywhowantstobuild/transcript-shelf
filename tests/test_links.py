@@ -82,9 +82,9 @@ def test_a_value_that_is_not_a_url_comes_back_unchanged():
         assert clean_page_url(text, "youtube") == text
 
 
-def test_x_is_in_the_table_though_the_platform_mapping_gives_other():
+def test_x_is_in_the_table_and_the_platform_mapping_gives_x():
     from study_transcriber.download import platform_for
-    assert platform_for("Twitter") == "other"  # Task 11 changes this, not this task
+    assert platform_for("Twitter") == "x"
     assert clean_page_url("https://x.com/u/status/1?s=09", "x") == "https://x.com/u/status/1"
 
 

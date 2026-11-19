@@ -8,7 +8,7 @@ import pytest
 from study_transcriber import progress
 from study_transcriber.line import MemoryLine
 from study_transcriber.progress import (
-    CHIPS, IDLE, IDLE_BLOCKED, Filed, NowView, Progress, ProgressBox, Reply, add_reply, age_text, blocks,
+    CHIPS, CHIPS_FOR, IDLE, IDLE_BLOCKED, Filed, NowView, Progress, ProgressBox, Reply, add_reply, age_text, blocks,
     clock_text, failed_reporter, finished_reporter, info_reporter, now_view, site_name, step_reporter,
 )
 from study_transcriber.worker import Outcome
@@ -259,14 +259,14 @@ def test_chips_are_download_transcribe_file():
 def test_download_view_shows_megabytes_so_far():
     info = ("A talk", "YouTube")
     view = now_view(Progress("download", 10.0, None, 3_400_000), info, 17.0, False)
-    assert view == NowView(0, "download · 0:07", "YouTube", "A talk", "3.4 MB so far", None, "")
+    assert view == NowView(0, "download · 0:07", "YouTube", "A talk", "3.4 MB so far", None, "", CHIPS)
     assert now_view(Progress("download", 10.0, None), info, 10.0, False).detail == "0.0 MB so far"
 
 
 def test_transcribe_view_getting_ready_then_position_with_percent():
     info = ("A talk", "YouTube")
     ready = now_view(Progress("transcribe", 0.0, 886), info, 43.0, False)
-    assert ready == NowView(1, "transcribe · 0:43", "YouTube", "A talk", "getting ready", None, "")
+    assert ready == NowView(1, "transcribe · 0:43", "YouTube", "A talk", "getting ready", None, "", CHIPS)
     view = now_view(Progress("transcribe", 0.0, 886, None, 563.4, 886.9), info, 43.0, False)
     assert view.detail == "at 9:23 of 14:46" and view.percent == "63%"
     assert view.fraction == pytest.approx(563.4 / 886.9)
@@ -292,7 +292,7 @@ def test_transcribe_view_fraction_stops_at_one():
 @pytest.mark.parametrize("step", ["check", "write", "something-else"])
 def test_file_chip_view(step):
     view = now_view(Progress(step, 5.0, None), ("T", "X"), 70.0, False)
-    assert view == NowView(2, "file · 1:05", "X", "T", "checking and writing the note", None, "")
+    assert view == NowView(2, "file · 1:05", "X", "T", "checking and writing the note", None, "", CHIPS)
 
 
 def test_now_view_blocked_does_not_change_a_running_view():
@@ -399,3 +399,108 @@ def test_commands_still_work_until_the_buttons_replace_them():
 
 def test_a_command_works_while_blocked():
     assert add_reply("quit", MemoryLine(), True, "") == (None, "quit")
+
+
+# -- written X posts: the chips on the post route -------------------------------------------------------------
+
+POST_DETAIL = "Text as given by X's embed; may be cut short."
+
+
+def test_chips_for_each_route():
+    assert CHIPS == ("DOWNLOAD", "TRANSCRIBE", "FILE")  # unchanged
+    assert CHIPS_FOR == {"video": CHIPS, "post": ("GET POST", "FILE")}
+    assert Progress("download", 0.0, None).route == "video"
+
+
+def test_the_details_step_puts_the_link_on_the_post_route_and_the_steps_after_it_keep_it():
+    box = ProgressBox()
+    clock = FakeClock(1.0)
+    report = step_reporter(box, clock)
+    report("download", None)
+    assert box.get().route == "video"
+    clock.t = 4.0
+    report("details", None)
+    assert box.get() == Progress("details", 4.0, None, route="post")
+    clock.t = 7.0
+    report("check", None)
+    assert box.get() == Progress("check", 7.0, None, route="post")
+    clock.t = 9.0
+    report("write", None)
+    assert box.get() == Progress("write", 7.0, None, route="post")  # check then write: one FILE chip, one clock
+
+
+def test_a_video_never_takes_the_post_route():
+    box = ProgressBox()
+    report = step_reporter(box, FakeClock(1.0))
+    for step in ("download", "transcribe", "check", "write"):
+        report(step, 84)
+        assert box.get().route == "video", step
+
+
+def test_a_link_ending_resets_the_route():
+    box = ProgressBox()
+    clock = FakeClock(1.0)
+    report = step_reporter(box, clock)
+    report("details", None)
+    report("write", None)
+    finished_reporter(box)(None)
+    assert box.get() is None
+    clock.t = 5.0
+    report("download", None)
+    assert box.get() == Progress("download", 5.0, None, route="video")
+    report("transcribe", 84)
+    assert box.get().route == "video"
+
+
+def test_a_filed_post_resets_the_route_too():
+    box = ProgressBox()
+    report = step_reporter(box, FakeClock(1.0))
+    report("details", None)
+    finished_reporter(box)(Outcome("filed", Path("x/a.md"), "Filed x/a.md", "A post", "x", ()))
+    assert box.get() is None
+    report("download", None)
+    assert box.get().route == "video"
+
+
+def test_the_post_route_keeps_the_download_clock_off_the_details_step():
+    box = ProgressBox()
+    clock = FakeClock(10.0)
+    report = step_reporter(box, clock)
+    report("download", None)
+    box.set_bytes(500)
+    clock.t = 13.0
+    report("details", None)
+    assert box.get().started == 13.0 and box.get().downloaded_bytes is None  # GET POST starts its own clock
+
+
+def test_post_route_view_get_post_chip():
+    view = now_view(Progress("details", 10.0, None, route="post"), ("X post", "X"), 13.0, False)
+    assert view == NowView(0, "get post · 0:03", "X", "X post", POST_DETAIL, None, "", ("GET POST", "FILE"))
+    assert view.fraction is None and view.percent == ""
+
+
+@pytest.mark.parametrize("step", ["check", "write", "something-else"])
+def test_post_route_view_file_chip(step):
+    view = now_view(Progress(step, 10.0, None, route="post"), ("T", "X"), 11.0, False)
+    assert view == NowView(1, "file · 0:01", "X", "T", POST_DETAIL, None, "", ("GET POST", "FILE"))
+
+
+def test_post_route_view_never_has_a_bar_whatever_the_progress_holds():
+    view = now_view(Progress("write", 0.0, 84, 5, 40.0, 80.0, route="post"), ("T", "X"), 1.0, False)
+    assert view.fraction is None and view.percent == "" and view.detail == POST_DETAIL
+
+
+def test_video_route_view_names_its_chips_and_idle_names_none():
+    assert now_view(Progress("download", 0.0, None), ("T", "X"), 1.0, False).chips == CHIPS
+    assert now_view(Progress("transcribe", 0.0, 9), ("T", "X"), 1.0, False).chips == CHIPS
+    assert now_view(None, ("", ""), 1.0, False).chips == ()
+    assert now_view(None, ("", ""), 1.0, True).chips == ()
+
+
+def test_the_post_route_survives_a_byte_count_or_a_position_arriving_late():
+    box = ProgressBox()
+    report = step_reporter(box, FakeClock(1.0))
+    report("details", None)
+    box.set_bytes(5)
+    box.set_progress(1.0, 2.0)
+    assert box.get() == Progress("details", 1.0, None, route="post")

@@ -302,12 +302,12 @@ class MainWindow(QMainWindow):
         top.addWidget(label)
         self.nowChips = QWidget()
         self.nowChips.setObjectName("nowChips")
-        chips = QHBoxLayout(self.nowChips)
-        chips.setContentsMargins(0, 0, 0, 0)
-        chips.setSpacing(4)
-        self._chips = [_Chip(f"chip{i}", name) for i, name in enumerate(progress.CHIPS)]
-        for chip in self._chips:
-            chips.addWidget(chip)
+        self._chip_layout = QHBoxLayout(self.nowChips)
+        self._chip_layout.setContentsMargins(0, 0, 0, 0)
+        self._chip_layout.setSpacing(4)
+        self._chips: list[_Chip] = []
+        self._chip_names: tuple[str, ...] = ()
+        self._set_chips(progress.CHIPS)
         top.addWidget(self.nowChips)
         top.addStretch(1)
         self.nowElapsed = _label("nowElapsed", theme.mono(12))
@@ -426,9 +426,22 @@ class MainWindow(QMainWindow):
         self._draw_now()
         self._draw_filed()
 
+    def _set_chips(self, names: tuple[str, ...]) -> None:
+        """Build the chip row from ``names`` (``chip0``, ``chip1``, ...), replacing the chips there were."""
+        for chip in self._chips:
+            self._chip_layout.removeWidget(chip)
+            chip.setParent(None)  # no longer a child, so it is not found by name while it waits to be deleted
+            chip.deleteLater()
+        self._chips = [_Chip(f"chip{i}", name) for i, name in enumerate(names)]
+        self._chip_names = names
+        for chip in self._chips:
+            self._chip_layout.addWidget(chip)
+
     def _draw_now(self) -> None:
         view = progress.now_view(self._box.get(), self._box.info(), self._clock(), self._blocked)
         running = view.active is not None
+        if view.chips and view.chips != self._chip_names:  # idle has no chips: the row is left as it was
+            self._set_chips(view.chips)
         for index, chip in enumerate(self._chips):
             state = "waiting" if not running or index > view.active else "active" if index == view.active else "done"
             _set_property(chip, "state", state)

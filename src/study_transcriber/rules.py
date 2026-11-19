@@ -7,7 +7,7 @@ path. ``checker.check_note`` reads the note and calls it before anything is writ
 import datetime
 import re
 
-PLATFORMS = ("tiktok", "facebook", "instagram", "youtube", "other")
+PLATFORMS = ("tiktok", "facebook", "instagram", "youtube", "x", "other")
 REVIEW_MARKS = ("new", "seen", "studied")
 
 _TAG_RE = re.compile(r"[A-Za-z0-9_/-]+")

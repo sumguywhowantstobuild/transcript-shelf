@@ -477,3 +477,84 @@ def test_worker_never_touches_widgets(make, qtbot, box, line, monkeypatch):
     assert window.nowTitle.text() == "A title"
     assert window.replyLine.text() == "› Filed: A title (TikTok)"
     assert off_main == []
+
+
+# ---- Now, on the written-post route ------------------------------------------------------------------------------
+
+POST_DETAIL = "Text as given by X's embed; may be cut short."
+
+
+def chip_names(window):
+    return [chip.text() for chip in window.nowChips.findChildren(QLabel)]
+
+
+def test_now_on_the_post_route_shows_get_post_and_file(make, qtbot, box, clock):
+    window = make()
+    assert chip_names(window) == ["DOWNLOAD", "TRANSCRIBE", "FILE"]
+    box.set(Progress("details", 1000.0, None, route="post"))
+    box.set_info("X post", "x")
+    clock.now = 1003.0
+    wait_for(qtbot, lambda: window.nowElapsed.text() == "get post · 0:03")
+    assert chip_names(window) == ["GET POST", "FILE"]
+    assert [label(window, f"chip{i}").text() for i in range(2)] == ["GET POST", "FILE"]
+    assert window.findChild(QLabel, "chip2") is None
+    assert [label(window, f"chip{i}").property("state") for i in range(2)] == ["active", "waiting"]
+    assert window.nowDetail.text() == POST_DETAIL
+    assert (window.nowSite.text(), window.nowTitle.text()) == ("X", "X post")
+    assert window.nowChips.isVisible() and not window.nowBar.isVisible() and not window.nowPercent.isVisible()
+
+    box.set(Progress("check", 1005.0, None, route="post"))
+    clock.now = 1006.0
+    wait_for(qtbot, lambda: window.nowElapsed.text() == "file · 0:01")
+    assert [label(window, f"chip{i}").property("state") for i in range(2)] == ["done", "active"]
+    assert window.nowDetail.text() == POST_DETAIL and not window.nowBar.isVisible()
+
+    box.set(None)
+    wait_for(qtbot, lambda: window.nowDetail.text() == "Idle.")
+    assert not window.nowChips.isVisible()
+
+
+def test_the_chip_row_is_rebuilt_only_when_the_names_change(make, qtbot, box, clock):
+    window = make()
+    first = label(window, "chip0")
+    box.set(Progress("download", 1000.0, None))
+    wait_for(qtbot, lambda: window.nowElapsed.text() == "download · 0:00")
+    assert label(window, "chip0") is first  # the video route keeps the chips it was built with
+    box.set(Progress("details", 1000.0, None, route="post"))
+    wait_for(qtbot, lambda: chip_names(window) == ["GET POST", "FILE"])
+    post_chip = label(window, "chip0")
+    assert post_chip is not first
+    box.set(Progress("write", 1000.0, None, route="post"))
+    wait_for(qtbot, lambda: window.nowElapsed.text() == "file · 0:00")
+    assert label(window, "chip0") is post_chip  # a step on the same route keeps its chips
+    box.set(None)  # idle changes nothing: the chips are hidden anyway
+    wait_for(qtbot, lambda: window.nowDetail.text() == "Idle.")
+    assert label(window, "chip0") is post_chip
+    box.set(Progress("download", 1000.0, None))
+    wait_for(qtbot, lambda: chip_names(window) == ["DOWNLOAD", "TRANSCRIBE", "FILE"])
+    assert [label(window, f"chip{i}").property("state") for i in range(3)] == ["active", "waiting", "waiting"]
+
+
+def test_a_rebuilt_chip_row_leaves_no_old_chip_behind(make, qtbot, box):
+    window = make()
+    for _ in range(3):
+        box.set(Progress("details", 1000.0, None, route="post"))
+        wait_for(qtbot, lambda: chip_names(window) == ["GET POST", "FILE"])
+        box.set(Progress("download", 1000.0, None))
+        wait_for(qtbot, lambda: chip_names(window) == ["DOWNLOAD", "TRANSCRIBE", "FILE"])
+    for name in ("chip0", "chip1", "chip2"):
+        assert len(window.findChildren(QLabel, name)) == 1, name
+
+
+def test_post_route_chips_are_plain_text_chips_in_the_same_look(make, qtbot, box):
+    window = make()
+    box.set(Progress("details", 1000.0, None, route="post"))
+    wait_for(qtbot, lambda: chip_names(window) == ["GET POST", "FILE"])
+    for index in range(2):
+        chip = label(window, f"chip{index}")
+        assert chip.textFormat() == Qt.TextFormat.PlainText
+        assert chip.property("role") == "chip" and chip.height() == 22
+        assert chip.parent() is window.nowChips
+    box.set(Progress("download", 1000.0, None))
+    wait_for(qtbot, lambda: chip_names(window) == ["DOWNLOAD", "TRANSCRIBE", "FILE"])
+    assert all(label(window, f"chip{i}").property("role") == "chip" for i in range(3))

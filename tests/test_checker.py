@@ -79,6 +79,7 @@ def rendered_cases():
         ("youtube", "abc_DEF-123", "https://www.youtube.com/watch?v=abc_DEF-123"),
         ("instagram", "DRk3xYzAbCd", "https://www.instagram.com/reel/DRk3xYzAbCd/?rpxt=7a3f9c#x"),
         ("facebook", "123456", "https://www.facebook.com/watch/?v=123456"),
+        ("x", "1990000000000000001", "https://x.com/pennyfield/status/1990000000000000001"),
         ("other", "3", "https://v.example/play?id=3&utm=x#frag"),
         ("tiktok", "7696244076152229151", "https://www.tiktok.com/@c/video/7696244076152229151"),
     ]:
@@ -129,7 +130,7 @@ RULE_CASES = [
     ("updated-not-a-date", "updated", "updated: soon", "updated must be a date (YYYY-MM-DD)"),
     ("platform-missing", "platform", None, "platform is required"),
     ("platform-unknown", "platform", 'platform: "vimeo"',
-     "platform must be one of tiktok, facebook, instagram, youtube, other"),
+     "platform must be one of tiktok, facebook, instagram, youtube, x, other"),
     ("url-missing", "url", None, "url is required"),
     ("url-not-http", "url", 'url: "ftp://x"', "url must start with http"),
     ("title-missing", "title", None, "title is required"),
