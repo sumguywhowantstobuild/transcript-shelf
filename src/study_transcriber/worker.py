@@ -26,7 +26,7 @@ from study_transcriber.captions import transcribe
 from study_transcriber.checker import check_note, inside
 from study_transcriber.commit import flush_outbox, push_backup
 from study_transcriber.download import (
-    StepFailed, VideoInfo, fetch_info, probe_duration, update_ytdlp,
+    StepFailed, VideoInfo, check_length, fetch_info, probe_duration, update_ytdlp,
 )
 from study_transcriber.download import download as download_audio
 from study_transcriber.line import Item, Line
@@ -101,9 +101,7 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     if existing is not None:
         return Outcome("duplicate", existing, f"Already filed as {existing.relative_to(repo).as_posix()}",
                        info.title, info.platform)
-    audio, run_dir = _audio(item, ctx, info)
-    if info.duration_seconds is None:
-        info = replace(info, duration_seconds=probe_duration(tools, audio))
+    audio, run_dir, info = _audio(item, ctx, info)
 
     step("transcribe", info.duration_seconds or None)
     cues = transcribe(tools, settings, audio, run_dir / f"engine-{item.attempts}", on_progress=ctx.on_progress)
@@ -133,20 +131,28 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     return Outcome("filed", repo / rel, f"Filed {rel}", info.title, info.platform, tuple(tags))
 
 
-def _audio(item: Item, ctx: Context, info: VideoInfo) -> tuple[Path, Path]:
-    """The audio file and the run folder it sits in. A finished download from an earlier attempt is reused;
-    otherwise a fresh folder is made and recorded, the folder of an unfinished attempt is deleted, and the
-    audio is downloaded and recorded."""
+def _audio(item: Item, ctx: Context, info: VideoInfo) -> tuple[Path, Path, VideoInfo]:
+    """The audio file, the run folder it sits in, and the video's details with its length filled in when the site
+    gave none. A finished download from an earlier attempt is reused (it passed the length check then, so it is
+    not checked again); otherwise a fresh folder is made and recorded, the folder of an unfinished attempt is
+    deleted, the audio is downloaded, its length is checked against the video's, and only then is it recorded as
+    finished, so a download that fails the check is fetched again by a retry."""
     if item.audio and Path(item.audio).is_file():
         audio = Path(item.audio)
-        return audio, Path(item.run_dir) if item.run_dir else audio.parent
+        if info.duration_seconds is None:
+            info = replace(info, duration_seconds=probe_duration(ctx.tools, audio))
+        return audio, Path(item.run_dir) if item.run_dir else audio.parent, info
     run_dir = _new_run_dir(ctx.settings.home, item.id)
     ctx.line.set_run_dir(item.id, str(run_dir))
     if item.run_dir:
         _remove_unfinished(ctx.settings.home, item.run_dir)
     audio = download_audio(ctx.tools, item.url, run_dir, info, on_bytes=ctx.on_bytes)
+    measured = probe_duration(ctx.tools, audio)  # one measurement serves the check and a missing duration
+    check_length(info.duration_seconds, measured)
     ctx.line.set_audio(item.id, str(audio))
-    return audio, run_dir
+    if info.duration_seconds is None:
+        info = replace(info, duration_seconds=measured)
+    return audio, run_dir, info
 
 
 def _new_run_dir(home: Path, item_id: int) -> Path:

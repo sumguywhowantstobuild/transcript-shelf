@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 from study_transcriber import commit, rules, worker
+from study_transcriber import download as download_module
 from study_transcriber.download import StepFailed
 from study_transcriber.line import FAILED
 from study_transcriber.linestore import LineStore
@@ -392,6 +393,180 @@ def test_duration_from_ffprobe_when_missing(ctx, line, repo, monkeypatch, probe_
     monkeypatch.setenv("FAKE_FFPROBE_EXIT", probe_exit)
     process(start(line), ctx)
     assert front_matter(repo / NOTE)["duration_seconds"] == expected
+
+
+# -- Task 6a: the downloaded sound must be about as long as the video ----------------------------------
+
+WRONG_LENGTH = ("The sound the site sent (2:00) doesn't match the video's length (1:08), "
+                "so it wasn't transcribed.")
+
+
+def video_of(seconds, key="Youtube") -> str:
+    """The fake yt-dlp's metadata line for a video of this length (``None``: the site does not say)."""
+    data = {"id": "abc123", "extractor_key": key, "title": "A talk", "uploader": "A speaker",
+            "webpage_url": "https://www.youtube.com/watch?v=abc123", "is_live": False}
+    if seconds is not None:
+        data["duration"] = seconds
+    return json.dumps(data)
+
+
+@pytest.fixture
+def probes(monkeypatch):
+    """Each file FFprobe was asked about, in order."""
+    asked = []
+    real = worker.probe_duration
+    monkeypatch.setattr(worker, "probe_duration", lambda tools, audio: asked.append(audio) or real(tools, audio))
+    return asked
+
+
+def test_a_sound_of_the_wrong_length_fails_the_download_and_records_no_audio(
+        ctx, line, repo, home, monkeypatch, engine_calls):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68.4))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "120.2")
+    step, message = failure(process, start(line), ctx)
+    assert (step, message) == ("download", WRONG_LENGTH)
+    saved = current(line)
+    assert not saved.audio and saved.run_dir  # nothing recorded as finished, so a retry downloads again
+    assert repo_files(repo) == [] and engine_calls() == []
+
+
+def test_the_wrong_length_reaches_the_line_as_a_failed_download(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "120")
+    line.add(LINK, "")
+    assert work_one(ctx, lambda outcome: None) is True
+    failed = line.snapshot().failed
+    assert [(f.step, f.message) for f in failed] == [("download", WRONG_LENGTH)]
+
+
+def test_a_retry_after_the_wrong_length_downloads_again(ctx, line, repo, monkeypatch, ytdlp_calls):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "120")
+    first = start(line)
+    failure(process, first, ctx)
+    line.fail(first.id, "download", WRONG_LENGTH)
+    assert line.add(LINK, "") == "requeued"
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "68.5")
+    assert process(line.next(), ctx).kind == "filed"
+    assert len(downloads(ytdlp_calls())) == 2 and Path(current(line).audio).is_file()
+
+
+@pytest.mark.parametrize("sound", ["68", "72.9", "63.1", "78.0", "58.0"])  # the gap is at most 10.2 s
+def test_a_sound_within_the_tolerance_is_filed(ctx, line, repo, monkeypatch, sound):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", sound)
+    assert process(start(line), ctx).kind == "filed"
+
+
+@pytest.mark.parametrize("sound", ["79.0", "57.0", "0.4"])  # gaps of 11 s and more
+def test_a_sound_just_outside_the_tolerance_is_refused(ctx, line, monkeypatch, sound):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", sound)
+    step, message = failure(process, start(line), ctx)
+    assert step == "download" and message.startswith("The sound the site sent (")
+
+
+# Parked (Task 6a review, 2026-11-19): both lengths are compared in whole seconds, so within a second of the limit
+# the answer can be wrong either way. These record the gap and fail today; they pass once fractions are kept.
+@pytest.mark.xfail(strict=True, reason="parked: the check compares whole seconds")
+def test_a_sound_a_fraction_inside_the_tolerance_is_filed(ctx, line, repo, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "57.9")  # a real gap of 10.1 s, inside 10.2 s
+    assert process(start(line), ctx).kind == "filed"
+
+
+@pytest.mark.xfail(strict=True, reason="parked: the check compares whole seconds")
+def test_a_sound_a_fraction_outside_the_tolerance_is_refused(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "78.9")  # a real gap of 10.9 s, outside 10.2 s
+    step, _ = failure(process, start(line), ctx)
+    assert step == "download"
+
+
+@pytest.mark.parametrize("video, probe_out, probe_exit", [
+    (84, "", "1"),         # FFprobe cannot say: the check is skipped
+    (84, "oops", "0"),
+    (None, "", "1"),       # neither length known
+])
+def test_an_unknown_length_skips_the_check(ctx, line, repo, monkeypatch, video, probe_out, probe_exit):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(video))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", probe_out)
+    monkeypatch.setenv("FAKE_FFPROBE_EXIT", probe_exit)
+    assert process(start(line), ctx).kind == "filed"
+
+
+def test_a_video_of_unknown_length_is_filed_with_the_measured_length_after_one_probe(
+        ctx, line, repo, monkeypatch, probes, steps):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(None))
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "64.9")
+    process(start(line), ctx)
+    assert len(probes) == 1
+    assert front_matter(repo / NOTE)["duration_seconds"] == 64 and dict(steps)["transcribe"] == 64
+
+
+def test_a_probe_that_hangs_skips_the_check_and_the_line_moves_on(ctx, line, repo, monkeypatch):
+    monkeypatch.setattr(download_module, "_PROBE_SECONDS", 1)
+    monkeypatch.setenv("FAKE_FFPROBE_SLEEP", "30")
+    monkeypatch.setenv("FAKE_YTDLP_ID_FROM_URL", "1")
+    line.add("https://www.youtube.com/watch?v=aaa111", "")
+    line.add("https://www.youtube.com/watch?v=bbb222", "")
+    finished = []
+    started = time.monotonic()
+    assert work_one(ctx, finished.append) is True and work_one(ctx, finished.append) is True
+    assert [o.kind for o in finished] == ["filed", "filed"]  # the length was unknown, so the check was skipped
+    assert time.monotonic() - started < 50  # two stopped probes, never two 30 s sleeps run out
+    assert line.snapshot().done == 2 and line.snapshot().failed == []
+
+
+def test_a_download_of_known_length_is_probed_once(ctx, line, probes):
+    process(start(line), ctx)
+    assert len(probes) == 1
+
+
+def test_a_download_is_probed_once_even_when_the_probe_cannot_say(ctx, line, repo, monkeypatch, probes):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(None))
+    monkeypatch.setenv("FAKE_FFPROBE_EXIT", "1")
+    process(start(line), ctx)
+    assert len(probes) == 1 and front_matter(repo / NOTE)["duration_seconds"] == 0
+
+
+def test_reused_audio_is_not_checked_again(ctx, line, repo, monkeypatch, probes, ytdlp_calls):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")
+    first = start(line)
+    failure(process, first, ctx)  # downloaded and recorded (it passed the check), then the engine failed
+    assert len(probes) == 1 and current(line).audio
+    line.fail(first.id, "transcribe", "x")
+    line.add(LINK, "")
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "300")  # would be refused, were the kept audio measured again
+    assert process(line.next(), ctx).kind == "filed"
+    assert len(probes) == 1 and len(downloads(ytdlp_calls())) == 1
+
+
+def test_reused_audio_of_a_video_of_unknown_length_is_measured_once_for_its_length(
+        ctx, line, repo, monkeypatch, probes):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(None))
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")
+    first = start(line)
+    failure(process, first, ctx)
+    line.fail(first.id, "transcribe", "x")
+    line.add(LINK, "")
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
+    process(line.next(), ctx)
+    assert len(probes) == 2 and front_matter(repo / NOTE)["duration_seconds"] == 84  # one per attempt, not two
+
+
+def test_a_tiktok_is_downloaded_as_its_video_stream(ctx, line, monkeypatch, ytdlp_calls):
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(84, key="TikTok"))
+    process(start(line), ctx)
+    (command,) = downloads(ytdlp_calls())
+    assert command[command.index("-f") + 1] == "b/ba"
+
+
+def test_a_youtube_video_is_downloaded_as_sound_only(ctx, line, ytdlp_calls):
+    process(start(line), ctx)
+    (command,) = downloads(ytdlp_calls())
+    assert command[command.index("-f") + 1] == "ba/b"
 
 
 @pytest.mark.parametrize("mode", ["nocaptions", "silence", "badbytes", "text"])

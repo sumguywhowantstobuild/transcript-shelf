@@ -19,7 +19,8 @@ from study_transcriber.progress import Progress, ProgressBox, now_view
 from study_transcriber.download import (
     FAILED_MESSAGE, LOGIN_MESSAGE, REMOVED_MESSAGE, RETRY_WAIT_SECONDS, SITE_CHANGED_MESSAGE,
     StepFailed, VideoInfo, download, download_command, download_reason, fetch_info, inside_run_dir,
-    metadata_command, parse_metadata, platform_for, probe_duration, update_command, update_ytdlp,
+    check_length, format_length, length_mismatch, metadata_command, parse_metadata, platform_for, probe_duration,
+    update_command, update_ytdlp,
 )
 from study_transcriber.line import MemoryLine
 from study_transcriber.startup import Tools
@@ -42,6 +43,10 @@ UNSTOPPABLE = ("The stuck download could not be stopped. Close this window and o
 DOWNLOAD_FLAGS = [["-f", "ba/b"], ["-x"], ["--audio-format", "mp3"], ["--restrict-filenames"],
                   ["--progress"], ["--newline"],
                   ["--progress-template", "download:[st-bytes] %(progress.downloaded_bytes)s"]]
+# TikTok's own audio-only format is the post's attached song, so TikTok asks for the video stream with its sound
+# first, and for sound only just when the web offers nothing else (the length check guards that case).
+TIKTOK_DOWNLOAD_FLAGS = [["-f", "b/ba"], *DOWNLOAD_FLAGS[1:]]
+LENGTH = "The sound the site sent ({sound}) doesn't match the video's length ({video}), so it wasn't transcribed."
 INFO = VideoInfo("youtube", "abc123", "A talk", "A speaker", 84, URL, False)
 
 
@@ -100,6 +105,38 @@ def test_download_command_name_and_format(tools, tmp_path):
     assert has_flag(command, ["--print", "after_move:filepath"])
     template = command[command.index("-o") + 1]
     assert template == str(tmp_path / "youtube-abc123") + ".%(ext)s"
+
+
+def format_of(command: list[str]) -> list[str]:
+    return [command[i + 1] for i, word in enumerate(command) if word == "-f"]
+
+
+def test_tiktok_downloads_the_video_stream_not_a_song(tools, tmp_path):
+    info = VideoInfo("tiktok", "7706938234302893318", "t", "c", 68, URL, False)
+    command = download_command(tools, URL, tmp_path, info)
+    # one format request: the best with video and sound first; audio-only only after it, never first
+    assert format_of(command) == ["b/ba"]
+    for flag in TIKTOK_DOWNLOAD_FLAGS:
+        assert has_flag(command, flag), flag  # the mp3 conversion and every other flag stay as they were
+    assert command[-2:] == ["--", URL] and command.count(URL) == 1
+
+
+@pytest.mark.parametrize("platform", ["youtube", "instagram", "facebook", "x", "other", "", "TikTok", "tiktok2"])
+def test_other_platforms_keep_sound_only(tools, tmp_path, platform):
+    """Only the exact name ``tiktok`` (as ``platform_for`` gives it) gets the video stream."""
+    info = VideoInfo(platform, "abc123", "t", "c", 84, URL, False)
+    command = download_command(tools, URL, tmp_path, info)
+    assert format_of(command) == ["ba/b"]
+    for flag in DOWNLOAD_FLAGS:
+        assert has_flag(command, flag), flag
+
+
+def test_the_format_follows_the_platform_yt_dlp_names(tools, tmp_path):
+    """From extractor key to command: TikTok's extractors (and only those) ask for the video stream."""
+    for key, expected in [("TikTok", ["b/ba"]), ("TikTokUser", ["b/ba"]), ("Youtube", ["ba/b"]),
+                          ("Instagram", ["ba/b"]), ("Facebook", ["ba/b"]), ("Twitter", ["ba/b"]), ("", ["ba/b"])]:
+        info = VideoInfo(platform_for(key), "abc123", "t", "c", 84, URL, False)
+        assert format_of(download_command(tools, URL, tmp_path, info)) == expected, key
 
 
 def test_download_commands_keep_every_flag(tools, tmp_path):
@@ -501,7 +538,9 @@ def test_download_result_messages_in_order(tools, tmp_path, monkeypatch, answer,
 
 def test_probe_duration(tools, tmp_path, monkeypatch):
     audio = tmp_path / "a.mp3"
-    assert probe_duration(tools, audio) == 64  # the fake prints 64.9
+    assert probe_duration(tools, audio) == 84  # the fake prints 84.4, the length the fake yt-dlp's video has
+    monkeypatch.setenv("FAKE_FFPROBE_OUT", "64.9")
+    assert probe_duration(tools, audio) == 64
     monkeypatch.setenv("FAKE_FFPROBE_EXIT", "1")
     assert probe_duration(tools, audio) is None
     monkeypatch.setenv("FAKE_FFPROBE_EXIT", "0")
@@ -510,9 +549,76 @@ def test_probe_duration(tools, tmp_path, monkeypatch):
         assert probe_duration(tools, audio) is None, printed
 
 
+def test_a_probe_that_hangs_is_stopped_and_gives_no_length(tools, tmp_path, monkeypatch):
+    assert download_module._PROBE_SECONDS == 30  # the agreed limit
+    monkeypatch.setattr(download_module, "_PROBE_SECONDS", 1)
+    monkeypatch.setenv("FAKE_FFPROBE_SLEEP", "30")
+    started = time.monotonic()
+    assert probe_duration(tools, tmp_path / "a.mp3") is None
+    assert time.monotonic() - started < 20  # stopped near the limit, not after the 30 s the fake sleeps
+
+
 def test_probe_duration_with_a_missing_program(tmp_path):
     gone = Tools(ytdlp=[], engine=[], engine_dir=tmp_path, ffprobe=[str(tmp_path / "nope.exe")])
     assert probe_duration(gone, tmp_path / "a.mp3") is None
+
+
+# --- Task 6a: the downloaded sound must be about as long as the video ----------------------------
+
+# (video seconds, sound seconds, does the check refuse it): the allowed gap is max(5 s, 15 % of the video), and a
+# gap exactly that big is still allowed.
+LENGTH_CASES = [
+    (68, 120, True),     # Ariel's TikTok: a 2 minute song for a 68 s video
+    (68, 68, False), (68, 72, False), (68, 64, False),
+    (20, 25, False), (20, 26, True), (20, 15, False), (20, 14, True),   # short video: the 5 s floor decides
+    (33, 38, False), (33, 39, True),                                    # 15 % is 4.95 s, so the floor is still 5
+    (34, 39, False), (34, 40, True),                                    # 15 % is 5.1 s: a gap of 5 passes, 6 fails
+    (40, 46, False), (40, 47, True), (40, 34, False), (40, 33, True),   # 15 % is 6 s exactly
+    (100, 115, False), (100, 116, True), (100, 85, False), (100, 84, True),   # 15 s exactly
+    (3600, 4140, False), (3600, 4141, True), (3600, 3060, False), (3600, 3059, True),
+    (68, 0, True),       # an empty file for a real video
+]
+
+
+@pytest.mark.parametrize("video, sound, refused", LENGTH_CASES)
+def test_length_check_boundaries(video, sound, refused):
+    assert length_mismatch(video, sound) is refused
+
+
+def test_length_check_follows_the_rule_everywhere():
+    """Every pair in a grid against max(5 s, 15 %) worked out in whole numbers; the count proves the grid ran."""
+    checked = refused = 0
+    for video in range(1, 301):
+        for sound in range(0, 2 * video + 12):
+            expected = abs(sound - video) * 100 > max(500, 15 * video)
+            assert length_mismatch(video, sound) is expected, (video, sound)
+            checked += 1
+            refused += expected
+    assert checked > 50000 and refused > 10000 and checked - refused > 10000
+
+
+@pytest.mark.parametrize("video, sound", [(None, 120), (68, None), (None, None), (0, 120), (0, 0)])
+def test_length_check_is_skipped_when_a_length_is_unknown(video, sound):
+    assert length_mismatch(video, sound) is False
+    assert check_length(video, sound) is None
+
+
+@pytest.mark.parametrize("seconds, words", [
+    (0, "0:00"), (5, "0:05"), (68, "1:08"), (120, "2:00"), (599, "9:59"), (600, "10:00"), (3599, "59:59"),
+    (3600, "1:00:00"), (3723, "1:02:03"), (36000, "10:00:00"),
+])
+def test_length_is_shown_as_minutes_and_seconds_or_from_an_hour_as_hours(seconds, words):
+    assert format_length(seconds) == words
+
+
+def test_a_sound_of_the_wrong_length_fails_the_download_step_with_the_agreed_words():
+    assert download_module.LENGTH_MESSAGE == LENGTH
+    assert failure(check_length, 68, 120) == (
+        "download", "The sound the site sent (2:00) doesn't match the video's length (1:08), so it wasn't transcribed.")
+    assert failure(check_length, 3723, 68) == (
+        "download", "The sound the site sent (1:08) doesn't match the video's length (1:02:03), "
+                    "so it wasn't transcribed.")
+    assert check_length(68, 72) is None
 
 
 # --- Task 4: clearer failures and the one retry --------------------------------------------------
