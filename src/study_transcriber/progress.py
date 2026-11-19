@@ -12,10 +12,11 @@ import time
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path, PurePath
 
 from study_transcriber import captions, download
-from study_transcriber.commit import BackupState
+from study_transcriber.commit import BackupState, HandChanges
 from study_transcriber.line import Line
 from study_transcriber.linkline import Command, Entry, Refusal, parse_line, tags_from_text
 from study_transcriber.worker import Outcome
@@ -37,6 +38,7 @@ class Reply:
     kind: str  # "plain" (muted), "ok" (text colour), "bad" (danger colour)
     text: str
     note: Path | None = None  # set: the reply line shows an "Open note" button that opens this path
+    again: tuple[str, str] | None = None  # (url, topic): the reply line shows "File it anyway", which adds them again
 
 
 @dataclass(frozen=True)
@@ -82,6 +84,30 @@ class ProgressBox:
         self._backup = BackupState("unknown")
         self._backup_wanted = False
         self._stuck = False
+        self._hand_changes: HandChanges | None = None
+        self._deleted_list_problem = False
+
+    def set_hand_changes(self, changes: HandChanges) -> None:
+        """The notes a person deleted or changed by hand, as the worker last found them. A scan that could not ask git
+        (``problem`` set) changes nothing, so the notices already shown stay."""
+        if changes.problem is not None:
+            return
+        with self._lock:
+            self._hand_changes = changes
+
+    def hand_changes(self) -> HandChanges | None:
+        """What the last good scan found; None before the worker has looked."""
+        with self._lock:
+            return self._hand_changes
+
+    def set_deleted_list_problem(self, problem: str | None) -> None:
+        """Whether deleted.json could be read the last time the worker looked (a problem means it is refusing nothing)."""
+        with self._lock:
+            self._deleted_list_problem = problem is not None
+
+    def deleted_list_problem(self) -> bool:
+        with self._lock:
+            return self._deleted_list_problem
 
     def set_backup(self, state: BackupState) -> None:
         """The backup's state, as the worker last found it."""
@@ -171,10 +197,20 @@ def step_reporter(box: ProgressBox, clock: Callable[[], float] = time.monotonic)
     return report
 
 
-def finished_reporter(box: ProgressBox) -> Callable[[Outcome | None], None]:
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def deleted_on_words(day: date, today: date) -> str:
+    """``3 Nov``, with the year (``3 Nov 2025``) when it is not this year."""
+    words = f"{day.day} {_MONTHS[day.month - 1]}"
+    return words if day.year == today.year else f"{words} {day.year}"
+
+
+def finished_reporter(box: ProgressBox, today: Callable[[], date] = date.today) -> Callable[[Outcome | None], None]:
     """The worker's ``finished``: clear the step, and say how a link that did not fail ended. A failure has
     already replied (``failed_reporter``), so it needs nothing here. The Filed today row is not added here: the
-    worker's ``line.done(id, filed)`` keeps it."""
+    worker's ``line.done(id, filed)`` keeps it. A video refused because it is on the deleted list replies with its
+    date and title and the link to add again (the window's File it anyway button)."""
     def finished(outcome: Outcome | None) -> None:
         box.set(None)
         if outcome is None:
@@ -182,6 +218,10 @@ def finished_reporter(box: ProgressBox) -> Callable[[Outcome | None], None]:
         site = site_name(outcome.platform)
         if outcome.kind == "filed":
             box.reply(Reply("ok", f"Filed: {outcome.title} ({site})", outcome.note))
+        elif outcome.kind == "deleted" and outcome.deleted_on is not None:
+            when = deleted_on_words(outcome.deleted_on, today())
+            box.reply(Reply("plain", f"You deleted this on {when}: {outcome.title} ({site}).",
+                            again=(outcome.url, outcome.topic)))
         else:
             box.reply(Reply("plain", f"Already filed: {outcome.title} ({site})", outcome.note))
     return finished
@@ -445,3 +485,15 @@ def obsidian_url(path: PurePath) -> str:
     """The address that opens ``path`` in Obsidian: every character that is not a plain letter or digit is
     percent-encoded (including ``/`` and ``\\``), so the path cannot add a second parameter."""
     return "obsidian://open?path=" + urllib.parse.quote(str(path), safe="")
+
+
+def file_anyway_reply(line: Line, url: str, topic: str, running_title: str = "") -> Reply:
+    """The reply line's File it anyway: the refused link goes into the line marked ``again`` (the worker then skips the
+    deleted check and takes the video off the list once it is filed), and the reply says where it stands. A link that
+    is already waiting or running is only marked, and is answered in the add box's words for that."""
+    if line.add(url, topic, again=True) == "added":
+        return Reply("plain", f"Added as number {_place(line, url)}. It comes off the deleted list once it is filed.")
+    current_item = line.snapshot().current
+    if current_item is not None and current_item.url == url:
+        return Reply("plain", f"Already running now: {running_title or url}")
+    return Reply("plain", f"Already waiting as number {_place(line, url)}: {url}")

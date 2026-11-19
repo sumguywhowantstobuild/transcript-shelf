@@ -838,3 +838,148 @@ def test_again_without_a_topic_names_the_tags_the_link_kept():
     line.seed_failed("https://a", "deleted", "x", topic="motion, n8n")
     reply, _ = add_reply("https://a again", line, False, "")
     assert reply == Reply("plain", "Added as number 1, tags: motion, n8n. Its title shows once the download starts.")
+
+
+# -- Task 12: the deleted refusal's reply, its File it anyway button, and the hand changes in the box ---------------
+
+
+def _deleted_outcome(**changes) -> Outcome:
+    from datetime import date
+
+    base = dict(kind="deleted", note=None, message="You deleted this", title="How to tie a bowline knot",
+                platform="youtube", url="https://youtu.be/abc123", topic="n8n", deleted_on=date(2026, 11, 3))
+    return Outcome(**{**base, **changes})
+
+
+def test_a_reply_carries_no_file_it_anyway_by_default():
+    assert Reply("plain", "x").again is None
+    assert Reply("ok", "Filed: A (TikTok)", Path("a.md")).again is None
+
+
+def test_a_deleted_video_replies_with_its_date_title_and_site_and_the_button_to_file_it_anyway():
+    from datetime import date
+
+    box = ProgressBox()
+    finished_reporter(box, today=lambda: date(2026, 11, 19))(_deleted_outcome())
+    assert box.take_replies() == [Reply("plain", "You deleted this on 3 Nov: How to tie a bowline knot (YouTube).",
+                                        again=("https://youtu.be/abc123", "n8n"))]
+    assert box.get() is None  # the step on show is cleared like any other ending
+
+
+@pytest.mark.parametrize("deleted_on, words", [
+    ("2026-01-05", "5 Jan"), ("2026-12-31", "31 Dec"), ("2025-11-03", "3 Nov 2025"), ("2024-02-29", "29 Feb 2024"),
+])
+def test_the_date_has_its_year_only_when_it_is_not_this_year(deleted_on, words):
+    from datetime import date
+
+    box = ProgressBox()
+    finished_reporter(box, today=lambda: date(2026, 11, 19))(_deleted_outcome(deleted_on=date.fromisoformat(deleted_on)))
+    assert box.take_replies()[0].text == f"You deleted this on {words}: How to tie a bowline knot (YouTube)."
+
+
+def test_the_site_in_a_deleted_reply_is_the_sites_name_and_other_for_the_rest():
+    from datetime import date
+
+    box = ProgressBox()
+    report = finished_reporter(box, today=lambda: date(2026, 11, 19))
+    for platform, site in (("tiktok", "TikTok"), ("x", "X"), ("other", "Other site")):
+        report(_deleted_outcome(platform=platform))
+        assert box.take_replies()[0].text.endswith(f"({site}).")
+
+
+def test_the_reporters_default_clock_is_todays_date():
+    from datetime import date
+
+    box = ProgressBox()
+    finished_reporter(box)(_deleted_outcome(deleted_on=date.today()))
+    text = box.take_replies()[0].text
+    assert text.startswith(f"You deleted this on {date.today().day} ") and str(date.today().year) not in text
+
+
+def test_filed_and_duplicate_replies_carry_no_button():
+    box = ProgressBox()
+    report = finished_reporter(box)
+    report(Outcome("filed", Path("a.md"), "Filed a.md", "A talk", "youtube"))
+    report(Outcome("duplicate", Path("a.md"), "Already filed", "A talk", "youtube"))
+    assert [r.again for r in box.take_replies()] == [None, None]
+
+
+def test_file_it_anyway_adds_the_link_marked_again_and_says_where_it_stands():
+    from study_transcriber.line import MemoryLine
+    from study_transcriber.progress import file_anyway_reply
+
+    line = MemoryLine()
+    line.add("https://example.com/first", "")
+    reply = file_anyway_reply(line, "https://youtu.be/abc123", "n8n, python")
+    assert reply == Reply("plain", "Added as number 2. It comes off the deleted list once it is filed.")
+    second = line.snapshot().waiting[1]
+    assert (second.url, second.topic, second.again) == ("https://youtu.be/abc123", "n8n, python", 1)
+
+
+def test_file_it_anyway_for_a_link_already_waiting_marks_it_and_says_so_in_the_add_boxs_words():
+    from study_transcriber.line import MemoryLine
+    from study_transcriber.progress import file_anyway_reply
+
+    line = MemoryLine()
+    line.add("https://example.com/first", "")
+    line.add("https://youtu.be/abc123", "")
+    reply = file_anyway_reply(line, "https://youtu.be/abc123", "")
+    assert reply == Reply("plain", "Already waiting as number 2: https://youtu.be/abc123")
+    assert line.snapshot().waiting[1].again == 1  # it will be filed anyway
+
+
+def test_file_it_anyway_for_a_link_running_now_says_so():
+    from study_transcriber.line import MemoryLine
+    from study_transcriber.progress import file_anyway_reply
+
+    line = MemoryLine()
+    line.add("https://youtu.be/abc123", "")
+    line.next()
+    assert file_anyway_reply(line, "https://youtu.be/abc123", "", "A talk") == Reply("plain", "Already running now: A talk")
+
+
+def test_file_it_anyway_puts_a_failed_link_back_marked_again():
+    from study_transcriber.line import MemoryLine
+    from study_transcriber.progress import file_anyway_reply
+
+    line = MemoryLine()
+    line.add("https://youtu.be/abc123", "n8n")
+    item = line.next()
+    line.fail(item.id, "download", "Could not download that link.")
+    reply = file_anyway_reply(line, "https://youtu.be/abc123", "n8n")
+    assert reply.text == "Added as number 1. It comes off the deleted list once it is filed."
+    assert line.snapshot().failed == [] and line.snapshot().waiting[0].again == 1
+
+
+def test_the_box_keeps_the_hand_changes_the_worker_last_found():
+    from study_transcriber.commit import HandChanges
+
+    box = ProgressBox()
+    assert box.hand_changes() is None  # the worker has not looked yet
+    found = HandChanges(("youtube/a.md",), (("tiktok/b.md", "B"),), None)
+    box.set_hand_changes(found)
+    assert box.hand_changes() == found
+    box.set_hand_changes(HandChanges((), (), None))
+    assert box.hand_changes() == HandChanges((), (), None)  # nothing found now: the notices go
+
+
+def test_a_scan_that_failed_leaves_what_was_shown_as_it_was():
+    from study_transcriber.commit import HandChanges
+
+    box = ProgressBox()
+    found = HandChanges(("youtube/a.md",), (), None)
+    box.set_hand_changes(found)
+    box.set_hand_changes(HandChanges((), (), "git status failed"))
+    assert box.hand_changes() == found
+    fresh = ProgressBox()
+    fresh.set_hand_changes(HandChanges((), (), "git status failed"))
+    assert fresh.hand_changes() is None
+
+
+def test_the_box_keeps_whether_the_deleted_list_could_be_read():
+    box = ProgressBox()
+    assert box.deleted_list_problem() is False
+    box.set_deleted_list_problem("not a list")
+    assert box.deleted_list_problem() is True
+    box.set_deleted_list_problem(None)
+    assert box.deleted_list_problem() is False

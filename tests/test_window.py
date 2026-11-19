@@ -2085,3 +2085,339 @@ def test_post_route_chips_are_plain_text_chips_in_the_same_look(make, qtbot, box
     box.set(Progress("download", 1000.0, None))
     wait_for(qtbot, lambda: chip_names(window) == ["DOWNLOAD", "TRANSCRIBE", "FILE"])
     assert all(label(window, f"chip{i}").property("role") == "chip" for i in range(3))
+
+
+# ---- Task 12: File it anyway, the notes deleted or changed by hand ---------------------------------------------------
+
+DELETED_REPLY = "You deleted this on 3 Nov: How to tie a bowline knot (YouTube)."
+HAND_NOTE = "youtube/2026-11-02-n8n-error-handling-abc123.md"
+HAND_TITLE = "n8n error handling in 10 minutes"
+
+
+def _hand(deleted=(), changed=()):
+    from study_transcriber.commit import HandChanges
+
+    return HandChanges(tuple(deleted), tuple(changed), None)
+
+
+def deleted_reply(url="https://youtu.be/abc123", topic="n8n") -> Reply:
+    return Reply("plain", DELETED_REPLY, again=(url, topic))
+
+
+def test_a_deleted_refusal_shows_file_it_anyway_in_the_reply_rows_button(make, qtbot, box):
+    window = make()
+    box.reply(deleted_reply())
+    wait_for(qtbot, lambda: window.replyButton.isVisible())
+    assert window.replyLine.text() == f"› {DELETED_REPLY}" and window.replyLine.property("kind") == "plain"
+    assert window.replyButton.text() == "File it anyway"
+    assert (window.replyButton.height(), window.replyButton.property("tone")) == (24, "accent")  # like Open note
+    assert window.replyButton.objectName() == "replyButton"
+    assert window.replyRow.findChildren(QPushButton) == [window.replyButton]  # one button on the line
+
+
+def test_pressing_file_it_anyway_adds_the_link_marked_again_and_says_where_it_stands(make, qtbot, box, line):
+    window = make()
+    box.reply(deleted_reply("https://youtu.be/abc123", "n8n"))
+    wait_for(qtbot, lambda: window.replyButton.isVisible())
+    qtbot.mouseClick(window.replyButton, Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Added as number 1. It comes off the deleted list once it is filed."
+    (waiting,) = line.snapshot().waiting
+    assert (waiting.url, waiting.topic, waiting.again) == ("https://youtu.be/abc123", "n8n", 1)
+    assert not window.replyButton.isVisible()  # the reply moved on: no second press for the same refusal
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 1)  # and the board shows it at once
+
+
+def test_file_it_anyway_pressed_for_a_link_already_in_the_line_uses_the_add_boxs_words(make, qtbot, box, line):
+    window = make()
+    line.add("https://youtu.be/abc123", "")
+    box.reply(deleted_reply())
+    wait_for(qtbot, lambda: window.replyButton.isVisible())
+    qtbot.mouseClick(window.replyButton, Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Already waiting as number 1: https://youtu.be/abc123"
+    assert len(line.snapshot().waiting) == 1 and line.snapshot().waiting[0].again == 1
+
+
+def test_a_refusal_is_not_lost_to_plain_replies_that_arrive_in_the_same_poll(make, qtbot, box, line):
+    window = make()
+    window._timer.stop()  # both replies are there when the one poll looks
+    box.reply(deleted_reply("https://youtu.be/abc123", "n8n"))
+    box.say("commit: something was left out of the batch.")
+    window._poll()
+    assert window.replyLine.text() == f"› {DELETED_REPLY}" and window.replyButton.text() == "File it anyway"
+    assert window.replyButton.isVisible()
+    qtbot.mouseClick(window.replyButton, Qt.MouseButton.LeftButton)  # and it still works
+    assert line.snapshot().waiting[0].again == 1
+
+
+def test_a_later_refusal_in_the_same_poll_wins_over_an_earlier_one_and_plain_replies_after_it(make, qtbot, box):
+    window = make()
+    window._timer.stop()
+    box.reply(deleted_reply("https://youtu.be/first", ""))
+    box.reply(deleted_reply("https://youtu.be/second", ""))
+    box.say("Backup up to date.")
+    window._poll()
+    assert window._reply_again == ("https://youtu.be/second", "")
+
+
+def test_plain_replies_in_one_poll_still_show_the_last(make, qtbot, box):
+    window = make()
+    window._timer.stop()
+    box.say("one")
+    box.say("two")
+    window._poll()
+    assert window.replyLine.text() == "› two"
+
+
+def test_a_plain_reply_in_a_later_poll_replaces_the_refusal_as_before(make, qtbot, box):
+    window = make()
+    window._timer.stop()
+    box.reply(deleted_reply())
+    window._poll()
+    box.say("Backup up to date.")
+    window._poll()
+    assert window.replyLine.text() == "› Backup up to date." and not window.replyButton.isVisible()
+
+
+def test_a_later_reply_takes_the_button_away_and_open_note_comes_back_after_it(make, qtbot, box, opened):
+    window = make()
+    box.reply(deleted_reply())
+    wait_for(qtbot, lambda: window.replyButton.text() == "File it anyway")
+    box.say("Added as number 3.")
+    wait_for(qtbot, lambda: not window.replyButton.isVisible())
+    note = Path("C:/notes/tiktok/2026-11-19-a.md")
+    box.reply(Reply("plain", "Already filed: A title (TikTok)", note))
+    wait_for(qtbot, lambda: window.replyButton.isVisible() and window.replyButton.text() == "Open note")
+    qtbot.mouseClick(window.replyButton, Qt.MouseButton.LeftButton)
+    assert opened == [note]  # Open note still opens the note, and File it anyway did nothing to the line
+
+
+def test_the_buttons_label_and_the_refusal_are_plain_text(make, qtbot, box):
+    window = make()
+    box.reply(Reply("plain", f"You deleted this on 3 Nov: {HOSTILE} (YouTube).", again=("https://a", "")))
+    wait_for(qtbot, lambda: window.replyButton.isVisible())
+    assert HOSTILE in window.replyLine.text() and window.replyLine.textFormat() == Qt.TextFormat.PlainText
+    assert window.replyButton.text() == "File it anyway"
+
+
+def test_a_note_deleted_by_hand_is_an_info_row_that_stays_until_the_scan_stops_finding_it(make, qtbot, box):
+    window = make()
+    box.set_hand_changes(_hand(deleted=[HAND_NOTE]))
+    wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
+    frame = notice_frame(window, "hand_deleted")
+    assert frame.objectName() == "noticeRow" and frame.property("level") == "INFO"
+    assert label(frame, "noticeTag").text() == "INFO" and label(frame, "noticeTitle").text() == "Deleted by hand."
+    assert label(frame, "noticeText").text() == ("1 transcript was deleted by hand: ask Claude to finish deleting it. "
+                                                 "This stays until a session does.")
+    assert notice_button(window, "hand_deleted", "noticeFix").text() == "What this means"
+    assert frame.findChildren(QPushButton) == [notice_button(window, "hand_deleted", "noticeFix")]  # nothing to dismiss
+    box.set_hand_changes(_hand(deleted=[HAND_NOTE, "tiktok/2026-11-02-b-2.md"]))
+    wait_for(qtbot, lambda: label(notice_frame(window, "hand_deleted"), "noticeText").text().startswith("2 transcripts"))
+    box.set_hand_changes(_hand())  # a session committed the deletion
+    wait_for(qtbot, lambda: "hand_deleted" not in window.notices.keys())
+    assert not window.notices.isVisible()
+
+
+def test_what_this_means_answers_on_the_reply_line(make, qtbot, box):
+    window = make()
+    box.set_hand_changes(_hand(deleted=[HAND_NOTE]))
+    wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
+    qtbot.mouseClick(notice_button(window, "hand_deleted", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == ('› A note is missing from the folder but still in its history. Ask Claude '
+                                       '"finish deleting it"; Claude saves the deletion and adds it to the deleted list.')
+    assert "hand_deleted" in window.notices.keys()  # explaining is not dismissing
+
+
+def test_changed_notes_are_stacked_boxes_one_per_note_with_open_note(make, qtbot, box, opened, repo):
+    window = make()
+    box.set_hand_changes(_hand(changed=[(HAND_NOTE, HAND_TITLE), ("tiktok/2026-11-02-b-2.md", "Another")]))
+    key = f"hand_changed:{HAND_NOTE}"
+    wait_for(qtbot, lambda: key in window.notices.keys())
+    frame = notice_frame(window, key)
+    assert frame.objectName() == "notice" and frame.property("level") == "INFO"
+    assert label(frame, "noticeTag").text() == "INFO" and label(frame, "noticeTitle").text() == "Left for you."
+    assert label(frame, "noticeText").text() == (
+        f'"{HAND_TITLE}" was changed after it was filed, so the tool didn\'t save it to the backup. Your change stays '
+        "as you made it; ask Claude to save it. This stays until it is saved.")
+    assert notice_button(window, key, "noticeOther").text() == "Open note"
+    assert frame.findChild(QPushButton, "noticeFix") is None and frame.findChild(QPushButton, "noticeHow") is None
+    assert "hand_changed:tiktok/2026-11-02-b-2.md" in window.notices.keys()
+    qtbot.mouseClick(notice_button(window, key, "noticeOther"), Qt.MouseButton.LeftButton)
+    assert opened == [repo / HAND_NOTE]
+
+
+def test_a_changed_note_notice_goes_when_the_scan_no_longer_finds_it_and_the_others_stay(make, qtbot, box):
+    window = make()
+    box.set_hand_changes(_hand(deleted=[HAND_NOTE], changed=[(HAND_NOTE, HAND_TITLE), ("x/2026-11-02-c-3.md", "C")]))
+    wait_for(qtbot, lambda: len([k for k in window.notices.keys() if k.startswith("hand_")]) == 3)
+    box.set_hand_changes(_hand(deleted=[HAND_NOTE], changed=[("x/2026-11-02-c-3.md", "C")]))
+    wait_for(qtbot, lambda: f"hand_changed:{HAND_NOTE}" not in window.notices.keys())
+    assert sorted(window.notices.keys()) == ["hand_changed:x/2026-11-02-c-3.md", "hand_deleted"]
+    box.set_hand_changes(_hand())
+    wait_for(qtbot, lambda: window.notices.keys() == [])
+
+
+def test_a_title_with_markup_in_a_changed_note_notice_is_shown_as_the_characters(make, qtbot, box):
+    window = make()
+    box.set_hand_changes(_hand(changed=[(HAND_NOTE, HOSTILE)]))
+    wait_for(qtbot, lambda: f"hand_changed:{HAND_NOTE}" in window.notices.keys())
+    text = label(notice_frame(window, f"hand_changed:{HAND_NOTE}"), "noticeText")
+    assert text.textFormat() == Qt.TextFormat.PlainText and text.text().startswith(f'"{HOSTILE}" was changed')
+
+
+def test_a_scan_that_failed_leaves_the_hand_notices_standing(make, qtbot, box):
+    from study_transcriber.commit import HandChanges
+
+    window = make()
+    box.set_hand_changes(_hand(deleted=[HAND_NOTE]))
+    wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
+    box.set_hand_changes(HandChanges((), (), "git status failed"))
+    qtbot.wait(120)  # several polls
+    assert "hand_deleted" in window.notices.keys()
+
+
+def test_the_open_note_button_never_opens_a_path_outside_the_repo(make, qtbot, opened):
+    from study_transcriber import notices as notice_words
+
+    window = make()
+    for rel in ("../outside.md", "youtube/../../outside.md", "C:/Windows/x.md", "/x.md", "youtube\\..\\x.md", ""):
+        window._notice_action(notice_words.hand_changed_notice(rel, "x"), "open_hand_note")
+    assert opened == []
+    window._notice_action(notice_words.hand_changed_notice(HAND_NOTE, "x"), "open_hand_note")
+    assert opened == [window._repo / HAND_NOTE]
+
+
+def test_an_unreadable_deleted_list_is_an_info_row_that_clears_when_it_reads_again(make, qtbot, box):
+    window = make()
+    box.set_deleted_list_problem("not a list")
+    wait_for(qtbot, lambda: "deleted_list" in window.notices.keys())
+    frame = notice_frame(window, "deleted_list")
+    assert frame.objectName() == "noticeRow" and label(frame, "noticeTag").text() == "INFO"
+    assert label(frame, "noticeText").text() == ("deleted.json in the transcripts folder can't be read, so deleted "
+                                                 "videos are not being refused. Ask Claude to fix it.")
+    assert frame.findChildren(QPushButton) == []
+    box.set_deleted_list_problem(None)
+    wait_for(qtbot, lambda: "deleted_list" not in window.notices.keys())
+
+
+def test_hand_notices_do_not_count_as_needing_you_and_leave_other_notices_alone(make, qtbot, box, line):
+    from study_transcriber import notices as notice_words
+
+    window = make()
+    window.notices.set("stuck", notice_words.stuck_notice())
+    box.set_hand_changes(_hand(deleted=[HAND_NOTE], changed=[(HAND_NOTE, HAND_TITLE)]))
+    wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
+    assert window.notices.count("INFO") == 2 and window.notices.count("ERROR") == 1
+    box.set_hand_changes(_hand())
+    wait_for(qtbot, lambda: window.notices.keys() == ["stuck"])  # the stuck run's notice is not the scan's to clear
+
+
+def test_hand_notices_stack_under_the_reply_line_and_never_move_the_add_box(make, qtbot, box):
+    window = make()
+    QApplication.processEvents()
+    top = window.addBox.mapTo(window, QPoint(0, 0)).y()
+    box.set_hand_changes(_hand(deleted=[HAND_NOTE], changed=[(HAND_NOTE, HAND_TITLE)]))
+    box.set_deleted_list_problem("not a list")
+    wait_for(qtbot, lambda: len(window.notices.keys()) == 3)
+    assert window.addBox.mapTo(window, QPoint(0, 0)).y() == top
+    assert shown_keys(window) == [f"hand_changed:{HAND_NOTE}", "hand_deleted", "deleted_list"]  # boxes, then rows
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_task12_screenshots_in_both_themes(qtbot, qapp, tmp_path, box, clock, wall, mode):
+    """Grab the window's own widget (``QWidget.grab``) in each new state; into ``T12_SHOTS`` when that names a folder,
+    else into the test's own folder. Each picture must show the window: not blank, and the notice must be drawn."""
+    folder = Path(os.environ["T12_SHOTS"]) if os.environ.get("T12_SHOTS") else tmp_path
+    folder.mkdir(parents=True, exist_ok=True)
+    theme.apply(qapp, mode)
+    states = {
+        "refusal": lambda w, b: b.reply(deleted_reply()),
+        "deleted-by-hand": lambda w, b: b.set_hand_changes(_hand(deleted=[HAND_NOTE])),
+        "left-for-you": lambda w, b: b.set_hand_changes(_hand(changed=[(HAND_NOTE, HAND_TITLE)])),
+        "list-unreadable": lambda w, b: b.set_deleted_list_problem("not a list"),
+        "all-three": lambda w, b: (b.set_hand_changes(_hand(deleted=[HAND_NOTE], changed=[(HAND_NOTE, HAND_TITLE)])),
+                                   b.set_deleted_list_problem("not a list")),
+    }
+    plain = None
+    for name, arrange in states.items():
+        fake = FakeLine()
+        _fill_board(fake)
+        shot_box = ProgressBox()
+        window = MainWindow(fake, shot_box, [], False, lambda target: None, tmp_path / "home", tmp_path / "transcripts",
+                            lambda: ["python"], clock=clock, wall=wall, poll_ms=3_600_000)
+        qtbot.addWidget(window)
+        window.show()
+        window.resize(1040, 760)
+        arrange(window, shot_box)
+        window._poll()
+        QApplication.processEvents()
+        image = window.grab().toImage()
+        path = folder / f"task12-{mode}-{name}.png"
+        assert image.save(str(path)), path
+        assert path.stat().st_size > 5000 and (image.width(), image.height()) == (1040, 760)
+        if name != "refusal":
+            assert window.notices.isVisible() and window.notices.keys()
+        if name == "refusal":
+            assert window.replyButton.isVisible()
+            plain = image
+        window.close()
+    assert plain is not None
+
+
+NARROW_WIDTH = 440
+
+
+def _inside_the_window(window, widget) -> bool:
+    top_left = widget.mapTo(window, QPoint(0, 0))
+    return (widget.isVisible() and top_left.x() >= 0 and top_left.y() >= 0
+            and top_left.x() + widget.width() <= window.width() and top_left.y() + widget.height() <= window.height())
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_task12_screenshots_at_the_narrow_width_with_every_button_inside_the_window(qtbot, qapp, tmp_path, clock, wall,
+                                                                                    mode):
+    """The same states as the wide pictures at about 440 px (the narrow layout): grabbed from the widget, the reply
+    line's button and every notice's button visible and wholly inside the window, and each notice and its words too
+    (no clipped notice)."""
+    folder = Path(os.environ["T12_SHOTS"]) if os.environ.get("T12_SHOTS") else tmp_path
+    folder.mkdir(parents=True, exist_ok=True)
+    theme.apply(qapp, mode)
+    states = {
+        "refusal": lambda b: b.reply(deleted_reply()),
+        "deleted-by-hand": lambda b: b.set_hand_changes(_hand(deleted=[HAND_NOTE])),
+        "left-for-you": lambda b: b.set_hand_changes(_hand(changed=[(HAND_NOTE, HAND_TITLE)])),
+        "list-unreadable": lambda b: b.set_deleted_list_problem("not a list"),
+        "all-three": lambda b: (b.set_hand_changes(_hand(deleted=[HAND_NOTE], changed=[(HAND_NOTE, HAND_TITLE)])),
+                                b.set_deleted_list_problem("not a list")),
+    }
+    buttons_checked = 0
+    for name, arrange in states.items():
+        fake = FakeLine()
+        _fill_board(fake)
+        shot_box = ProgressBox()
+        window = MainWindow(fake, shot_box, [], False, lambda target: None, tmp_path / "home", tmp_path / "transcripts",
+                            lambda: ["python"], clock=clock, wall=wall, poll_ms=3_600_000)
+        qtbot.addWidget(window)
+        window.show()
+        window.resize(NARROW_WIDTH, 760)
+        arrange(shot_box)
+        window._poll()
+        QApplication.processEvents()
+        image = window.grab().toImage()
+        path = folder / f"task12-narrow-{mode}-{name}.png"
+        assert image.save(str(path)), path
+        assert (image.width(), image.height()) == (NARROW_WIDTH, 760) and path.stat().st_size > 5000
+        if name == "refusal":
+            buttons = [window.replyButton]
+        else:
+            assert window.notices.isVisible() and window.notices.keys()
+            buttons = [b for b in window.notices.findChildren(QPushButton) if b.isVisible()]
+            assert buttons or name == "list-unreadable"  # that notice has no button
+        for button in buttons:
+            assert _inside_the_window(window, button), (name, button.text())
+            buttons_checked += 1
+        for frame in (f for f in window.notices.findChildren(QFrame) if f.property("noticeKey")):
+            assert _inside_the_window(window, frame), (name, frame.property("noticeKey"))
+            for words in frame.findChildren(QLabel):
+                assert _inside_the_window(window, words), (name, words.text())
+        window.close()
+    assert buttons_checked == 1 + 1 + 1 + 2  # the refusal's, What this means, Open note, then both in the last state

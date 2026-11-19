@@ -291,3 +291,45 @@ def startup_notices(settings_error: str | None, blocking: list[str], warnings: l
                              "Save it, then press Check again."), other=True))
     found += [_blocking_notice(text, i) for i, text in enumerate(blocking)]
     return found
+
+
+# ---- notes deleted or changed by hand, and a deleted list that cannot be read (Task 12) ------------------------------
+# All INFO, none dismissible: each stays until the next look no longer finds what it names (a session committed it).
+
+HAND_DELETED_HELP = ('A note is missing from the folder but still in its history. Ask Claude "finish deleting it"; '
+                     "Claude saves the deletion and adds it to the deleted list.")
+_HAND_CHANGED = "hand_changed:"
+
+
+def hand_deleted_notice(count: int) -> Notice:
+    """One row for every note deleted by hand; its button explains what to do (the fix is Claude's, not the tool's)."""
+    if count == 1:
+        text = ("1 transcript was deleted by hand: ask Claude to finish deleting it. This stays until a session does.")
+    else:
+        text = (f"{count} transcripts were deleted by hand: ask Claude to finish deleting them. This stays until a "
+                "session does.")
+    return Notice("INFO", "hand_deleted", text, "What this means", "hand_deleted_help", title="Deleted by hand")
+
+
+def hand_changed_notice(rel: str, title: str) -> Notice:
+    """One box for a note changed after it was filed. ``title`` is the note's own words, shown as plain text. The box
+    is the stacked form: its one button (Open note) is the neutral one, not the accent one."""
+    text = (f'"{title}" was changed after it was filed, so the tool didn\'t save it to the backup. Your change stays as '
+            "you made it; ask Claude to save it. This stays until it is saved.")
+    return Notice("INFO", f"{_HAND_CHANGED}{rel}", text, title="Left for you", other_label="Open note",
+                  other="open_hand_note")
+
+
+def deleted_list_notice() -> Notice:
+    return Notice("INFO", "deleted_list", "deleted.json in the transcripts folder can't be read, so deleted videos are "
+                  "not being refused. Ask Claude to fix it.")
+
+
+def is_hand_key(key: str) -> bool:
+    """Whether a notice key is one of these (the ones the next look may take away again)."""
+    return key in ("hand_deleted", "deleted_list") or key.startswith(_HAND_CHANGED)
+
+
+def hand_rel(notice: Notice) -> str:
+    """The note's path a ``hand_changed`` notice names (its key after the prefix)."""
+    return notice.key.removeprefix(_HAND_CHANGED)

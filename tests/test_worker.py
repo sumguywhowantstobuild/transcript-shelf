@@ -933,10 +933,13 @@ def test_edited_note_not_sent_and_the_session_is_told(ctx, line, repo, said):
     path.write_bytes(b"as filed\n")
     line.outbox_add(NOTE, sha_of(path))
     path.write_bytes(b"as a session edited it\n")
-    finish = run_worker(ctx)
-    wait_for(lambda: line.outbox_pending() == [] and bool(said))
+    seen = []
+    finish = run_worker(replace(ctx, on_hand_changes=seen.append))
+    wait_for(lambda: line.outbox_pending() == [] and bool(seen))
     finish()
-    assert subjects(repo) == ["first"] and NOTE in said[0] and "left for the session that edited it" in said[0]
+    # Task 12: the "Left for you" notice carries it, so there is no second message on the reply line
+    assert subjects(repo) == ["first"] and said == []
+    assert seen[-1].changed == ((NOTE, NOTE.split("/")[1]),)
 
 
 def in_sync(repo, bare) -> bool:

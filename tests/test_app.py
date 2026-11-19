@@ -334,6 +334,18 @@ def test_the_worker_reports_through_the_box_the_window_reads(start, qapp):
     assert ctx.wants_backup() is True and ctx.wants_backup() is False
 
 
+def test_the_worker_hands_the_hand_changes_and_the_deleted_lists_state_to_the_box(start, qapp):
+    from study_transcriber.commit import HandChanges
+
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    box, ctx = start.window.box, start.ctx
+    assert box.hand_changes() is None and box.deleted_list_problem() is False
+    found = HandChanges(("youtube/a.md",), (("tiktok/b.md", "B"),), None)
+    ctx.on_hand_changes(found)
+    ctx.on_deleted_list("not a list")
+    assert box.hand_changes() == found and box.deleted_list_problem() is True
+
+
 # -- what happened since last time, and Check again ------------------------------------------------------------
 
 
