@@ -229,3 +229,23 @@ def test_numbered_commands_match_an_independent_rule_for_many_inputs():
         start = time.perf_counter()
         parse_line(text)
         assert time.perf_counter() - start < 0.5
+
+
+@pytest.mark.parametrize("text, topic", [
+    ("https://x/1 again", ""), ("https://x/1 AGAIN", ""), ("https://x/1  again  motion, n8n", "motion, n8n"),
+    ("https://x/1\tagain\tai", "ai"),
+])
+def test_again_after_the_link_marks_the_entry(text, topic):
+    assert parse_line(text) == Entry("https://x/1", topic, again=True)
+
+
+@pytest.mark.parametrize("text, topic", [
+    ("https://x/1 again-and-again", "again-and-again"), ("https://x/1 motion again", "motion again"),
+    ("https://x/1 agains", "agains"), ("https://x/1", ""),
+])
+def test_again_only_counts_as_the_whole_word_right_after_the_link(text, topic):
+    assert parse_line(text) == Entry("https://x/1", topic)
+
+
+def test_again_then_a_bad_topic_is_still_refused():
+    assert parse_line("https://x/1 again -x") == Refusal("https://x/1 again -x", "the topic starts with a dash")

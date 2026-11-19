@@ -98,12 +98,24 @@ class FakeLine:
 
     # -- the protocol --
 
-    def add(self, url: str, topic: str) -> str:
+    def add(self, url: str, topic: str, *, source: str = "paste", file_path: str | None = None,
+            file_id: str | None = None, again: bool = False) -> str:
         with self._lock:
-            for item in self.items.values():
-                if item.url == url:
-                    return "needs you" if item.state == "failed" else "already in the line"
-            self._new(url, topic)
+            self.calls.append(("add", url, topic, source, file_path, file_id, again))
+            if file_path is None:
+                for item in list(self.items.values()):
+                    if item.url != url or item.file_path is not None:
+                        continue
+                    if not again:
+                        return "needs you" if item.state == "failed" else "already in the line"
+                    if item.state != "failed":
+                        self.items[item.id] = self._with(item, again=1)
+                        return "already in the line"
+                    self.items[item.id] = self._with(item, state="waiting", step="", message="", interrupted=0,
+                                                     again=1, topic=topic or item.topic)
+                    self.queue.append(item.id)
+                    return "added"
+            self._new(url, topic, source=source, file_path=file_path, file_id=file_id, again=int(again))
             return "added"
 
     def next(self):
@@ -156,13 +168,14 @@ class FakeLine:
             self.queue.remove(id)
             return item
 
-    def retry(self, id: int) -> bool:
+    def retry(self, id: int, again: bool = False) -> bool:
         with self._lock:
             self.calls.append(("retry", id))
             item = self.items.get(id)
             if item is None or item.state != "failed":
                 return False
-            self.items[id] = self._with(item, state="waiting", step="", message="", interrupted=0)
+            self.items[id] = self._with(item, state="waiting", step="", message="", interrupted=0,
+                                        again=1 if again else item.again)
             self.queue.append(id)
             return True
 

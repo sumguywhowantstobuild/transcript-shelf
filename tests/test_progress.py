@@ -822,3 +822,19 @@ def test_the_post_route_survives_a_byte_count_or_a_position_arriving_late():
     box.set_bytes(5)
     box.set_progress(1.0, 2.0)
     assert box.get() == Progress("details", 1.0, None, route="post")
+
+
+def test_link_typed_with_again_goes_back_from_needs_you_marked_again():
+    line = new_line()
+    item = line.seed_failed("https://a", "deleted", "You deleted this on 3 Nov: A talk")
+    reply, _ = add_reply("https://a again ai", line, False, "")
+    assert reply == Reply("plain", "Added as number 1, tags: ai. Its title shows once the download starts.")
+    [back] = line.snapshot().waiting
+    assert (back.id, back.again, back.topic) == (item.id, 1, "ai")
+
+
+def test_again_without_a_topic_names_the_tags_the_link_kept():
+    line = new_line()
+    line.seed_failed("https://a", "deleted", "x", topic="motion, n8n")
+    reply, _ = add_reply("https://a again", line, False, "")
+    assert reply == Reply("plain", "Added as number 1, tags: motion, n8n. Its title shows once the download starts.")

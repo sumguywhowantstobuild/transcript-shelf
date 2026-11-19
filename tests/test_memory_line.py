@@ -368,3 +368,91 @@ def test_meta_keeps_text_by_key(line):
     line.meta_set("last_opened_at", "999")
     assert line.meta_get("last_opened_at") == "999" and line.meta_get("closed_cleanly") == "1"
     assert line.meta_get("never-set") is None
+
+
+# ---- round 6's shared change: adding a file item, and "again" (Tasks 10 and 12 build on these) ----------------------
+
+def test_add_file_item_keeps_its_fields_and_is_never_a_repeat(line):
+    assert line.add("", "", source="file", file_path="C:/v/a.mp4", file_id="file-0123456789ab") == "added"
+    assert line.add("", "", source="file", file_path="C:/v/a.mp4", file_id="file-ba9876543210") == "added"
+    first, second = line.snapshot().waiting
+    assert (first.source, first.file_path, first.file_id, first.again) == ("file", "C:/v/a.mp4", "file-0123456789ab", 0)
+    assert second.file_id == "file-ba9876543210"
+
+
+def test_a_link_and_a_file_item_with_that_link_do_not_block_each_other(line):
+    assert line.add("https://a", "") == "added"
+    assert line.add("https://a", "", source="file", file_path="C:/v/a.mp4", file_id="file-0123456789ab") == "added"
+    assert line.add("https://a", "") == "already in the line"  # the plain link matches the plain link only
+    assert [(i.url, i.file_path) for i in line.snapshot().waiting] == [("https://a", None), ("https://a", "C:/v/a.mp4")]
+
+
+def test_a_file_item_added_first_never_blocks_its_link(line):
+    line.add("https://a", "", source="file", file_path="C:/v/a.mp4", file_id="file-0123456789ab")
+    assert line.add("https://a", "") == "added"  # the waiting file item does not count as the link
+    file_item = line.snapshot().waiting[0]
+    taken = line.next(); assert taken.id == file_item.id
+    line.fail(taken.id, "transcribe", "That file can't be read as video or audio.")
+    assert line.add("https://a", "") == "already in the line"  # the plain link row, not "needs you" for the file
+    assert line.add("https://a", "", again=True) == "already in the line"
+    snap = line.snapshot()
+    assert [(i.file_path, i.again) for i in snap.failed] == [("C:/v/a.mp4", 0)]  # the failed file row is untouched
+    assert [(i.file_path, i.again) for i in snap.waiting] == [(None, 1)]
+
+
+def test_again_over_a_failed_file_row_adds_a_new_link(line):
+    line.add("https://a", "", source="file", file_path="C:/v/a.mp4", file_id="file-0123456789ab")
+    taken = line.next(); line.fail(taken.id, "transcribe", "x")
+    assert line.add("https://a", "t", again=True) == "added"
+    snap = line.snapshot()
+    assert [(i.id, i.file_path) for i in snap.failed] == [(taken.id, "C:/v/a.mp4")]
+    assert [(i.url, i.file_path, i.again) for i in snap.waiting] == [("https://a", None, 1)]
+
+
+def test_add_again_marks_a_running_link(line):
+    line.add("https://a", ""); running = line.next()
+    assert line.add("https://a", "", again=True) == "already in the line"
+    assert line.snapshot().current.id == running.id and line.snapshot().current.again == 1
+
+
+def test_retry_with_again_on_a_row_that_has_not_failed_changes_nothing(line):
+    line.add("https://a", "")
+    waiting = line.snapshot().waiting[0]
+    assert line.retry(waiting.id, again=True) is False
+    assert line.snapshot().waiting[0].again == 0
+
+
+def test_add_again_puts_a_failed_link_back_marked_again(line):
+    line.add("https://a", "old"); item = line.next(); line.fail(item.id, "deleted", "You deleted this")
+    assert line.add("https://a", "") == "needs you"  # without "again" it stays under Needs you
+    assert line.add("https://a", "new topic", again=True) == "added"
+    snap = line.snapshot()
+    assert snap.failed == []
+    [back] = snap.waiting
+    assert (back.id, back.again, back.step, back.message, back.topic) == (item.id, 1, "", "", "new topic")
+
+
+def test_add_again_without_a_topic_keeps_the_old_one(line):
+    line.add("https://a", "kept"); item = line.next(); line.fail(item.id, "deleted", "x")
+    assert line.add("https://a", "", again=True) == "added"
+    assert line.snapshot().waiting[0].topic == "kept"
+
+
+def test_add_again_marks_a_waiting_link(line):
+    line.add("https://a", "")
+    assert line.add("https://a", "", again=True) == "already in the line"
+    assert line.snapshot().waiting[0].again == 1
+
+
+def test_add_again_new_link_is_marked(line):
+    assert line.add("https://a", "x", again=True) == "added"
+    assert line.snapshot().waiting[0].again == 1
+
+
+def test_retry_with_again_marks_it_and_plain_retry_does_not(line):
+    line.add("https://a", ""); line.add("https://b", "")
+    a = line.next(); line.fail(a.id, "deleted", "x")
+    b = line.next(); line.fail(b.id, "download", "y")
+    assert line.retry(a.id, again=True) is True
+    assert line.retry(b.id) is True
+    assert [(i.url, i.again) for i in line.snapshot().waiting] == [("https://a", 1), ("https://b", 0)]

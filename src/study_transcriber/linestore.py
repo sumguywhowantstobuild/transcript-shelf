@@ -224,14 +224,25 @@ class LineStore:
 
     # -- the Line protocol -------------------------------------------------------
 
-    def add(self, url: str, topic: str) -> str:
+    def add(self, url: str, topic: str, *, source: str = "paste", file_path: str | None = None,
+            file_id: str | None = None, again: bool = False) -> str:
         with self._write() as c:
-            row = c.execute("SELECT id, state FROM links WHERE url = ? AND state != ? ORDER BY id LIMIT 1",
-                            (url, DONE)).fetchone()
-            if row is not None:
-                return "needs you" if row[1] == FAILED else "already in the line"
-            c.execute("INSERT INTO links (url, topic, state, added_at) VALUES (?, ?, ?, ?)",
-                      (url, topic, WAITING, self._stamp(c)))
+            if file_path is None:  # a file item is always added; a link matches only a link row
+                row = c.execute("SELECT id, state FROM links WHERE url = ? AND state != ? AND file_path IS NULL "
+                                "ORDER BY id LIMIT 1", (url, DONE)).fetchone()
+                if row is not None:
+                    if not again:
+                        return "needs you" if row[1] == FAILED else "already in the line"
+                    c.execute("UPDATE links SET again = 1 WHERE id = ?", (row[0],))
+                    if row[1] != FAILED:
+                        return "already in the line"
+                    if topic:
+                        c.execute("UPDATE links SET topic = ? WHERE id = ?", (topic, row[0]))
+                    self._requeue(c, [row[0]])
+                    return "added"
+            c.execute("INSERT INTO links (url, topic, state, added_at, source, file_path, file_id, again) "
+                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      (url, topic, WAITING, self._stamp(c), source, file_path, file_id, int(again)))
             return "added"
 
     def next(self) -> Item | None:
@@ -284,11 +295,14 @@ class LineStore:
             c.execute("DELETE FROM links WHERE id = ?", (id,))
             return Item(*row)
 
-    def retry(self, id: int) -> bool:
-        """Put a failed row at the back of the line; False, with nothing changed, for any other state or id."""
+    def retry(self, id: int, again: bool = False) -> bool:
+        """Put a failed row at the back of the line (``again`` marks it); False, with nothing changed, for any other
+        state or id."""
         with self._write() as c:
             if c.execute("SELECT 1 FROM links WHERE id = ? AND state = ?", (id, FAILED)).fetchone() is None:
                 return False
+            if again:
+                c.execute("UPDATE links SET again = 1 WHERE id = ?", (id,))
             self._requeue(c, [id])
             return True
 

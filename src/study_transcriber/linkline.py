@@ -28,6 +28,7 @@ _NUMBER_REASON = "type {} and the number shown beside the link"
 class Entry:
     url: str
     topic: str
+    again: bool = False  # ``<link> again [topic]``: file it even if it was deleted or needs you
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,12 @@ def parse_line(text: str) -> Entry | Refusal | Command | None:
     rest = parts[1] if len(parts) > 1 else ""
     if not valid_link(url):
         return Refusal(stripped, "not a link")
+    # "again" as the whole first word after the link marks the entry; the rest is the topic.
+    again = False
+    words = rest.split(maxsplit=1)
+    if words and words[0].lower() == "again":
+        again = True
+        rest = words[1] if len(words) > 1 else ""
     topic = normalise_topic(rest)
     # The text after the link is a list of subjects split on commas; each part is checked on its own.
     for part in topic.split(","):
@@ -85,7 +92,7 @@ def parse_line(text: str) -> Entry | Refusal | Command | None:
             return Refusal(stripped, "the topic starts with a dash")
         if "://" in part:
             return Refusal(stripped, "the topic looks like a link")
-    return Entry(url, topic)
+    return Entry(url, topic, again)
 
 
 def tags_from_text(text: str) -> list[str]:

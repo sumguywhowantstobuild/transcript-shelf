@@ -34,6 +34,19 @@ def test_waiting_links_survive_reopen(db):
     second.close()
 
 
+def test_file_fields_and_again_survive_reopen(db):
+    first = LineStore(db)
+    first.add("", "t", source="file", file_path="C:/v/a b.mp4", file_id="file-0123456789ab")
+    first.add("https://a", "", again=True)
+    first.close()
+    second = LineStore(db)
+    file_item, link = second.snapshot().waiting
+    assert (file_item.source, file_item.file_path, file_item.file_id, file_item.again) == (
+        "file", "C:/v/a b.mp4", "file-0123456789ab", 0)
+    assert (link.source, link.file_path, link.again) == ("paste", None, 1)
+    second.close()
+
+
 def test_in_progress_retried_once(db):
     first = LineStore(db)
     first.add("https://a", ""); item = first.next(); first.set_step(item.id, "download")

@@ -58,7 +58,11 @@ class Snapshot:
 
 
 class Line(Protocol):
-    def add(self, url: str, topic: str) -> str: ...  # "added", "already in the line", "needs you"
+    # "added", "already in the line", "needs you". A file item (``file_path`` set) is always added. A link matches
+    # only a link row (never a file item); with ``again`` a failed match goes back in the line marked again (its topic
+    # replaced when one is given) and a waiting or running match is marked again.
+    def add(self, url: str, topic: str, *, source: str = "paste", file_path: str | None = None,
+            file_id: str | None = None, again: bool = False) -> str: ...
     def next(self) -> Item | None: ...  # marks it in_progress, attempts += 1
     def set_step(self, id: int, step: str) -> None: ...
     def set_info(self, id: int, title: str, platform: str) -> None: ...
@@ -67,7 +71,7 @@ class Line(Protocol):
     def set_run_dir(self, id: int, path: str) -> None: ...
     def set_audio(self, id: int, path: str) -> None: ...
     def remove(self, id: int) -> Item | None: ...  # a waiting row only
-    def retry(self, id: int) -> bool: ...  # a failed row only, to the back of the line
+    def retry(self, id: int, again: bool = False) -> bool: ...  # a failed row only, to the back; ``again`` marks it
     def clear(self, id: int) -> Item | None: ...  # a failed row only; its run folder goes too
     def retry_failed(self) -> int: ...
     def clear_failed(self) -> list[Item]: ...
@@ -99,13 +103,21 @@ class MemoryLine:
         self._next_id = 1
         self._done = 0
 
-    def add(self, url: str, topic: str) -> str:
+    def add(self, url: str, topic: str, *, source: str = "paste", file_path: str | None = None,
+            file_id: str | None = None, again: bool = False) -> str:
         with self._lock:
-            for item in self._items.values():
-                if item.url != url:
-                    continue
-                return "needs you" if item.state == FAILED else "already in the line"
-            item = Item(self._next_id, url, topic, WAITING, "", "", None, None, 0, 0)
+            if file_path is None:
+                match = next((i for i in self._items.values() if i.url == url and i.file_path is None), None)
+                if match is not None:
+                    if not again:
+                        return "needs you" if match.state == FAILED else "already in the line"
+                    if match.state != FAILED:
+                        self._items[match.id] = replace(match, again=1)
+                        return "already in the line"
+                    self._requeue(replace(match, again=1, topic=topic or match.topic))
+                    return "added"
+            item = Item(self._next_id, url, topic, WAITING, "", "", None, None, 0, 0, source=source,
+                        file_path=file_path, file_id=file_id, again=int(again))
             self._next_id += 1
             self._items[item.id] = item
             self._queue.append(item.id)
@@ -153,12 +165,12 @@ class MemoryLine:
             self._queue.remove(id)
             return item
 
-    def retry(self, id: int) -> bool:
+    def retry(self, id: int, again: bool = False) -> bool:
         with self._lock:
             item = self._items.get(id)
             if item is None or item.state != FAILED:
                 return False
-            self._requeue(item)
+            self._requeue(replace(item, again=1) if again else item)
             return True
 
     def clear(self, id: int) -> Item | None:

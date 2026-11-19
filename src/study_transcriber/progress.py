@@ -314,15 +314,17 @@ def add_reply(text: str, line: Line, blocked: bool, running_title: str,
             return _number_reply(parsed, line, board, drawn), None
         return (retry_all_reply(line) if parsed.name == "retry" else clear_all_reply(line)), None
     assert isinstance(parsed, Entry)
-    result = line.add(parsed.url, parsed.topic)
+    result = line.add(parsed.url, parsed.topic, again=parsed.again)
     if result == "added":
         number = _place(line, parsed.url)
         if blocked:
             return Reply("plain", f"Added as number {number}. It starts once the problem is fixed."), None
-        tags = tags_from_text(parsed.topic)
+        # The item's own topic: "again" with no topic puts a failed link back with the topic it had.
+        added = next((i for i in line.snapshot().waiting if i.url == parsed.url and i.file_path is None), None)
+        tags = tags_from_text(added.topic if added is not None else parsed.topic)
         tag_words = f", tags: {', '.join(tags)}" if tags else ""
         return Reply("plain", f"Added as number {number}{tag_words}. Its title shows once the download starts."), None
-    if result == "needs you":  # a failed link is not put back by pasting it again; its Retry does that
+    if result == "needs you":  # a failed link pasted again (without "again") is not put back; its Retry does that
         current = _board_now(line.snapshot())
         for number, item in current.failed:
             if item.url == parsed.url:
