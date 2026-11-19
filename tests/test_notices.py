@@ -236,3 +236,65 @@ def test_bad_settings_line_names_the_line():
     assert (found.fix_label, found.fix) == ("Check again", "check_again")
     assert (found.other_label, found.other) == ("Open settings file", "open_settings")
     assert found.note == ERROR_NOTE and found.stacked
+
+
+# -- Task 12: notes deleted or changed by hand, and a deleted list that cannot be read ---------------------------------
+
+
+def test_one_note_deleted_by_hand_is_an_info_row_with_what_this_means():
+    found = notices.hand_deleted_notice(1)
+    assert found == Notice(
+        "INFO", "hand_deleted", "1 transcript was deleted by hand: ask Claude to finish deleting it. This stays until "
+        "a session does.", "What this means", "hand_deleted_help", title="Deleted by hand")
+    assert not found.stacked  # the one-row form, as drawn
+
+
+def test_several_notes_deleted_by_hand_say_so_in_the_plural():
+    found = notices.hand_deleted_notice(3)
+    assert found.text == ("3 transcripts were deleted by hand: ask Claude to finish deleting them. This stays until a "
+                          "session does.")
+    assert (found.key, found.fix) == ("hand_deleted", "hand_deleted_help")
+
+
+def test_what_the_deleted_by_hand_button_explains():
+    assert notices.HAND_DELETED_HELP == (
+        'A note is missing from the folder but still in its history. Ask Claude "finish deleting it"; Claude saves the '
+        "deletion and adds it to the deleted list.")
+
+
+def test_a_note_changed_by_hand_is_an_info_box_with_open_note_and_no_other_button():
+    found = notices.hand_changed_notice("youtube/2026-11-02-a-1.md", "n8n error handling in 10 minutes")
+    assert found == Notice(
+        "INFO", "hand_changed:youtube/2026-11-02-a-1.md", '"n8n error handling in 10 minutes" was changed after it was '
+        "filed, so the tool didn't save it to the backup. Your change stays as you made it; ask Claude to save it. This "
+        "stays until it is saved.", title="Left for you", other_label="Open note", other="open_hand_note")
+    assert found.stacked and not found.fix_label and not found.steps  # the stacked form; nothing to dismiss
+
+
+def test_each_changed_note_has_its_own_key():
+    assert notices.hand_changed_notice("a/x.md", "A").key != notices.hand_changed_notice("b/x.md", "A").key
+
+
+def test_a_titles_own_quotes_and_markup_stay_in_the_text_as_they_are():
+    found = notices.hand_changed_notice("x/2026-11-02-a-1.md", 'He said "hi" <b>')
+    assert found.text.startswith('"He said "hi" <b>" was changed')
+
+
+def test_an_unreadable_deleted_list_is_an_info_row_with_no_button():
+    found = notices.deleted_list_notice()
+    assert found == Notice(
+        "INFO", "deleted_list", "deleted.json in the transcripts folder can't be read, so deleted videos are not being "
+        "refused. Ask Claude to fix it.")
+    assert not found.stacked and not found.fix_label
+
+
+def test_none_of_the_hand_notices_can_be_dismissed():
+    for found in (notices.hand_deleted_notice(1), notices.hand_changed_notice("a/x.md", "A"),
+                  notices.deleted_list_notice()):
+        assert found.level == "INFO" and "dismiss" not in (found.fix, found.other)
+
+
+def test_the_hand_notice_keys_are_recognised_as_the_hand_ones():
+    assert notices.is_hand_key("hand_deleted") and notices.is_hand_key("deleted_list")
+    assert notices.is_hand_key("hand_changed:youtube/a.md")
+    assert not any(notices.is_hand_key(k) for k in ("backup", "stuck", "info:0", "check:ffmpeg", "hand_changedx"))

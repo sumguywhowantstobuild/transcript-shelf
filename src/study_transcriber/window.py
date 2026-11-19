@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from study_transcriber import notices as notice_words
 from study_transcriber import progress, theme, ui
+from study_transcriber.commit import is_note_path
 from study_transcriber.line import Line
 from study_transcriber.notices import LastOpen, Notice, Recheck
 from study_transcriber.progress import ProgressBox, Reply
@@ -673,6 +674,7 @@ class MainWindow(QMainWindow):
         self._clock = clock
         self._wall = wall
         self._reply_note: Path | None = None
+        self._reply_again: tuple[str, str] | None = None
         self._now_tip = ""
         self._filed_key: list | None = None
 
@@ -779,8 +781,9 @@ class MainWindow(QMainWindow):
         row.setSpacing(10)
         self.replyLine = _ElidedLabel("replyLine", theme.mono(12))
         self.replyLine.setProperty("kind", "plain")
+        # One action button for the line: Open note, or File it anyway on a deleted video's refusal (``show_reply``).
         self.replyButton = _outlined_button("replyButton", "Open note", height=24, accent=True)
-        self.replyButton.clicked.connect(self._open_note)
+        self.replyButton.clicked.connect(self._reply_action)
         self.replyButton.hide()
         row.addWidget(self.replyLine)
         row.addWidget(self.replyButton)
@@ -800,6 +803,10 @@ class MainWindow(QMainWindow):
             self.show_reply(Reply("plain", "Dismissed."))
         elif action == "open_settings":
             self._open(self._home / "settings.env", "The settings file could not be opened.")
+        elif action == "hand_deleted_help":
+            self.show_reply(Reply("plain", notice_words.HAND_DELETED_HELP))
+        elif action == "open_hand_note":
+            self._open_hand_note(notice_words.hand_rel(notice))
 
     def _check_again(self) -> None:
         """Run the start-up checks again: the problems that are gone leave, what still stands is shown, and once
@@ -1089,10 +1096,14 @@ class MainWindow(QMainWindow):
 
     def show_reply(self, reply: Reply) -> None:
         self._reply_note = reply.note
+        self._reply_again = reply.again
         ui.plain(self.replyLine, "› " + reply.text)
         ui.tip(self.replyLine, reply.text)
         _set_property(self.replyLine, "kind", reply.kind)
-        self.replyButton.setVisible(reply.note is not None)
+        label = "File it anyway" if reply.again is not None else "Open note"
+        if self.replyButton.text() != label:
+            ui.plain(self.replyButton, label)
+        self.replyButton.setVisible(reply.note is not None or reply.again is not None)
         self.replyRow.show()
 
     def _typing_changed(self, text: str) -> None:
@@ -1122,6 +1133,16 @@ class MainWindow(QMainWindow):
     def _open_note(self) -> None:
         if self._reply_note is not None:
             self._open(self._reply_note, "That note could not be opened.")
+
+    def _reply_action(self) -> None:
+        """The reply line's button: File it anyway on a deleted video's refusal, else Open note."""
+        if self._reply_again is not None:
+            self._file_anyway(*self._reply_again)
+        else:
+            self._open_note()
+
+    def _file_anyway(self, url: str, topic: str) -> None:
+        self._answer(progress.file_anyway_reply(self._line, url, topic, self._box.info()[0]))
 
     # ---- the buttons of the lists: each acts on the id of its row, never on a number ---------------------------
 
@@ -1161,6 +1182,31 @@ class MainWindow(QMainWindow):
         if self._repo is not None:
             self._open(progress.obsidian_url(self._repo), "Obsidian could not be opened.")
 
+    def _open_hand_note(self, rel: str) -> None:
+        """Open a note a "Left for you" notice names. Only a note's own path shape is opened (a platform folder, then the
+        note), so nothing the notice carries can lead out of the repo; the worker's scan has already checked it."""
+        if is_note_path(rel):
+            self._open_filed_note(rel)
+
+    def _hand_poll(self) -> None:
+        """Show the notes a person deleted or changed by hand and the deleted list's state as notices, and take away the
+        ones the worker's last good scan no longer finds. The other notices are not touched."""
+        wanted: dict[str, Notice] = {}
+        found = self._box.hand_changes()
+        if found is not None:
+            if found.deleted:
+                wanted["hand_deleted"] = notice_words.hand_deleted_notice(len(found.deleted))
+            for rel, title in found.changed:
+                notice = notice_words.hand_changed_notice(rel, title)
+                wanted[notice.key] = notice
+        if self._box.deleted_list_problem():
+            wanted["deleted_list"] = notice_words.deleted_list_notice()
+        for key in self.notices.keys():
+            if notice_words.is_hand_key(key) and key not in wanted:
+                self.notices.clear(key)
+        for key, notice in wanted.items():
+            self.notices.set(key, notice)
+
     # ---- drawing what the worker left in the box and the line ------------------------------------------------
 
     def closeEvent(self, event) -> None:
@@ -1178,8 +1224,8 @@ class MainWindow(QMainWindow):
 
     def _poll(self) -> None:
         replies = self._box.take_replies()
-        if replies:
-            self.show_reply(replies[-1])
+        if replies:  # the last one, but a refusal with its File it anyway is not lost to plain replies after it
+            self.show_reply(next((r for r in reversed(replies) if r.again is not None), replies[-1]))
         stuck = self._box.take_stuck()  # taken once: the board's notice and the tray both get it
         if stuck:
             self.notices.set("stuck", notice_words.stuck_notice())
@@ -1189,6 +1235,7 @@ class MainWindow(QMainWindow):
             self.notices.clear("backup")
         else:
             self.notices.set("backup", backup_notice)
+        self._hand_poll()
         self._draw_now()
         self._draw_lists()
         self._draw_since(backup)

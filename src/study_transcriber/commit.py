@@ -11,17 +11,25 @@ session is working on it), or is already committed, leaves the outbox without be
 an exception: the worker carries on and the commits stay local. The tool never pulls, fetches or forces.
 
 Every git call is an argument list (no shell) with the notes after ``--``.
+
+Only a note (``<platform>/<name>.md``) and the deleted list (``deleted.json`` at the top) are ever committed: any
+other row in the outbox is dropped, never committed. ``hand_changes`` looks, without touching anything, for notes a
+person deleted or changed by hand; the tool never stages, commits or restores them.
 """
 
 import hashlib
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from study_transcriber import rules
+from study_transcriber.checker import inside
+from study_transcriber.deleted import FILE as DELETED_LIST
+from study_transcriber.note import clean_line
 from study_transcriber.proc import Result, run
+from study_transcriber.repo import _front_matter_value
 from study_transcriber.settings import Settings
 
 PUSH_SECONDS = 60
@@ -30,6 +38,9 @@ _COMMIT_SECONDS = 60  # a commit can run the repo's hooks
 _IN_PROGRESS = (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"), ("rebase-apply", "rebase"))
 # A transcript note's path in the repo: one platform folder, then the note (``<platform>/<name>.md``).
 _NOTE_PATH = re.compile("(" + "|".join(rules.PLATFORMS) + r")/[^/]+\.md", re.ASCII)
+CHANGED_WHY = "changed since it was filed; left for the session that edited it"
+_NOT_COMMITTABLE = "only notes and the deleted list are committed"
+_TITLE_SHOWN = 120  # characters of a note's title kept for a notice
 # A push that failed for a reason that passes by itself. Anything else (a rejection, a login, a missing
 # repository, a message never seen before) needs a person, so the allow-list is of the transient shapes.
 _NETWORK_SIGNS = ("could not resolve host", "failed to connect", "couldn't connect", "could not connect",
@@ -84,6 +95,10 @@ def flush_outbox(store, settings: Settings, git: Callable[..., Result] = run) ->
             return FlushResult([], dropped, f"commit: {problem}", paused=paused)
         keep: list[str] = []
         for rel, sha256 in pending:
+            if not _committable(repo, rel):
+                store.outbox_remove(rel)
+                dropped.append((rel, _NOT_COMMITTABLE))
+                continue
             try:
                 why = _leaves_outbox(repo, rel, sha256, git)
             except _Unreadable:
@@ -148,7 +163,7 @@ def _leaves_outbox(repo: Path, rel: str, sha256: str, git: Callable[..., Result]
     except OSError:
         raise _Unreadable(rel) from None
     if hashlib.sha256(data).hexdigest() != sha256:
-        return "changed since it was filed; left for the session that edited it"
+        return CHANGED_WHY
     status = _git(git, repo, ["status", "--porcelain", "--", rel], _LOCAL_SECONDS)
     if status.code == 0 and not status.out.strip():
         history = _git(git, repo, ["log", "-1", "--format=%H", "--", rel], _LOCAL_SECONDS)
@@ -162,7 +177,8 @@ def _commit(repo: Path, rels: list[str], git: Callable[..., Result]) -> str | No
     added = _git(git, repo, ["add", "--", *rels], _COMMIT_SECONDS)
     if added.timed_out or added.code != 0:
         return _why(added)
-    message = f"transcripts: file {len(rels)} videos"
+    notes = sum(1 for rel in rels if rel != DELETED_LIST)
+    message = f"transcripts: file {notes} videos" if notes else "transcripts: update the deleted list"
     committed = _git(git, repo, ["commit", "--only", "-m", message, "--", *rels], _COMMIT_SECONDS)
     if committed.timed_out or committed.code != 0:
         return _why(committed)
@@ -248,3 +264,69 @@ def _notes_ahead(repo: Path, git: Callable[..., Result]) -> int:
     if listed.code != 0:
         return 0
     return len({path for path in listed.out.splitlines() if _NOTE_PATH.fullmatch(path.strip())})
+
+
+def is_note_path(rel: str) -> bool:
+    """Whether ``rel`` has the shape of a transcript note's path: one platform folder, then the note."""
+    return _NOTE_PATH.fullmatch(rel) is not None
+
+
+def _committable(repo: Path, rel: str) -> bool:
+    """A row the tool may commit: a note, or the deleted list at the top, and (links and junctions followed) inside the
+    repo. Anything else leaves the outbox without being committed."""
+    return (rel == DELETED_LIST or is_note_path(rel)) and inside(repo, rel) is not None
+
+
+@dataclass(frozen=True)
+class HandChanges:
+    """Notes a person changed in the working folder and a session has not yet committed. ``deleted``: note paths shown
+    deleted. ``changed``: ``(path, title)`` of notes changed after the tool filed them. ``problem`` is set when git
+    could not say (then nothing else is meaningful, and the window shows nothing new)."""
+
+    deleted: tuple[str, ...]
+    changed: tuple[tuple[str, str], ...]
+    problem: str | None
+
+
+def hand_changes(repo: Path, git: Callable[..., Result] = run,
+                 pending: Sequence[tuple[str, str]] = ()) -> HandChanges:
+    """Look (one ``git status``, nothing else) for notes under a platform folder that are deleted in the working tree, or
+    changed or new there and not what the outbox says the tool filed (``pending``: its ``(rel, sha256)`` rows). A
+    deletion or a change a session has staged is the session's own work and is not reported. The tool never stages,
+    commits or restores anything it finds here."""
+    try:
+        status = _git(git, repo, ["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames", "--",
+                                  *rules.PLATFORMS], _LOCAL_SECONDS)
+    except OSError as error:
+        return HandChanges((), (), f"git could not be run ({type(error).__name__})")
+    if status.timed_out or status.code != 0:
+        return HandChanges((), (), "git status did not answer")
+    recorded = dict(pending)
+    deleted: list[str] = []
+    changed: list[tuple[str, str]] = []
+    for entry in status.out.split("\0"):
+        marks, rel = entry[:2], entry[3:]
+        if len(entry) < 4 or not is_note_path(rel) or inside(repo, rel) is None:
+            continue
+        if marks[1] == "D":
+            deleted.append(rel)
+        elif marks[1] == "M" or marks == "??":
+            if rel in recorded and _sha_of(repo / rel) == recorded[rel]:
+                continue  # exactly what the tool filed and has not committed yet
+            changed.append((rel, _title_of(repo / rel, rel)))
+    return HandChanges(tuple(sorted(deleted)), tuple(sorted(changed)), None)
+
+
+def _sha_of(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _title_of(path: Path, rel: str) -> str:
+    """The note's title from its front matter, cut short; the file's name when it cannot be read. Plain text."""
+    title = clean_line(_front_matter_value(path, "title") or "")
+    if not title:
+        return rel.rsplit("/", 1)[-1]
+    return title if len(title) <= _TITLE_SHOWN else title[:_TITLE_SHOWN].rstrip() + "…"

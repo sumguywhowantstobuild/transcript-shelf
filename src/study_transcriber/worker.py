@@ -11,6 +11,11 @@ only when it is inside ``<home>/runs`` and holds no finished download; sweeping 
 
 A note that is written goes on the line's outbox in the same step (its path and the hash of its bytes), and
 ``worker_loop`` commits the outbox in one batch each time the line empties, and pushes the commits (``commit.py``).
+
+A video on the deleted list (``deleted.py``) is refused once its details are known, unless the link is marked ``again``;
+filing a note takes its video off the list, and the changed list goes on the outbox beside the note. At start and after
+each batch the worker also looks for notes a person deleted or changed by hand and tells the window; it never stages,
+commits or restores them.
 """
 
 import hashlib
@@ -25,7 +30,11 @@ from pathlib import Path
 from study_transcriber import net
 from study_transcriber.captions import transcribe
 from study_transcriber.checker import check_note, inside
-from study_transcriber.commit import BackupState, flush_outbox, push_backup
+from study_transcriber.commit import (
+    CHANGED_WHY, BackupState, HandChanges, flush_outbox, hand_changes, is_note_path, push_backup,
+)
+from study_transcriber.deleted import FILE as DELETED_LIST
+from study_transcriber.deleted import ListNotUpdated, find_deleted, read_deleted, take_off
 from study_transcriber.download import (
     NoVideo, StepFailed, VideoInfo, check_length, fetch_info, probe_duration, update_ytdlp,
 )
@@ -70,16 +79,22 @@ class Context:
     # Set by the window when the app is going down (Quit now, or quitting while idle): from then on no link is taken
     # and what a link in hand ends with (its programs end with the process) is neither failed nor finished.
     quitting: threading.Event | None = None
+    # Notes a person deleted or changed by hand, found at start and after each batch (Task 12).
+    on_hand_changes: Callable[[HandChanges], None] = _ignore
+    on_deleted_list: Callable[[str | None], None] = _ignore  # why deleted.json cannot be read, or None when it can
 
 
 @dataclass(frozen=True)
 class Outcome:
-    kind: str  # "filed" or "duplicate"
+    kind: str  # "filed", "duplicate" or "deleted" (refused: the video is on the deleted list)
     note: Path | None
     message: str
     title: str = ""
     platform: str = ""
     tags: tuple[str, ...] = ()  # the note's subject tags; () for a duplicate
+    url: str = ""  # "deleted" only: the link and topic, for the reply's File it anyway
+    topic: str = ""
+    deleted_on: date | None = None  # "deleted" only: the day the list says it was deleted
 
 
 def process(item: Item, ctx: Context) -> Outcome:
@@ -115,11 +130,15 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
         return _file_post(item, ctx, step, sid)
     ctx.on_info(info.title, info.platform)
     ctx.line.set_info(item.id, info.title, info.platform)
+    refused = _refused_as_deleted(item, ctx, info.platform, info.video_id, info.title)
+    if refused is not None:
+        return refused
     existing = find_existing(repo, info.platform, info.video_id)
     if existing is not None:
+        _take_off_the_list(ctx, info.platform, info.video_id, info.title)  # filed already: no entry may outlive its note
         return Outcome("duplicate", existing, f"Already filed as {existing.relative_to(repo).as_posix()}",
                        info.title, info.platform)
-    words = _words_of_post(info, item.url, ctx) if info.platform == "x" else None
+    words =_words_of_post(info, item.url, ctx) if info.platform == "x" else None
     audio, run_dir, info = _audio(item, ctx, info)
 
     step("transcribe", info.duration_seconds or None)
@@ -131,7 +150,37 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     text = render_note(info, tags, paragraphs, today, item.url, words)
 
     _check_and_write(ctx, step, rel, text)
+    _take_off_the_list(ctx, info.platform, info.video_id, info.title)
     return Outcome("filed", repo / rel, f"Filed {rel}", info.title, info.platform, tuple(tags))
+
+
+def _refused_as_deleted(item: Item, ctx: Context, platform: str, video_id: str, title: str) -> Outcome | None:
+    """The link ends here, like a duplicate, when the video is on the deleted list and the link was not marked
+    ``again``. The reply line carries the refusal and its File it anyway button (the design's, not a Needs-you row)."""
+    if item.again:
+        return None
+    entry = find_deleted(ctx.settings.transcripts, platform, video_id)
+    if entry is None:
+        return None
+    shown = entry.title or title
+    return Outcome("deleted", None, f"You deleted this on {entry.deleted_on.isoformat()}: {shown}", shown, platform,
+                   url=item.url, topic=item.topic, deleted_on=entry.deleted_on)
+
+
+def _take_off_the_list(ctx: Context, platform: str, video_id: str, title: str) -> None:
+    """A note was filed, or the video ended as Already filed: its video comes off the deleted list, and the changed
+    list goes on the outbox in the same step as the note's own row. Never fails the link: the note is already written
+    and safe. A rewrite that fails is said once (the entry stays and is tried again the next time the video is filed);
+    any other trouble here is left unsaid."""
+    try:
+        sha = take_off(ctx.settings.transcripts, platform, video_id)
+        if sha is not None:
+            ctx.line.outbox_add(DELETED_LIST, sha)
+    except ListNotUpdated:
+        ctx.say(f"deleted.json could not be updated, so {title} is still on the deleted list. It comes off the next "
+                "time it is filed.")
+    except Exception:
+        pass
 
 
 def _words_of_post(info: VideoInfo, pasted: str, ctx: Context) -> str | None:
@@ -156,8 +205,12 @@ def _file_post(item: Item, ctx: Context, step: Callable[..., None], sid: str) ->
     post's status id; an embed that gives nothing fails at ``details``."""
     repo = ctx.settings.transcripts
     ctx.on_info("X post", "x")
+    refused = _refused_as_deleted(item, ctx, "x", sid, "X post")
+    if refused is not None:
+        return refused
     existing = find_existing(repo, "x", sid)
     if existing is not None:
+        _take_off_the_list(ctx, "x", sid, "X post")
         return Outcome("duplicate", existing, f"Already filed as {existing.relative_to(repo).as_posix()}",
                        "X post", "x")
     step("details")
@@ -172,6 +225,7 @@ def _file_post(item: Item, ctx: Context, step: Callable[..., None], sid: str) ->
     rel = note_rel(VideoInfo("x", sid, title, post.author, 0, item.url, False), today)
     text = render_post_note(post, sid, tags, today, item.url)
     _check_and_write(ctx, step, rel, text)
+    _take_off_the_list(ctx, "x", sid, title)
     return Outcome("filed", repo / rel, f"Filed {rel}", title, "x", tuple(tags))
 
 
@@ -318,6 +372,8 @@ class _Backup:
             if ctx.line.outbox_pending():
                 result = flush_outbox(ctx.line, ctx.settings, ctx.git)
                 for rel, why in result.dropped:
+                    if why == CHANGED_WHY and is_note_path(rel):
+                        continue  # a note changed after it was filed is the "Left for you" notice's to say
                     ctx.say(f"commit: {rel} was not committed ({why}).")
                 paused = result.paused
                 self._tell("commit", None if paused else result.refused)  # a pause is shown as a notice instead
@@ -381,12 +437,23 @@ class _Backup:
         self._told[kind] = message
 
 
+def _scan_hand_changes(ctx: Context) -> None:
+    """Tell the window which notes a person deleted or changed by hand and whether the deleted list can be read. The
+    tool only looks: it never stages, commits or restores them. Nothing here may stop the worker."""
+    try:
+        ctx.on_hand_changes(hand_changes(ctx.settings.transcripts, ctx.git, ctx.line.outbox_pending()))
+        ctx.on_deleted_list(read_deleted(ctx.settings.transcripts).problem)
+    except Exception:
+        pass
+
+
 def worker_loop(ctx: Context, finished: Callable[[Outcome | None], None], sleep=time.sleep,
                 stop: threading.Event | None = None) -> None:
     """Update yt-dlp once (a failed update changes nothing), commit and push what an earlier session left,
     then take links until ``stop`` is set (never, in the tool: the worker is a daemon thread that ends with the
     window). Each time the line goes from busy to empty the filed notes are committed, whatever the last link's
-    outcome, and pushed when that worked."""
+    outcome, and pushed when that worked. After each of those settles (and the first, at start) the notes a person
+    deleted or changed by hand are looked for."""
     update_ytdlp(ctx.tools)
     backup = _Backup(ctx)
     # While the app is going down no commit or push may start: ``work_one`` also answers False for a quit, which is
@@ -394,6 +461,7 @@ def worker_loop(ctx: Context, finished: Callable[[Outcome | None], None], sleep=
     if _is_quitting(ctx):
         return
     backup.settle(at_start=True)
+    _scan_hand_changes(ctx)
     busy = False
     while stop is None or not stop.is_set():
         if _is_quitting(ctx):
@@ -410,6 +478,8 @@ def worker_loop(ctx: Context, finished: Callable[[Outcome | None], None], sleep=
         if busy:
             busy = False
             backup.settle()
+            _scan_hand_changes(ctx)
         elif ctx.wants_backup():
             backup.settle(asked=True)
+            _scan_hand_changes(ctx)
         sleep(_IDLE_SECONDS)
