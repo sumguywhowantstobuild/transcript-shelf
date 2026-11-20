@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path
 
+import pid_guard
 import pytest
 
 from study_transcriber import captions as captions_module
@@ -516,30 +517,21 @@ def test_unstoppable_message(tools, settings, audio, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_ENGINE_PIDFILE", str(pid_file))
     started = time.monotonic()
     try:
+        # 3 s, not less: the limit runs from the start, and the fake engine's Python (seconds on a cold start under load)
+        # must have started its child before it is reached, or the plain stall message comes instead.
         assert failure(lambda: transcribe(replace_engine(tools, [str(BASE_PYTHON), str(FAKES / "fake_engine.py")]),
-                                          settings, audio, tmp_path / "b", stall_seconds=0.3, tick=0.05,
+                                          settings, audio, tmp_path / "b", stall_seconds=3, tick=0.05,
                                           kill_wait=0.5)) == ("transcribe", f"{UNSTOPPABLE} {kept(audio)}")
     finally:
-        stop_process(int(pid_file.read_text()))
-    assert time.monotonic() - started < 10
+        # Nothing when the engine was stopped before it wrote the file (the assert above says why); never a process that
+        # was given the child's number after the child ended.
+        pid_guard.stop_listed(pid_file)
+    assert pid_file.is_file(), "the engine never started its child, so the message is not about one"
+    assert time.monotonic() - started < 15  # the 3 s limit, the kill wait and room for load, not the child's minute
 
 
 def replace_engine(tools, engine):
     return Tools(ytdlp=tools.ytdlp, engine=engine, engine_dir=tools.engine_dir, ffprobe=tools.ffprobe)
-
-
-def stop_process(pid: int) -> None:
-    import ctypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.OpenProcess.restype = ctypes.c_void_p
-    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
-    kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
-    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-    handle = kernel32.OpenProcess(0x0001, 0, pid)
-    if handle:
-        kernel32.TerminateProcess(handle, 1)
-        kernel32.CloseHandle(handle)
 
 
 @pytest.mark.parametrize("code, message", [

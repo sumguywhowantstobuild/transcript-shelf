@@ -334,17 +334,21 @@ def test_a_repo_reached_through_a_junction_still_reads_its_own_list(repo, tmp_pa
 def test_reading_never_raises_on_random_bytes_and_is_quick(repo):
     rng = random.Random(7)
     seeds = [json.dumps([ENTRY]).encode(), json.dumps([ENTRY] * 20).encode(), b'[{"platform":"a"}]']
-    slowest = 0.0
+    slowest = slowest_wall = 0.0
     for _ in range(400):
         data = bytearray(rng.choice(seeds))
         for _ in range(rng.randint(1, 6)):
             data[rng.randrange(len(data))] = rng.randrange(256)
         (repo / "deleted.json").write_bytes(bytes(data))
-        began = time.perf_counter()
+        # This thread's own processor time: what the reading costs, not a virus scan of the file or other programs
+        # taking the processor (a wall clock read 0.54 s once in a busy full run). The wall clock gets a wide limit of its
+        # own, for a read that waits on something (a lock, the disk) and so costs no processor time.
+        began, began_wall = time.thread_time(), time.perf_counter()
         found = read_deleted(repo)
-        slowest = max(slowest, time.perf_counter() - began)
+        slowest = max(slowest, time.thread_time() - began)
+        slowest_wall = max(slowest_wall, time.perf_counter() - began_wall)
         assert isinstance(found, DeletedList) and (found.problem is None) == (found.entries != () or data.strip() == b"[]")
-    assert slowest < 0.5
+    assert slowest < 0.5 and slowest_wall < 5
 
 
 # -- taking an entry off --------------------------------------------------------------------------------------

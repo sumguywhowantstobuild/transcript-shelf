@@ -92,16 +92,19 @@ def test_fuzz_clean_page_url_never_raises_and_is_fast():
     rng = random.Random(4)
     alphabet = string.ascii_letters + string.digits + "?&=#%/:.-_ []@!"
     platforms = ["youtube", "facebook", "tiktok", "instagram", "x", "other", "", "?"]
-    slowest = 0.0
+    slowest = slowest_wall = 0.0
     for _ in range(3000):
         body = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 300)))
         for url in (body, "https://" + body, "https://a.example/p?" + body):
             platform = rng.choice(platforms)
-            started = time.perf_counter()
+            # This thread's own processor time, so other programs cannot push it over; the wall clock gets a wide limit of
+            # its own, for a call that waits on something and so costs no processor time.
+            started, started_wall = time.thread_time(), time.perf_counter()
             cleaned = clean_page_url(url, platform)
-            slowest = max(slowest, time.perf_counter() - started)
+            slowest = max(slowest, time.thread_time() - started)
+            slowest_wall = max(slowest_wall, time.perf_counter() - started_wall)
             assert cleaned == url if "://" not in url else "#" not in cleaned and len(cleaned) <= len(url)
-    assert slowest < 0.05
+    assert slowest < 0.05 and slowest_wall < 1
 
 
 def test_a_very_long_link_is_still_quick():

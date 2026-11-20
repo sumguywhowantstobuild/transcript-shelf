@@ -16,7 +16,8 @@ from study_transcriber.commit import FlushResult, PushResult, flush_outbox, push
 from study_transcriber.linestore import LineStore
 from study_transcriber.proc import Result, run
 from study_transcriber.settings import Settings
-from test_proc import open_process, stop_and_close, wait_until_gone
+from pid_guard import open_listed, stop_and_close
+from test_proc import wait_until_gone
 
 FAKE_GIT_HANG = Path(__file__).parent / "fakes" / "fake_git_hang.py"
 NOTE = "youtube/2026-11-02-a-talk-abc123.md"
@@ -485,7 +486,7 @@ def test_hanging_git_stopped_at_limit(pushing, monkeypatch, tmp_path):
     result = push_backup(pushing, git=hang)
     elapsed = time.monotonic() - started
     assert result.state == "pending" and result.ahead == 1 and elapsed < 8
-    parent, child = (open_process(int(p)) for p in pids.read_text().split())
+    parent, child = open_listed(pids)  # each None once ended (and not mistaken for a process given its number since)
     try:
         assert parent is None or wait_until_gone(parent, 3)  # the program and what it started are both ended
         assert child is None or wait_until_gone(child, 3)
