@@ -365,9 +365,11 @@ def test_download_stall_fails_with_message(tools, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_YTDLP_PROGRESS", "1024,2048")
     counts: list[int] = []
     started = time.monotonic()
-    assert failure(lambda: download(tools, URL, tmp_path, INFO, on_bytes=counts.append, stall_seconds=0.5,
+    # 3 s, not less: the limit also covers the fake yt-dlp's Python starting, which takes seconds on a cold start
+    # under load (this test failed that way on 2026-11-20 and passed alone).
+    assert failure(lambda: download(tools, URL, tmp_path, INFO, on_bytes=counts.append, stall_seconds=3,
                                     tick=0.05, kill_wait=5)) == ("download", STALL)
-    assert time.monotonic() - started < 15
+    assert time.monotonic() - started < 20
     assert counts == [1024, 2048]
     assert (tmp_path / "ytdlp-download.err").is_file()  # what yt-dlp said on stderr is kept for diagnosis
 

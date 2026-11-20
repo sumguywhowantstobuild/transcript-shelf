@@ -115,6 +115,11 @@ def test_run_timeout_gives_up_on_a_grandchild_that_outlives_its_parent(monkeypat
 
 # -- run_watched: a program that is stopped when it goes quiet ---------------------------------------
 
+# The limit runs from the start, so it also covers the fake program's Python starting up, which takes several
+# seconds on a cold start under load (seen 2026-11-20: these tests failed twice that way and passed alone). A limit
+# meant to be reached after the program's first lines gets this much room.
+START_ROOM = 3.0
+
 
 def watch(tmp_path, *args, on_line=None, stall=1.0, tick=0.05, kill_wait=5.0, python=None, **extra):
     """Run fake_stall.py through ``run_watched``; returns the result, every line seen and the seconds taken."""
@@ -158,16 +163,16 @@ def test_watched_progress_resets_the_limit(tmp_path):
 
 
 def test_watched_silent_child_stopped(tmp_path):
-    result, seen, elapsed = watch(tmp_path, "silent", "2", on_line=lambda line: True, stall=0.5)
+    result, seen, elapsed = watch(tmp_path, "silent", "2", on_line=lambda line: True, stall=START_ROOM)
     assert seen == ["line 1", "line 2"]
     assert result.stalled is True and result.unstoppable is False and result.code is not None
-    assert elapsed < 8
+    assert elapsed < 15
 
 
 def test_watched_rubbish_lines_do_not_count(tmp_path):
-    result, seen, elapsed = watch(tmp_path, "rubbish", on_line=lambda line: False, stall=0.5)
+    result, seen, elapsed = watch(tmp_path, "rubbish", on_line=lambda line: False, stall=START_ROOM)
     assert result.stalled is True and result.unstoppable is False
-    assert len(seen) > 20 and elapsed < 8  # many lines came, and none of them held the limit off
+    assert len(seen) > 20 and elapsed < 15  # many lines came, and none of them held the limit off
 
 
 def test_watched_repeated_value_does_not_count(tmp_path):
@@ -180,9 +185,9 @@ def test_watched_repeated_value_does_not_count(tmp_path):
             return True
         return False
 
-    result, seen, elapsed = watch(tmp_path, "repeat", "7", on_line=only_a_bigger_value, stall=0.5)
+    result, seen, elapsed = watch(tmp_path, "repeat", "7", on_line=only_a_bigger_value, stall=START_ROOM)
     assert result.stalled is True and result.unstoppable is False
-    assert len(seen) > 20 and elapsed < 8  # the same value again and again is not progress
+    assert len(seen) > 20 and elapsed < 15  # the same value again and again is not progress
 
 
 def test_watched_a_flood_faster_than_the_callback_is_stopped_with_bounded_buffering(tmp_path, monkeypatch):
@@ -203,9 +208,9 @@ def test_watched_a_flood_faster_than_the_callback_is_stopped_with_bounded_buffer
         time.sleep(0.001)  # slower than the program prints, so the lines pile up
         return False
 
-    result, seen, elapsed = watch(tmp_path, "flood", on_line=slow, stall=0.5, kill_wait=10)
+    result, seen, elapsed = watch(tmp_path, "flood", on_line=slow, stall=START_ROOM, kill_wait=10)
     assert result.stalled is True and result.unstoppable is False and result.code is not None
-    assert elapsed < 10  # stopped at the limit although it never stopped printing
+    assert elapsed < 20  # stopped at the limit although it never stopped printing
     assert 0 < biggest[0] <= bound  # nothing past the bound was ever held
     assert len(seen) > bound
 
@@ -223,7 +228,8 @@ def test_the_reader_gives_up_a_put_once_the_runner_is_stopping():
 def test_watched_kills_children_too(tmp_path):
     pid_file = tmp_path / "pid"
     # The base interpreter has no launcher, so the grandchild's pid is that of the program itself.
-    result, seen, _ = watch(tmp_path, "tree", str(pid_file), on_line=lambda line: True, stall=0.5, python=str(BASE_PYTHON))
+    result, seen, _ = watch(tmp_path, "tree", str(pid_file), on_line=lambda line: True, stall=START_ROOM,
+                            python=str(BASE_PYTHON))
     grandchild = open_process(int(pid_file.read_text()))
     try:
         assert result.stalled is True and result.unstoppable is False and result.code is not None
