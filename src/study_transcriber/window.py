@@ -921,7 +921,7 @@ class MainWindow(QMainWindow):
             return
         self._stack.setCurrentIndex(0)
         self._stack.removeWidget(screen)
-        screen.hide()
+        screen.close()  # not only hidden: closing stops its timer and drops the checks it still has out
         screen.deleteLater()
         if reply:
             self.show_reply(Reply("plain", reply))

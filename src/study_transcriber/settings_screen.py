@@ -278,7 +278,7 @@ class SettingsScreen(QWidget):
         self._ask_replace = ask_replace
         self._choose_folder = choose_folder
         self._stamp = file_stamp(home)  # the file as it was when the screen opened, to notice a hand edit
-        self._pending: dict[str, tuple[background.Ticket, Callable]] = {}
+        self._pending: dict[str, tuple[background.Ticket, str, tuple]] = {}  # see _start: names, never bound methods
         self._narrow = False
         self.setObjectName("settingsPage")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -605,14 +605,26 @@ class SettingsScreen(QWidget):
 
     # ---- calls on the background thread -----------------------------------------------------------------------------
 
-    def _start(self, key: str, job: Callable[[], object], done: Callable[[background.Ticket], None]) -> None:
-        self._pending[key] = (self._submit(job), done)
+    def _start(self, key: str, job: Callable[[], object], done: str, *args: object) -> None:
+        """Queue ``job``; once it is finished, the method named ``done`` is called with its ticket and ``args``.
+
+        A name, not the method itself or a lambda over ``self``: either would hold the screen from its own ``_pending``, a
+        reference cycle that only Python's garbage collector frees, at whatever moment and on whatever thread it next
+        runs. A Qt object must be freed on the window's thread at a point Qt expects (once, freed by the collector inside
+        Qt's own event handling, it ended the process)."""
+        self._pending[key] = (self._submit(job), done, args)
 
     def _poll(self) -> None:
-        for key, (ticket, done) in list(self._pending.items()):
+        for key, (ticket, done, args) in list(self._pending.items()):
             if ticket.done:
                 del self._pending[key]
-                done(ticket)
+                getattr(self, done)(ticket, *args)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt's name)
+        """The screen is going (the window closes it on leaving): it stops polling, and answers still out are dropped."""
+        self._timer.stop()
+        self._pending.clear()
+        super().closeEvent(event)
 
     # ---- the backup address -----------------------------------------------------------------------------------------
 
@@ -635,8 +647,7 @@ class SettingsScreen(QWidget):
         github, git = self._github, self._git
         folder = self._settings.transcripts  # the probe runs in the transcripts repo, with its git configuration
         cwd = folder if folder.is_dir() else None
-        self._start("backup", lambda: backup_privacy(address, github, git, cwd),
-                    lambda ticket: self._backup_tested(ticket, address))
+        self._start("backup", lambda: backup_privacy(address, github, git, cwd), "_backup_tested", address)
 
     def _backup_tested(self, ticket: background.Ticket, address: str) -> None:
         self.backupTest.setEnabled(True)
@@ -716,7 +727,7 @@ class SettingsScreen(QWidget):
                     return "store", None, 0
             return "ok", None, 0
 
-        self._start("key", job, lambda ticket: self._key_checked(ticket, inbox))
+        self._start("key", job, "_key_checked", inbox)
 
     def _key_checked(self, ticket: background.Ticket, inbox: str) -> None:
         self.keyCheck.setEnabled(True)
@@ -803,7 +814,7 @@ class SettingsScreen(QWidget):
             _tone(where, "")
         self.programsCheck.setEnabled(False)
         settings, which = self._settings, self._which
-        self._start("programs", lambda: programs_found(settings, which), self._programs_checked)
+        self._start("programs", lambda: programs_found(settings, which), "_programs_checked")
 
     def _programs_checked(self, ticket: background.Ticket) -> None:
         self.programsCheck.setEnabled(True)
@@ -825,7 +836,7 @@ class SettingsScreen(QWidget):
         self._show_version(_CHECKING)
         self.versionCheck.setEnabled(False)
         github = self._github
-        self._start("version", lambda: net.check_release(_version.__version__, github), self._version_checked)
+        self._start("version", lambda: net.check_release(_version.__version__, github), "_version_checked")
 
     def _version_checked(self, ticket: background.Ticket) -> None:
         self.versionCheck.setEnabled(True)

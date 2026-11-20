@@ -1,3 +1,4 @@
+import gc
 import os
 import secrets
 import string
@@ -11,6 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest  # noqa: E402
 
 import fake_credential  # noqa: E402
+import qt_teardown  # noqa: E402
 from study_transcriber.line import MemoryLine  # noqa: E402
 
 # Before any test: the real credential backend is covered for the whole life of this process, so only the active real_store
@@ -82,6 +84,23 @@ def credential_target(request, monkeypatch):
         GUARD.allowed = None
         if lock is not None:
             lock.release()
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    """Around pytest-qt's own teardown (its wrapper is trylast, so this one is outside it), for a test that uses Qt, on
+    the main thread: what is caught in reference cycles is freed before pytest-qt's first event pump (where a worker once
+    died, with the collector running inside it); after everything, fixtures included, what is left for deletion is
+    deleted and the cycles are freed again. Deletions wait until then, so no widget pytest-qt is about to close is gone
+    first. See ``qt_teardown.finish_qt_objects``."""
+    uses_qt = qt_teardown.uses_qt(item)
+    if uses_qt:
+        gc.collect()
+    try:
+        return (yield)
+    finally:
+        if uses_qt:
+            qt_teardown.finish_qt_objects()
 
 
 @pytest.fixture

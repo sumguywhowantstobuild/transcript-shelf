@@ -5,9 +5,11 @@ real one under the per-test target the autouse fixture swaps in; the background 
 
 The screen is built with its dialogs and its folder picker replaced by recorders, so no box is ever opened."""
 
+import gc
 import logging
 import threading
 import time
+import weakref
 from datetime import date
 from pathlib import Path
 
@@ -989,6 +991,51 @@ def test_the_screen_says_how_each_part_stays_current(make):
     assert "each start" in words or "every start" in words
 
 
+# ---- the screen goes away cleanly ------------------------------------------------------------------------------------
+
+@pytest.fixture
+def held_programs():
+    """A programs check that waits until the test lets it go, so a screen can be left with a check still out."""
+    gate = threading.Event()
+    table = dict(PROGRAMS_OK)
+
+    def which(name):
+        gate.wait(5)
+        return table.get(name)
+
+    yield which, gate
+    gate.set()
+
+
+def test_a_screen_left_with_a_check_out_is_freed_at_once_not_by_the_garbage_collector(make, held_programs):
+    # Qt objects are freed on the window's thread at a moment Qt expects. A screen caught in a reference cycle (its own
+    # answers-to-come holding it) is freed by Python's garbage collector instead, whenever and on whichever thread that
+    # happens to run: once, inside Qt's own event handling, the test run died with "Fatal Python error: Aborted".
+    which, _ = held_programs
+    gc.disable()
+    try:
+        screen = make(which=which)
+        busy = screen.busy()
+        gone = weakref.ref(screen)
+        del screen
+        freed = gone() is None
+    finally:
+        gc.enable()
+    assert busy and freed
+
+
+def test_closing_the_screen_stops_its_timer_and_drops_the_checks_still_out(make, qtbot, bg, held_programs):
+    which, gate = held_programs
+    screen = make(which=which)
+    assert screen.busy()
+    screen.close()
+    assert not screen.busy() and not screen._timer.isActive()
+    gate.set()
+    assert bg.submit(lambda: None).wait(5)  # one job at a time, in order: the held check has finished by now
+    qtbot.wait(50)
+    assert not screen.programsCheck.isEnabled()  # its answer was dropped, not shown on a screen that is going
+
+
 # ---- the window: the screen in place of the board, and the line keeps running ---------------------------------------
 
 @pytest.fixture
@@ -1041,6 +1088,16 @@ def test_a_second_press_of_the_gear_does_not_open_a_second_screen(window_for):
     gear.click()
     gear.click()
     assert len(window.made) == 1
+
+
+def test_leaving_settings_closes_the_screen_so_it_stops_polling_and_drops_its_checks(window_for, held_programs):
+    which, _ = held_programs
+    window = window_for(which=which)
+    child(window, QPushButton, "gearButton").click()
+    screen = window.made[0]
+    assert screen.busy() and screen._timer.isActive()
+    screen.backButton.click()
+    assert not screen.busy() and not screen._timer.isActive()
 
 
 def test_no_gear_without_a_way_to_make_the_screen(qtbot, tmp_path):
