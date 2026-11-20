@@ -10,19 +10,39 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
 
+import fake_credential  # noqa: E402
 from study_transcriber.line import MemoryLine  # noqa: E402
+
+# Before any test: the real credential backend is covered for the whole life of this process, so only the active real_store
+# test's own name can ever reach Windows' store (see fake_credential.BackendGuard).
+GUARD = fake_credential.install_guard()
 
 
 @pytest.fixture(autouse=True)
-def credential_target(monkeypatch):
+def credential_target(request, monkeypatch):
     """No test ever touches the real laptop key. Every test gets its own Credential Manager target, so a test that
     stores a key stores it under a name nothing else reads, and the entry is removed when the test ends (also by a
-    test that failed half-way). A parallel worker has other names, so runs never meet."""
+    test that failed half-way). A parallel worker has other names, so runs never meet.
+
+    Windows' own store is not used by most tests: it was seen to roll an entry back or lose it a moment after a write that
+    had read back correctly, when several test processes used it at once. A test gets ``fake_credential.MemoryStore``
+    behind the same functions, unless it is marked ``real_store``: then it uses Windows' own store, and holds the
+    cross-process lock for the whole test, so no two of them are in it together."""
     from fake_github import drain
 
     from study_transcriber import background, credential
 
+    lock = None
     name = f"study-transcriber/test-{uuid.uuid4().hex}"
+    if request.node.get_closest_marker("real_store") is not None:
+        lock = fake_credential.RealStoreLock()
+        lock.acquire()
+        GUARD.allowed = name  # the one name the guard lets through to Windows, for this test only
+    else:
+        store = fake_credential.MemoryStore()
+        monkeypatch.setattr(credential, "_write", store.write)
+        monkeypatch.setattr(credential, "_read", store.read)
+        monkeypatch.setattr(credential, "_delete", store.delete)
     monkeypatch.setattr(credential, "target", lambda: name)
     made: list[background.Background] = []
     real_init = background.Background.__init__
@@ -33,24 +53,35 @@ def credential_target(monkeypatch):
 
     monkeypatch.setattr(background.Background, "__init__", recording_init)
     yield name
-    assert credential.target() == name != credential.PRODUCTION_TARGET
-    # A job a failed test left held up (a key check waiting on a fake GitHub) must not finish later and write its key
-    # under whatever name is current then: every fake is let go and every background thread of this test is ended and
-    # waited for, before this test's entry is removed.
-    stuck = drain(made)
-    # Windows' store was seen to keep an entry after a delete when several programs were using it, and an entry left behind
-    # is clutter in the person's own Credential Manager: so the delete is repeated until the entry is really gone.
-    for _ in range(20):
-        credential.delete()
-        try:
-            if not credential.exists():
-                break
-        except credential.CredentialError:
-            break  # a test that broke the reader on purpose: the entry cannot be looked at, the delete was asked
-        time.sleep(0.05)
-    else:
-        pytest.fail(f"the test's Credential Manager entry {name} could not be removed")
-    assert not stuck, stuck
+    try:
+        assert credential.target() == name != credential.PRODUCTION_TARGET
+        # A job a failed test left held up (a key check waiting on a fake GitHub) must not finish later and write its key
+        # under whatever name is current then: every fake is let go and every background thread of this test is ended and
+        # waited for, before this test's entry is removed.
+        stuck = drain(made)
+        # Windows' store was seen to keep an entry after a delete when several programs were using it, and an entry left
+        # behind is clutter in the person's own Credential Manager: so the delete is repeated until the entry is gone.
+        for _ in range(20):
+            credential.delete()
+            try:
+                if not credential.exists():
+                    break
+            except credential.CredentialError:
+                break  # a test that broke the reader on purpose: the entry cannot be looked at, the delete was asked
+            time.sleep(0.05)
+        else:
+            pytest.fail(f"the test's Credential Manager entry {name} could not be removed")
+        if stuck:
+            # A credential job that cannot be ended is a fault of the worker, not of one test: the guard stays shut, and
+            # the worker stops before another test can run beside it.
+            GUARD.allowed = None
+            pytest.exit(f"a background thread of {request.node.nodeid} did not end: {stuck}", returncode=3)
+        refused, GUARD.refused[:] = list(GUARD.refused), []
+        assert not refused, f"the real credential store was reached by something that is not this test: {refused}"
+    finally:
+        GUARD.allowed = None
+        if lock is not None:
+            lock.release()
 
 
 @pytest.fixture

@@ -1,5 +1,6 @@
-"""The laptop key in Windows Credential Manager, through the real API under the per-test target the autouse fixture
-(conftest.py) swaps in. Nothing here touches the real target, and what a test stores is removed when it ends."""
+"""The laptop key in Windows Credential Manager. The tests marked ``real_store`` go through the real API under the per-test
+target the autouse fixture (conftest.py) swaps in; the others get an in-memory store behind the same functions (see
+``fake_credential.py``). Nothing here touches the real target, and what a test stores is removed when it ends."""
 
 import subprocess
 import threading
@@ -20,6 +21,7 @@ def listed(target: str) -> str:
     return done.stdout
 
 
+@pytest.mark.real_store
 def test_credential_round_trip_and_delete(credential_target, canary):
     assert credential.target() == credential_target
     assert credential.load() is None and credential.exists() is False
@@ -37,6 +39,7 @@ def test_credential_round_trip_and_delete(credential_target, canary):
     assert "NONE" in listed(credential_target)
 
 
+@pytest.mark.real_store
 def test_a_secret_with_other_characters_comes_back_exactly(canary):
     odd = canary + "é€"
     credential.save(odd)
@@ -162,3 +165,143 @@ def test_an_unreadable_store_is_an_error_not_a_missing_key(monkeypatch):
     monkeypatch.setattr(credential, "_read", lambda *args, **kwargs: (_ for _ in ()).throw(OSError(5, "denied")))
     with pytest.raises(CredentialError):
         credential.load()
+
+
+# ---- which tests use the real store ----------------------------------------------------------------------------------
+# Windows' own store was seen to roll an entry back or lose it, a moment after a write that had read back correctly, when
+# several test processes used it at once (a key check's saved key read back as the one before it, or as nothing). So a test
+# gets a memory store in its place, and only the few marked ``real_store`` use Windows' own, one process at a time.
+
+def _store_contract(canary: str) -> None:
+    """What the rest of the program relies on, whichever store is behind ``credential``."""
+    assert credential.load() is None and credential.exists() is False and credential.delete() is False
+    credential.save(canary)
+    assert credential.load() == canary and credential.exists() is True
+    credential.save(canary[::-1])  # replaces
+    assert credential.load() == canary[::-1]
+    assert credential.delete() is True
+    assert credential.load() is None and credential.exists() is False and credential.delete() is False
+
+
+def test_a_test_that_is_not_marked_never_reaches_the_real_credential_manager(canary, credential_target):
+    credential.save(canary)
+    assert credential.load() == canary and credential.exists() is True
+    assert "NONE" in listed(credential_target)  # Windows itself has nothing under this name
+
+
+def test_the_memory_store_keeps_the_same_contract_as_the_real_one(canary):
+    _store_contract(canary)
+
+
+@pytest.mark.real_store
+def test_the_real_store_keeps_the_contract(canary):
+    _store_contract(canary)
+
+
+@pytest.mark.real_store
+def test_a_real_store_test_holds_the_lock_so_no_other_process_uses_the_store_meanwhile():
+    import fake_credential
+
+    assert fake_credential.lock_is_held_by_another_thread() is True
+
+
+@pytest.mark.real_store
+def test_a_real_store_test_reaches_windows_itself(canary, credential_target):
+    credential.save(canary)
+    shown = listed(credential_target)
+    assert credential_target in shown and "NONE" not in shown
+
+
+def test_the_guard_lets_through_only_the_active_tests_exact_target():
+    import types
+
+    import fake_credential
+
+    seen = []
+    stub = types.SimpleNamespace(_write=lambda name, buffer: seen.append(("w", name)) or True,
+                                 _read=lambda name, with_secret=True: seen.append(("r", name)),
+                                 _delete=lambda name: seen.append(("d", name)) or True)
+    guard = fake_credential.BackendGuard(stub)
+    mine, other = "study-transcriber/test-mine", "study-transcriber/test-other"
+    for call in (lambda: stub._write(mine, b""), lambda: stub._read(mine), lambda: stub._delete(mine)):
+        with pytest.raises(fake_credential.RealBackendRefused):  # nobody is allowed yet
+            call()
+    guard.allowed = mine
+    stub._write(mine, b"")
+    stub._read(mine)
+    stub._delete(mine)
+    assert seen == [("w", mine), ("r", mine), ("d", mine)]
+    for call in (lambda: stub._write(other, b""), lambda: stub._read(other), lambda: stub._delete(other),
+                 lambda: stub._read(credential.PRODUCTION_TARGET)):
+        with pytest.raises(fake_credential.RealBackendRefused):
+            call()
+    guard.allowed = credential.PRODUCTION_TARGET  # never allowed, whatever is asked
+    with pytest.raises(fake_credential.RealBackendRefused):
+        stub._read(credential.PRODUCTION_TARGET)
+    assert len(seen) == 3 and len(guard.refused) == 3 + 4 + 1  # what was refused is recorded, and nothing else got through
+
+
+def test_a_late_job_that_reaches_the_real_backend_after_its_test_ended_is_refused(canary, monkeypatch):
+    """The state after a test's end is the real backend behind the guard, with nobody allowed. A job left behind (a held-up
+    key check) that then calls the credential functions is refused, under a name that is not any test's, and the guard
+    records it so the worker fails."""
+    import fake_credential
+    from fake_github import drain
+
+    from study_transcriber.background import Background
+
+    guard = fake_credential.GUARD
+    late = f"study-transcriber/test-late-{canary[4:20].lower()}"
+    release = threading.Event()
+    bg = Background()
+
+    def late_job():
+        release.wait(10)
+        credential.save(canary)
+        return "reached"
+
+    try:
+        ticket = bg.submit(late_job)
+        with monkeypatch.context() as after:  # put back before the fixture checks the name at the end
+            # the test has "ended": the fixture's memory store and name are gone, the guarded real backend is what is left
+            after.setattr(credential, "_write", guard.guarded[0])
+            after.setattr(credential, "_read", guard.guarded[1])
+            after.setattr(credential, "_delete", guard.guarded[2])
+            after.setattr(credential, "target", lambda: late)
+            release.set()
+            assert ticket.wait(10)
+        assert isinstance(ticket.error, fake_credential.RealBackendRefused) and ticket.error.__cause__ is None
+        assert canary not in repr(ticket.error)
+        assert [kind for kind, name in guard.refused] == ["write"] and guard.refused[0][1] == late
+        assert "NONE" in listed(late)  # Windows itself was never reached
+    finally:
+        release.set()
+        drain([bg])
+        guard.real[2](late)  # whatever a broken guard let through is removed again
+        guard.refused.clear()
+
+
+def test_the_memory_store_is_per_test_and_thread_safe(canary):
+    import fake_credential
+
+    store = fake_credential.MemoryStore()
+    errors = []
+
+    def work(n):
+        try:
+            for i in range(200):
+                data = f"{n}-{i}".encode()
+                store.write(f"t{n}", bytearray(data))
+                assert store.read(f"t{n}") == data
+                assert store.read(f"t{n}", with_secret=False) == b""
+                assert store.delete(f"t{n}") is True
+        except BaseException as error:  # noqa: BLE001
+            errors.append(error)
+
+    threads = [threading.Thread(target=work, args=(n,)) for n in range(4)]
+    for each in threads:
+        each.start()
+    for each in threads:
+        each.join(30)
+    assert errors == [] and not any(each.is_alive() for each in threads)
+    assert store.read("t0") is None and store.delete("t0") is False

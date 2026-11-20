@@ -24,3 +24,6 @@ study_transcriber = ["fonts/*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 qt_api = "pyside6"
+markers = [
+    "real_store: uses Windows' own Credential Manager (under the test's own name), one test process at a time; every other test gets an in-memory store",
+]
