@@ -1757,7 +1757,8 @@ def test_outside_text_shown_as_plain_text(make_fake, qtbot, box, fake):
     # The tooltips show the same characters: as a rich-text tooltip they read back as the text itself.
     # The heading's counts carry the tool's own sentences (since when, the backup's state) as tooltips: no outside
     # text reaches them, so they are left out of the check that a tooltip repeats a label.
-    own = {"sinceChips", "sinceBackup"}
+    # The gear's tooltip ("Settings") is the tool's own word for an icon-only button, so it is left out too.
+    own = {"sinceChips", "sinceBackup", "gearButton"}
     tipped = [w for w in window.findChildren(QWidget) if w.toolTip() and w.objectName() not in own]
     assert len(tipped) >= 9  # now title, reply line, and the title or sub line of each new row at least
     names = {w.objectName() for w in tipped}

@@ -8,7 +8,7 @@ import pytest
 
 from study_transcriber import engine_setup, resources
 from study_transcriber.settings import Settings
-from study_transcriber.startup import check_tools, tools_from
+from study_transcriber.startup import check_tools, programs_found, tools_from
 
 FOUND = {
     "ffmpeg": r"C:\ff\ffmpeg.exe",
@@ -138,3 +138,34 @@ def test_tools_from_runs_the_helper_with_the_engines_own_isolated_python(tmp_pat
 
 def test_tools_from_keeps_a_usable_ffprobe_name_when_it_is_not_found(tmp_path):
     assert tools_from(make_settings(tmp_path), which_without("ffprobe")).ffprobe == ["ffprobe"]
+
+
+# ---- the Settings screen's list of programs found (Task 13) --------------------------------------------------------
+
+def test_programs_found_lists_each_program_and_where_it_is(tmp_path):
+    settings = make_settings(tmp_path)
+    found = programs_found(settings, lambda name: FOUND.get(name) or (r"C:\git\git.exe" if name == "git" else None))
+    assert [(p.name, p.optional) for p in found] == [
+        ("FFmpeg", False), ("FFprobe", False), ("yt-dlp", False), ("Git", False), ("Deno", True),
+        ("Speech engine", False)]
+    where = {p.name: p.where for p in found}
+    assert where == {"FFmpeg": FOUND["ffmpeg"], "FFprobe": FOUND["ffprobe"], "yt-dlp": str(settings.ytdlp),
+                     "Git": r"C:\git\git.exe", "Deno": FOUND["deno"], "Speech engine": str(settings.engine)}
+
+
+def test_programs_found_says_what_is_missing_without_touching_anything(tmp_path):
+    settings = make_settings(tmp_path)
+    settings.ytdlp.unlink()
+    (settings.engine / engine_setup.MANIFEST).unlink()
+    found = {p.name: p.where for p in programs_found(settings, which_without("ffmpeg", "deno", "git"))}
+    assert found["FFmpeg"] is None and found["Deno"] is None and found["Git"] is None
+    assert found["yt-dlp"] is None and found["Speech engine"] is None
+    assert found["FFprobe"] == FOUND["ffprobe"]
+    assert not settings.ytdlp.exists()
+
+
+def test_programs_found_agrees_with_the_start_check(tmp_path):
+    settings = make_settings(tmp_path)
+    which = which_without("ffprobe")
+    missing = {p.name for p in programs_found(settings, which) if p.where is None and not p.optional}
+    assert missing == {"FFprobe", "Git"} and len(check_tools(settings, which).blocking) == 1  # Git is not a start check

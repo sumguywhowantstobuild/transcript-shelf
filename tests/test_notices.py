@@ -162,6 +162,28 @@ def test_backup_states_become_notices():
     assert "TRANSCRIPTS_REMOTE" in address.text and address.steps
 
 
+def test_a_public_or_not_github_backup_is_a_notice_that_says_why_and_offers_no_try_now():
+    """Nothing is pushed to a public repository or an address that is not GitHub. The answer is kept until the tool
+    starts again, so Try now would not change it: the steps end with opening Transcriber again."""
+    public = notices.backup_notice(BackupState("needs_you", notes=2, reason="public"), REPO)
+    assert (public.level, public.key, public.title) == ("WARN", "backup", "Backup off")
+    assert public.text == "2 notes wait. The backup repository is public, so nothing is sent to it."
+    assert not public.fix and not public.fix_label and public.stacked
+    assert "private" in public.steps[0] and public.steps[-1] == "Close Transcriber and open it again."
+    other = notices.backup_notice(BackupState("needs_you", reason="not_github"), REPO)
+    assert other.text == "The backup address is not a GitHub repository, so nothing is sent."
+    assert "https://github.com/owner/name" in other.steps[0] and not other.fix
+    assert notices.backup_chip(BackupState("needs_you", notes=2, reason="public")) == (
+        "dot", "Backup pending: 2", "Backup pending: 2 notes wait")
+
+
+def test_a_backup_that_could_not_be_shown_private_is_pending_with_its_own_words():
+    unknown = notices.backup_notice(BackupState("pending", notes=1, reason="unknown"), REPO)
+    assert unknown == Notice("WARN", "backup", "1 note waits. Can't tell yet whether the backup repository is private, "
+                             "so nothing is sent; trying again after the next batch.", "Try now", "backup_now",
+                             title="Backup pending")
+
+
 def test_backup_paused_during_merge():
     merge = notices.backup_notice(BackupState("paused", reason="merge"), REPO)
     assert (merge.level, merge.key, merge.title) == ("WARN", "backup", "Backup paused")

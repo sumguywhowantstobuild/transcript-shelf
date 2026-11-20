@@ -145,6 +145,40 @@ QLabel#stepTag { color: $danger; background: transparent; border: 1px solid $dan
                  padding: 0 5px; }
 QLabel#waitingEmpty, QLabel#needsEmpty, QLabel#filedEmpty { color: $muted; }
 
+QPushButton#gearButton { background: transparent; color: $muted; border: 1px solid $line; border-radius: 4px; }
+QPushButton#gearButton:hover { border: 1px solid $text; }
+QPushButton#gearButton:focus { border: 1px solid $accentText; }
+
+QWidget#settingsPage { background: $win; }
+QScrollArea#settingsScroll, QWidget#settingsContent { background: $win; border: 0; }
+QFrame#settingsBar { background: $bar; border: 0; border-bottom: 1px solid $hair; }
+QFrame#settingsFooter { background: $bar; border: 0; border-top: 1px solid $hair; }
+QFrame[role="settingsGroup"] { background: transparent; border: 1px solid $hair; border-radius: 6px; }
+QFrame[role="settingsHeader"] { background: $panel; border: 0; border-bottom: 1px solid $hair;
+                                border-top-left-radius: 5px; border-top-right-radius: 5px; }
+QLabel[role="settingsLabel"], QLabel[role="settingsMuted"] { color: $muted; }
+QLabel[role="settingsText"] { color: $text; }
+QLabel[role="settingsText"][kind="ok"], QLabel[role="settingsMuted"][kind="ok"] { color: $ok; }
+QLabel[role="settingsText"][kind="bad"], QLabel[role="settingsMuted"][kind="bad"] { color: $danger; }
+QLineEdit[role="field"] { background: $field; color: $text; border: 1px solid $line; border-radius: 4px;
+                          padding: 0 10px; selection-background-color: $accent; selection-color: $onAccent; }
+QLineEdit[role="field"]:focus { border: 1px solid $accentText; }
+QListWidget[role="field"] { background: $field; color: $text; border: 1px solid $line; border-radius: 4px; outline: 0;
+                            padding: 2px; }
+QListWidget[role="field"]::item { padding: 4px 10px; }
+QListWidget[role="field"]::item:selected { background: $sel; color: $accentText; }
+QListWidget[role="field"]:focus { border: 1px solid $accentText; }
+QPushButton[role="primary"] { background: $accent; color: $onAccent; border: 1px solid $accent; border-radius: 4px;
+                              padding: 0 18px; }
+QPushButton[role="primary"]:focus { border: 1px solid $text; }
+QPushButton[role="primary"]:pressed { background: $accentText; border: 1px solid $accentText; }
+QPushButton[role="choice"] { background: transparent; color: $text; border: 1px solid $line; border-radius: 3px;
+                             padding: 0 12px; }
+QPushButton[role="choice"]:hover { border: 1px solid $text; }
+QPushButton[role="choice"]:focus { border: 1px solid $accentText; }
+QPushButton[role="choice"]:checked { background: $sel; color: $accentText; border: 1px solid $accentLine;
+                                     padding-left: 26px; }
+
 QListView#tagPopup { background: $win; color: $text; border: 1px solid $line; outline: 0; padding: 2px; }
 QListView#tagPopup::item { padding: 4px 10px; }
 QListView#tagPopup::item:selected { background: $sel; color: $accentText; }

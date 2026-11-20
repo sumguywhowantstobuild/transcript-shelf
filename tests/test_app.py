@@ -535,9 +535,69 @@ def test_the_window_is_given_the_working_folder_the_repo_and_the_tag_completions
     window = start.window
     assert window.blocked is False and window.open_outside is app.open_outside
     assert window.kwargs["home"] == tmp_path and window.kwargs["repo"] == transcripts
-    assert set(window.kwargs) == {"home", "repo", "tags", "last_open", "recheck"}
+    assert set(window.kwargs) == {"home", "repo", "tags", "last_open", "recheck", "settings_screen"}
     assert asked == []  # nothing is read until the window asks
     assert window.kwargs["tags"]() == ["python", "n8n"] and asked == [transcripts]
+
+
+def test_the_gear_gets_a_settings_screen_made_from_the_file_as_it_is_each_time(start, qapp, tmp_path):
+    from study_transcriber.settings_screen import SettingsScreen
+
+    assert run(qapp) == 0
+    make = start.window.kwargs["settings_screen"]
+    screens = [make()]
+    assert isinstance(screens[0], SettingsScreen) and screens[0].inboxEdit.text() == ""
+    (tmp_path / "settings.env").write_text("INBOX_REPO=someone/inbox\n", encoding="utf-8")  # saved earlier, or by hand
+    screens.append(make())
+    assert screens[1].inboxEdit.text() == "someone/inbox"
+    (tmp_path / "settings.env").write_text("NOT_A_NAME=1\n", encoding="utf-8")
+    assert make() is None  # a file that cannot be read gives no screen; the window says to fix it first
+    for screen in screens:
+        screen.deleteLater()
+
+
+def test_saved_words_and_backup_address_reach_the_running_worker(tmp_path):
+    from study_transcriber.progress import ProgressBox
+    from study_transcriber.settings import LiveSettings
+
+    box = ProgressBox()
+    checks = app._Checks(tmp_path, None, box, [])
+    checks.apply_saved({"WORD_LIST": "B.", "TRANSCRIPTS_REMOTE": "x"})  # no worker running: nothing to tell, no error
+    assert checks.live is None and box.take_backup_request() is False
+    checks.live = LiveSettings("A.", "https://github.com/o/n.git")
+    checks.apply_saved({"WORD_LIST": "B, C."})  # words alone: the next link uses them, no backup request
+    assert checks.live.get() == ("B, C.", "https://github.com/o/n.git") and box.take_backup_request() is False
+    checks.apply_saved({"TRANSCRIPTS_REMOTE": "https://github.com/o/new.git", "THEME": "Light"})
+    assert checks.live.get() == ("B, C.", "https://github.com/o/new.git")
+    assert box.take_backup_request() is True  # the worker is asked to look, so the new address is checked at once
+    checks.apply_saved({"TRANSCRIPTS_REMOTE": ""})  # cleared: sending stops
+    assert checks.live.get()[1] == "" and box.take_backup_request() is True
+    checks.apply_saved({"TRANSCRIPTS_PATH": "D:\\elsewhere", "INBOX_REPO": "o/i"})  # these wait for the next start
+    assert checks.live.get() == ("B, C.", "") and box.take_backup_request() is False
+
+
+def test_the_started_worker_follows_what_settings_saves(tmp_path, monkeypatch):
+    """The worker's context is given the live settings the screen's Save updates."""
+    from study_transcriber.progress import ProgressBox
+
+    started = []
+    from types import SimpleNamespace
+
+    fake_thread = lambda target, args, daemon: SimpleNamespace(start=lambda: started.append(args[0]))  # noqa: E731
+    monkeypatch.setattr(app, "threading", SimpleNamespace(Thread=fake_thread))  # only this module's name, not the real one
+    settings = app.load_settings(tmp_path, {"USERPROFILE": str(tmp_path)})
+    checks = app._Checks(tmp_path, None, ProgressBox(), [])
+    checks._start_worker(settings)
+    (ctx,) = started
+    assert ctx.live is checks.live and ctx.live.get() == (settings.word_list, settings.transcripts_remote)
+    checks.apply_saved({"WORD_LIST": "New."})
+    assert ctx.live.get()[0] == "New."
+
+
+def test_the_theme_in_the_settings_is_applied_at_start(start, qapp, tmp_path):
+    (tmp_path / "settings.env").write_text("THEME=Light\n", encoding="utf-8")
+    assert run(qapp) == 0
+    assert start.themes == [(qapp, "dark"), (qapp, "light")]  # dark for any box shown first, then the chosen look
 
 
 def test_without_usable_settings_the_window_has_no_repo_and_no_tags(start, qapp, monkeypatch, tmp_path):

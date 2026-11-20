@@ -53,6 +53,14 @@ def make_bare(path: Path) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def backup_is_private(monkeypatch):
+    """These tests are about commits and pushes to a local bare folder, which is not a GitHub address; the privacy check
+    that stands in front of every push (``test_backup_privacy.py`` tests it) is told "private" here, and no test in this
+    file reaches GitHub."""
+    monkeypatch.setattr(commit, "backup_privacy", lambda remote, github=None, git=None, cwd=None: "private")
+
+
 @pytest.fixture
 def repo(tmp_path):
     return make_repo(tmp_path / "transcripts")
@@ -373,7 +381,7 @@ def test_push_sends_exactly_origin_main_without_prompts_and_with_the_limit(pushi
     spy = Spy()
     push_backup(pushing, git=spy)
     (push,) = spy.commands("push")
-    assert push == ["git", "-C", str(repo), "push", "origin", "main"]
+    assert push == ["git", "-C", str(repo), "push", "--", pushing.transcripts_remote, "main"]  # the address, not "origin"
     kwargs = next(kw for cmd, kw in spy.calls if "push" in cmd)
     assert kwargs["timeout"] == 60 and kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
     assert kwargs["env"]["GCM_INTERACTIVE"] == "never"

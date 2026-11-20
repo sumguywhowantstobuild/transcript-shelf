@@ -31,7 +31,8 @@ from study_transcriber.progress import (
     ProgressBox, Reply, failed_reporter, finished_reporter, info_reporter, step_reporter,
 )
 from study_transcriber.repo import existing_tags, repo_problem
-from study_transcriber.settings import Settings, SettingsError, home_dir, load_settings
+from study_transcriber.settings import LiveSettings, Settings, SettingsError, home_dir, load_settings
+from study_transcriber.settings_screen import SettingsScreen
 from study_transcriber.startup import check_tools, tools_from
 from study_transcriber.tray import Notifier, TrayIcon, carrying_words
 from study_transcriber.window import MainWindow
@@ -72,6 +73,7 @@ class _Checks:
         self._quitting = quitting  # set by the window when the app quits; the worker then records nothing more
         self.settings: Settings | None = None
         self.running = False
+        self.live: LiveSettings | None = None  # what the running worker follows of what Settings saves
 
     def run(self, first: bool = False) -> tuple[list[Notice], bool]:
         """The notices that stand now, and whether links are still held back."""
@@ -98,23 +100,50 @@ class _Checks:
             self._start_worker(settings)
         return found, held
 
+    def apply_saved(self, changes: dict[str, str]) -> None:
+        """Settings saved ``changes`` (setting name to its new text). The words reach the worker for the next link it
+        starts; a new or cleared backup address reaches it now: the worker checks a new one in the background before it
+        sends anything, and a cleared one stops sending at once (the worker is asked to look, once the line is idle).
+        Anything else is used from the next start."""
+        live = self.live
+        if live is None:  # the worker is not running (a problem holds links back): the next start reads the file
+            return
+        live.set(changes.get("WORD_LIST"), changes.get("TRANSCRIPTS_REMOTE"))
+        if "TRANSCRIPTS_REMOTE" in changes:
+            self._box.request_backup()
+
     def recheck(self) -> Recheck:
         found, held = self.run()
         return Recheck(found, held, self.settings.transcripts if self.settings is not None else None)
 
     def _start_worker(self, settings: Settings) -> None:
         box = self._box
+        self.live = LiveSettings(settings.word_list, settings.transcripts_remote)
         ctx = Context(settings, tools_from(settings, shutil.which), self._line, date.today, step_reporter(box),
                       say=box.say, backup=box.set_backup, on_bytes=box.set_bytes, on_progress=box.set_progress,
                       on_info=info_reporter(box), on_failed=failed_reporter(box),
                       wants_backup=box.take_backup_request, quitting=self._quitting,
-                      on_hand_changes=box.set_hand_changes, on_deleted_list=box.set_deleted_list_problem)
+                      on_hand_changes=box.set_hand_changes, on_deleted_list=box.set_deleted_list_problem,
+                      live=self.live)
         threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()
         self.running = True
 
 
 def _tray_available() -> bool:
     return QSystemTrayIcon.isSystemTrayAvailable()
+
+
+def _settings_screen(home, checks: _Checks) -> Callable[[], SettingsScreen | None]:
+    """The gear's Settings: the file is read afresh each time it is opened (a save earlier in this run, or a hand edit,
+    is then what the screen shows); a file that cannot be read gives None, and the window says to fix it first. What the
+    screen saves reaches the running worker through ``checks.apply_saved``."""
+    def make() -> SettingsScreen | None:
+        try:
+            settings = load_settings(home, os.environ)
+        except SettingsError:
+            return None
+        return SettingsScreen(home, settings, on_saved=checks.apply_saved)
+    return make
 
 
 def _tags_of(checks: _Checks) -> Callable[[], list[str]]:
@@ -158,9 +187,11 @@ def main_window(argv: list[str] | None = None) -> int:
         # Links already in the line stay saved and wait for a start that works.
         notices, blocked = checks.run(first=True)
         settings = checks.settings
+        if settings is not None and settings.theme != "Dark":  # the look the settings ask for (dark is already on);
+            theme.apply(application, settings.theme.lower())  # "System" follows Windows' app theme as of now
         window = MainWindow(line, box, notices, blocked=blocked, open_outside=open_outside, home=home,
                             repo=settings.transcripts if settings else None, tags=_tags_of(checks),
-                            last_open=last_open, recheck=checks.recheck)
+                            last_open=last_open, recheck=checks.recheck, settings_screen=_settings_screen(home, checks))
         # The lock is held before this listens, and the second copy retries, so the order is safe; it is listened to
         # last because what it calls is the window.
         server = InstanceServer(server_name(), window.bring_to_front)

@@ -29,11 +29,11 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
-from study_transcriber import net
+from study_transcriber import background, net
 from study_transcriber.captions import transcribe
 from study_transcriber.checker import check_note, inside
 from study_transcriber.commit import (
-    CHANGED_WHY, BackupState, HandChanges, flush_outbox, hand_changes, is_note_path, push_backup,
+    CHANGED_WHY, BackupState, HandChanges, PrivacyGate, flush_outbox, hand_changes, is_note_path, push_backup,
 )
 from study_transcriber.deleted import FILE as DELETED_LIST
 from study_transcriber.deleted import ListNotUpdated, find_deleted, read_deleted, take_off
@@ -49,7 +49,7 @@ from study_transcriber.note import note_rel, render_note, render_post_note
 from study_transcriber.paragraphs import group
 from study_transcriber.proc import Result, run
 from study_transcriber.repo import find_by_url, find_existing, repo_problem, write_new
-from study_transcriber.settings import Settings
+from study_transcriber.settings import LiveSettings, Settings
 from study_transcriber.startup import Tools
 from study_transcriber.xpost import XPostError, fetch_post, post_title, status_id
 
@@ -75,6 +75,10 @@ class Context:
     backup: Callable[[BackupState], None] = _ignore  # the backup's state, each time it changes
     wants_backup: Callable[[], bool] = _never  # the window's "Try now": True once per press, taken when idle
     git: Callable[..., Result] = run  # replaced in tests
+    # The words and the backup address as Settings last saved them (the window writes, the worker reads); None in tests.
+    live: LiveSettings | None = None
+    github: Callable[..., net.Response] = net.github  # the backup's privacy check asks it (replaced in tests)
+    submit: Callable[..., object] = background.submit  # where that check runs: the one background thread
     on_bytes: Callable[[int], None] = _ignore  # bytes the download has fetched so far, each time it grows
     on_progress: Callable[[float, float], None] = _ignore  # how far through the audio the engine is, and its length
     on_info: Callable[[str, str], None] = _ignore  # (title, platform) right after the details, before the duplicate check
@@ -102,10 +106,22 @@ class Outcome:
     file_path: str | None = None  # "deleted" only, for a dropped file: the file File it anyway adds again
 
 
+def _current(ctx: Context) -> Context:
+    """``ctx`` with the word list and the backup address Settings last saved (``ctx.live``), when it has any; the rest of
+    the settings are the ones the worker started with."""
+    if ctx.live is None:
+        return ctx
+    words, remote = ctx.live.get()
+    if words == ctx.settings.word_list and remote == ctx.settings.transcripts_remote:
+        return ctx
+    return replace(ctx, settings=replace(ctx.settings, word_list=words, transcripts_remote=remote))
+
+
 def process(item: Item, ctx: Context) -> Outcome:
     """File one link. Raises ``StepFailed`` naming the step that failed; a bug in a step is reported the
     same way, so one bad link never stops the worker."""
     reached = {"step": "download"}
+    ctx = _current(ctx)  # the words saved in Settings since the last link are used by this one
     try:
         return _file(item, ctx, reached)
     except StepFailed:
@@ -541,11 +557,20 @@ class _Backup:
         self._ctx = ctx
         self._told: dict[str, str | None] = {"commit": None, "push": None, "read": None}
         self._state = BackupState("unknown")
+        # A private or public answer stands for the address until it changes or the tool starts again (this lives as
+        # long as the worker); an unknown one is asked again before the next push.
+        # The check runs on the background thread and the worker never waits for it: it goes on taking links and sends
+        # at its first settle after the answer is in (``retry_due``). The probe runs in the transcripts repo.
+        self._privacy = PrivacyGate(ctx.github, ctx.git, ctx.submit, ctx.settings.transcripts)
+
+    def retry_due(self) -> bool:
+        """A privacy check has finished since the last settle, so what it held back can be sent now."""
+        return self._privacy.ready()
 
     def settle(self, at_start: bool = False, asked: bool = False) -> None:
         """Commit what the outbox holds, then push after a commit that worked and once at start. ``asked`` is the
         window's Try now: it pushes like a start does and says how it went."""
-        ctx = self._ctx
+        ctx = _current(self._ctx)  # the backup address Settings saved last
         committed = False
         paused = None
         looked = False  # the repo's state was read this time (an error leaves a pause standing as it was)
@@ -581,7 +606,7 @@ class _Backup:
             self._report(BackupState("pushing", notes))
 
         try:
-            pushed = push_backup(ctx.settings, ctx.git, on_sending=going_out)
+            pushed = push_backup(ctx.settings, ctx.git, on_sending=going_out, privacy=self._privacy)
         except Exception as error:
             self._report(before)  # not left saying "Backing up" after a push that never answered
             self._tell("push", f"backup: something unexpected went wrong ({type(error).__name__}). "
@@ -663,4 +688,6 @@ def worker_loop(ctx: Context, finished: Callable[[Outcome | None], None], sleep=
         elif ctx.wants_backup():
             backup.settle(asked=True)
             _scan_hand_changes(ctx)
+        elif backup.retry_due():  # the privacy check came back while links were being filed or the line was idle
+            backup.settle(at_start=True)
         sleep(_IDLE_SECONDS)

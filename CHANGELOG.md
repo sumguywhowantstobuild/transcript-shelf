@@ -5,6 +5,10 @@
 
 ### Added
 <!-- new features, one bullet each -->
+- Settings, opened from the gear: the transcripts folder, the backup address with a test, the phone inbox name, the
+  laptop key (kept only in Windows Credential Manager, checked once against the inbox), the key expiry date, the words
+  that come out wrong, the programs found, the theme, and a check for a new version.
+- The backup is pushed only to a GitHub repository shown to be private.
 
 ### Changed
 <!-- changes to existing behavior -->

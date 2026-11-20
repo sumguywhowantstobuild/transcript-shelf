@@ -4,12 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "study-transcriber"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Turns pasted video links into transcript notes filed in their own git repository."
 requires-python = ">=3.14"
 # The runtime pins, with hashes, are in requirements.txt (compiled from requirements.in); the development
 # ones (pytest, pytest-qt) are in requirements-dev.txt.
 dependencies = ["PySide6-Essentials==6.12.0", "PyYAML==6.0.3"]
+
+# The one place the version number lives; the Settings screen and the package both read it from there.
+[tool.setuptools.dynamic]
+version = { attr = "study_transcriber._version.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

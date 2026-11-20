@@ -185,8 +185,26 @@ def backup_notice(state: BackupState, repo: Path | None) -> Notice | None:
     here = f"Open a terminal in {repo}." if repo is not None else "Open a terminal in the transcripts folder."
     waiting = f"{_wait(state.notes)}. " if state.notes else ""  # no "0 notes wait" when none were counted
     if state.state == "pending":
+        if state.reason == "checking":  # on its way by itself: the worker sends once the answer is in
+            return Notice("INFO", "backup", f"{waiting}Checking that the backup repository is private; nothing is sent "
+                          "until it has been shown to be.", title="Backup pending")
+        if state.reason == "unknown":  # the repository could not be shown to be private, so nothing is sent
+            return Notice("WARN", "backup", f"{waiting}Can't tell yet whether the backup repository is private, so "
+                          "nothing is sent; trying again after the next batch.", "Try now", "backup_now",
+                          title="Backup pending")
         return Notice("WARN", "backup", f"{waiting}Can't reach GitHub; trying again after the next batch.",
                       "Try now", "backup_now", title="Backup pending")
+    if state.state == "needs_you" and state.reason in ("public", "not_github"):
+        # No Try now: the answer is kept until the tool starts again, so the person fixes it, then opens it again.
+        if state.reason == "public":
+            text = f"{waiting}The backup repository is public, so nothing is sent to it."
+            steps = ("Make the repository private on GitHub (its Settings, Danger Zone, Change visibility), or put "
+                     "the address of a private repository in Settings.", "Close Transcriber and open it again.")
+        else:
+            text = f"{waiting}The backup address is not a GitHub repository, so nothing is sent."
+            steps = ("Open Settings and enter it as https://github.com/owner/name or git@github.com:owner/name.git, "
+                     "or leave it empty to turn the backup off.", "Close Transcriber and open it again.")
+        return Notice("WARN", "backup", text, title="Backup off", steps=steps)
     if state.state == "needs_you":
         if state.reason == "no_origin":
             why = "The transcripts repo has no 'origin' to send to."

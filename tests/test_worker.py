@@ -42,6 +42,14 @@ def git(repo, *args, check=True) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=check)
 
 
+@pytest.fixture(autouse=True)
+def backup_is_private(monkeypatch):
+    """The pushing tests push to a local bare folder, which is not a GitHub address; the privacy check in front of every
+    push (``test_backup_privacy.py`` tests it, and the gate's own wiring) is told "private" here, so no test in this file
+    reaches GitHub."""
+    monkeypatch.setattr(commit, "backup_privacy", lambda remote, github=None, git=None, cwd=None: "private")
+
+
 @pytest.fixture
 def home(tmp_path):
     path = tmp_path / "home"
@@ -975,7 +983,8 @@ def test_the_backup_states_follow_the_batches(pushing, line, repo, bare, ids_fro
     wait_for(lambda: line.snapshot().done == 1 and line.outbox_pending() == [] and in_sync(repo, bare)
              and backup_counts[-1].state == "up_to_date")
     finish()
-    assert states(backup_counts) == ["pushing", "up_to_date", "after_line", "pushing", "up_to_date"]
+    # "pending" is the start's push held for the privacy check, which the worker does not wait for
+    assert states(backup_counts) == ["pending", "pushing", "up_to_date", "after_line", "pushing", "up_to_date"]
     sent = [each for each in backup_counts if each.state == "pushing"]
     assert sent[-1].notes == 1
 
@@ -1007,9 +1016,11 @@ def test_a_failing_push_never_stops_the_worker_or_loses_a_commit(pushing, line, 
                                                  "host: github.com") if "push" in cmd else None)
     line.add(link_for("one"), "")
     finish = run_worker(replace(pushing, git=offline))
-    wait_for(lambda: line.outbox_pending() == [] and offline.pushes() >= 2)  # one at start, one after the batch
+    # The first push waits for the privacy check (which the worker does not wait for): it goes at the first settle after
+    # the answer is in, then one after each batch.
+    wait_for(lambda: line.outbox_pending() == [] and offline.pushes() >= 1)
     line.add(link_for("two"), "")
-    wait_for(lambda: line.outbox_pending() == [] and offline.pushes() >= 3 and line.snapshot().done == 2)
+    wait_for(lambda: line.outbox_pending() == [] and offline.pushes() >= 2 and line.snapshot().done == 2)
     finish()
     assert subjects(repo)[:2] == ["transcripts: file 1 videos"] * 2
     assert backup_counts[-1] == commit.BackupState("pending", notes=2)  # both batches' notes are not on GitHub yet
@@ -1043,7 +1054,7 @@ def test_try_now_pushes_once_the_line_is_idle_and_says_how_it_went(pushing, line
 
 
 def test_a_push_that_blows_up_after_it_started_is_not_left_saying_backing_up(pushing, backup_counts, monkeypatch):
-    def broken(settings, git, on_sending=None):
+    def broken(settings, git, on_sending=None, privacy=None):
         on_sending(2)
         raise RuntimeError("git exploded")
 
@@ -1058,7 +1069,7 @@ def test_a_push_that_needs_you_says_why_in_its_state(pushing, line, repo, ids_fr
                           if "push" in cmd else None)
     line.add(link_for("one"), "")
     finish = run_worker(replace(pushing, git=refused))
-    wait_for(lambda: line.outbox_pending() == [] and refused.pushes() >= 2)
+    wait_for(lambda: line.outbox_pending() == [] and refused.pushes() >= 1)
     finish()
     assert backup_counts[-1] == commit.BackupState("needs_you", notes=1, reason="refused")
 
@@ -1071,11 +1082,103 @@ def test_hanging_git_stopped_at_limit_and_the_worker_carries_on(pushing, line, r
                        if "push" in cmd else None)
     line.add(link_for("one"), "")
     finish = run_worker(replace(pushing, git=hang))
-    wait_for(lambda: line.outbox_pending() == [] and hang.pushes() >= 2)
+    wait_for(lambda: line.outbox_pending() == [] and hang.pushes() >= 1)
     line.add(link_for("two"), "")  # the worker is past a hung push and takes the next link
-    wait_for(lambda: line.snapshot().done == 2 and line.outbox_pending() == [] and hang.pushes() >= 3, seconds=60)
+    wait_for(lambda: line.snapshot().done == 2 and line.outbox_pending() == [] and hang.pushes() >= 2, seconds=60)
     finish()
     assert (repo / note_for("two")).is_file() and committed_in_head(repo) == [note_for("two")]
+
+
+def test_a_slow_privacy_check_does_not_stall_the_queue_and_the_backup_goes_out_once_it_is_in(
+        pushing, line, repo, bare, ids_from_urls, monkeypatch, backup_counts):
+    """The check is out on the background thread and blocked. Links keep being filed (and committed in their batches);
+    nothing is sent; when the check comes back the worker, idle, sends everything that waited."""
+    from study_transcriber.background import Background
+
+    release = threading.Event()
+    asked = []
+    monkeypatch.setattr(commit, "backup_privacy", lambda remote, github=None, git=None, cwd=None:
+                        (asked.append(remote), release.wait(30), "private")[2])
+    bg = Background()
+    for name in ("one", "two"):
+        line.add(link_for(name), "")
+    finish = run_worker(replace(pushing, submit=bg.submit))
+    try:
+        wait_for(lambda: line.snapshot().done == 2 and line.outbox_pending() == [])  # filed and committed, check blocked
+        assert asked and not in_sync(repo, bare)
+        line.add(link_for("three"), "")
+        wait_for(lambda: line.snapshot().done == 3 and line.outbox_pending() == [])  # still taking links meanwhile
+        assert not in_sync(repo, bare) and len(asked) == 1  # nothing sent, and one check, not one per batch
+        assert backup_counts and backup_counts[-1].state == "pending" and backup_counts[-1].reason == "checking"
+        release.set()
+        wait_for(lambda: in_sync(repo, bare))  # the first settle after the answer sends all three notes
+        wait_for(lambda: backup_counts[-1].state == "up_to_date")
+    finally:
+        release.set()
+        finish()
+        bg.stop()
+    assert sorted(committed_in_head(repo)) == [note_for("three")] and len(asked) == 1
+
+
+def test_words_saved_in_settings_are_used_by_the_next_link_the_worker_starts(ctx, line, repo, ids_from_urls, engine_calls):
+    from study_transcriber.settings import LiveSettings
+
+    live = LiveSettings("Claude Code.", "")
+    finish = run_worker(replace(ctx, live=live))
+    try:
+        line.add(link_for("one"), "")
+        wait_for(lambda: line.snapshot().done == 1)
+        live.set(word_list="Obsidian, Make.")  # what Settings does at Save
+        line.add(link_for("two"), "")
+        wait_for(lambda: line.snapshot().done == 2)
+    finally:
+        finish()
+    assert [call["argv"][2] for call in engine_calls()] == ["Claude Code.", "Obsidian, Make."]
+
+
+def test_a_cleared_backup_address_stops_the_backup_at_once(pushing, line, repo, bare, ids_from_urls, backup_counts):
+    from study_transcriber.settings import LiveSettings
+
+    live = LiveSettings(pushing.settings.word_list, pushing.settings.transcripts_remote)
+    asked = threading.Event()
+    wants = lambda: asked.is_set() and not asked.clear()  # noqa: E731  (Try now: once per press)
+    finish = run_worker(replace(pushing, live=live, wants_backup=wants))
+    try:
+        line.add(link_for("one"), "")
+        wait_for(lambda: in_sync(repo, bare))
+        live.set(transcripts_remote="")  # Settings: the backup address was cleared
+        line.add(link_for("two"), "")
+        wait_for(lambda: line.snapshot().done == 2 and line.outbox_pending() == [])
+        assert not in_sync(repo, bare)  # the new note was committed here and sent nowhere
+        asked.set()
+        wait_for(lambda: backup_counts[-1].state == "off")
+    finally:
+        finish()
+    assert not in_sync(repo, bare)
+
+
+def test_a_changed_backup_address_is_checked_before_anything_goes_to_it(pushing, line, repo, bare, ids_from_urls,
+                                                                         monkeypatch, tmp_path):
+    from study_transcriber.settings import LiveSettings
+
+    other = tmp_path / "other.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(other)], check=True, capture_output=True)
+    asked = []
+    monkeypatch.setattr(commit, "backup_privacy", lambda remote, github=None, git=None, cwd=None:
+                        asked.append(remote) or ("private" if remote == str(other) else "public"))
+    live = LiveSettings(pushing.settings.word_list, str(bare))  # the address the worker started with: public
+    finish = run_worker(replace(pushing, settings=replace(pushing.settings, transcripts_remote=str(bare)), live=live))
+    try:
+        line.add(link_for("one"), "")
+        wait_for(lambda: line.snapshot().done == 1 and line.outbox_pending() == [] and asked == [str(bare)])
+        assert not in_sync(repo, other)  # the old address is public: nothing was sent anywhere
+        git(repo, "remote", "set-url", "origin", str(other))  # the person points origin at the replacement...
+        live.set(transcripts_remote=str(other))  # ...and Settings saved it
+        line.add(link_for("two"), "")
+        wait_for(lambda: in_sync(repo, other))
+    finally:
+        finish()
+    assert asked[:1] == [str(bare)] and str(other) in asked  # the new address was checked, and only then sent to
 
 
 def test_a_note_that_cannot_be_read_is_kept_and_told_once_in_plain_words(ctx, line, repo, said, monkeypatch):

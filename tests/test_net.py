@@ -4,6 +4,7 @@ Everything here talks to a local HTTPS server on 127.0.0.1. Its certificate is m
 ships with Git for Windows and is never committed (a private key in the repository would trip the secret scan)."""
 
 import getpass
+import http.client
 import json
 import os
 import re
@@ -13,6 +14,7 @@ import ssl
 import subprocess
 import threading
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -104,8 +106,27 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"this is not an http status line\r\n\r\n")
             self.wfile.flush()
             self.close_connection = True
+        elif path == "/repos/o/n":  # the shapes below were taken from api.github.com on 2026-11-20 (no key)
+            self._send(200, json.dumps({"private": False, "full_name": "o/n"}).encode(),
+                       [("Content-Type", "application/json; charset=utf-8")])
+        elif path in ("/status/401", "/status/403", "/status/404"):
+            body = json.dumps({"message": "SECRET-SERVER-TEXT", "documentation_url": "https://docs.github.com/x",
+                               "status": path[-3:]}).encode()
+            self._send(int(path[-3:]), body, [("Content-Type", "application/json; charset=utf-8")])
+        elif path == "/status/500":
+            self._send(500, b"oops, not json")
+        elif path == "/status/204":
+            self._send(204)
+        elif path == "/redirect-moved":
+            self._send(301, headers=[("Location", "/small")])
         else:
             self._send(404)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        self.server.requests.append((self.path, dict(self.headers)))
+        self.server.bodies.append(self.rfile.read(length))
+        self._send(201, json.dumps({"ok": True}).encode(), [("Content-Type", "application/json")])
 
 
 class _Server(ThreadingHTTPServer):
@@ -116,6 +137,7 @@ class _Server(ThreadingHTTPServer):
         self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self._context.load_cert_chain(str(cert), str(key))
         self.requests: list[tuple[str, dict]] = []
+        self.bodies: list[bytes] = []
 
     def get_request(self):
         sock, address = super().get_request()
@@ -371,3 +393,406 @@ def test_net_user_agent_has_no_personal_details(server, trusting, tmp_path):
         assert not [p for p in personal if p in everything]
         # Only what an HTTP client needs: no cookies, no authorisation, no referer, nothing else that identifies.
         assert {k.lower() for k in headers} <= {"host", "user-agent", "accept-encoding", "connection"}
+
+
+# ---- keyed GitHub calls ----------------------------------------------------------------------------------------
+# GitHub's address and the TLS policy are fixed in net.py: ``net.github`` takes neither. The real function is run, with
+# its real opener (redirect handler, headers, answer reading); only the transport beneath it is faked, by sending what
+# ``HTTPSHandler`` would send over TLS to a local plain-HTTP server instead. Every other module's tests replace the whole
+# call through ``github=``.
+
+class _PlainServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), _Handler)
+        self.requests: list[tuple[str, dict]] = []
+        self.bodies: list[bytes] = []
+
+
+class _Api:
+    def __init__(self, call, server):
+        self._call, self.server = call, server
+
+    def __call__(self, method, path, key=None, body=None):
+        return self._call(method, path, key, body)
+
+
+@pytest.fixture
+def api(monkeypatch):
+    server = _PlainServer()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    opened = []
+
+    def https_open(self, req):
+        opened.append(req.full_url)
+        return self.do_open(lambda host, **kw: http.client.HTTPConnection("127.0.0.1", port, timeout=kw.get("timeout")),
+                            req)
+
+    monkeypatch.setattr(net.urllib.request.HTTPSHandler, "https_open", https_open)
+    monkeypatch.setattr(net.urllib.request, "getproxies", lambda: {})  # a system proxy would sit in front of the fake
+    result = _Api(net.github, server)
+    result.opened = opened
+    yield result
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
+
+
+def test_github_sends_the_fixed_headers_and_the_key_only_in_authorization(api, canary):
+    server = api.server
+    answer = api("GET", "/repos/o/n", canary)
+    assert answer.status == 200
+    assert api.opened == ["https://api.github.com/repos/o/n"]  # the address the real call built
+    (_, sent), = server.requests
+    headers = {name.lower(): value for name, value in sent.items()}  # urllib spells names its own way; case is free
+    assert headers["authorization"] == f"Bearer {canary}"
+    assert headers["accept"] == "application/vnd.github+json"
+    assert headers["x-github-api-version"] == "2022-11-28"
+    assert headers["user-agent"] == net.USER_AGENT
+    assert [k for k, v in headers.items() if canary in v] == ["authorization"]
+    assert canary not in server.requests[0][0]  # not in the address either
+
+
+def test_github_without_a_key_sends_no_authorization(api):
+    api("GET", "/repos/o/n")
+    (_, headers), = api.server.requests
+    assert "Authorization" not in headers
+    assert headers["Accept"] == "application/vnd.github+json" and headers["User-Agent"] == net.USER_AGENT
+
+
+def test_github_returns_the_status_the_json_and_the_headers(api):
+    answer = api("GET", "/repos/o/n")
+    assert answer == net.Response(200, {"private": False, "full_name": "o/n"}, answer.headers)
+    assert answer.headers["content-type"].startswith("application/json")  # header names come back lower-case
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 500])
+def test_github_error_statuses_are_answers_the_caller_reads(api, status):
+    answer = api("GET", f"/status/{status}")
+    assert answer.status == status
+    if status == 500:
+        assert answer.json is None  # not JSON: nothing is made up
+    else:
+        assert answer.json["message"] == "SECRET-SERVER-TEXT"  # the data is the caller's; it is never in an error text
+
+
+def test_github_an_empty_answer_has_no_json(api):
+    assert api("GET", "/status/204").json is None
+
+
+@pytest.mark.parametrize("path", ["/redirect-ok", "/redirect-moved"])
+def test_keyed_call_refuses_redirect(api, canary, path):
+    """A redirect is never followed, so the key cannot be sent anywhere GitHub did not name in the call itself. The
+    server sees one request only, and the error holds the status and fixed words."""
+    with pytest.raises(net.NetError) as error:
+        api("GET", path, canary)
+    assert len(api.server.requests) == 1 and len(api.opened) == 1
+    assert error.value.status in (301, 302)
+    assert canary not in str(error.value) and "/small" not in str(error.value)
+    assert str(error.value) == net.REDIRECT_REFUSED
+
+
+def test_an_unkeyed_call_refuses_a_redirect_too(api):
+    with pytest.raises(net.NetError):
+        api("GET", "/redirect-ok")
+    assert len(api.server.requests) == 1
+
+
+def test_github_post_sends_the_json_body(api, canary):
+    answer = api("POST", "/repos/o/n/issues", canary, {"title": "a", "labels": ["x"]})
+    assert answer.status == 201 and answer.json == {"ok": True}
+    assert json.loads(api.server.bodies[0]) == {"title": "a", "labels": ["x"]}
+    headers = {name.lower(): value for name, value in api.server.requests[0][1].items()}
+    assert headers["content-type"] == "application/json" and headers["authorization"] == f"Bearer {canary}"
+
+
+def test_no_setting_or_env_var_changes_the_api_host(monkeypatch, tmp_path, canary):
+    """GitHub's address is one constant. Environment variables that name another host (GitHub's own tools read these),
+    a settings file naming one, and a proxy variable change nothing: the call is opened for api.github.com."""
+    assert net._API_ORIGIN == "https://api.github.com"
+    for name in ("GITHUB_API_URL", "GH_HOST", "GITHUB_SERVER_URL", "GITHUB_API", "API_ORIGIN", "GH_ENTERPRISE_TOKEN"):
+        monkeypatch.setenv(name, "https://evil.example")
+    (tmp_path / "settings.env").write_text("GITHUB_API_URL=https://evil.example\n", encoding="utf-8")
+    opened = []
+
+    def spy(self, request, *args, **kwargs):
+        opened.append(request.full_url)
+        raise net.urllib.error.URLError("no network in tests")
+
+    monkeypatch.setattr(net.urllib.request.OpenerDirector, "open", spy)
+    for path in ("/repos/o/n", "/repos/o/n/releases/latest"):
+        with pytest.raises(net.NetError):
+            net.github("GET", path, canary)
+    assert opened == ["https://api.github.com/repos/o/n", "https://api.github.com/repos/o/n/releases/latest"]
+    assert net._github_url("/repos/o/n") == "https://api.github.com/repos/o/n"
+
+
+def test_a_proxy_variable_only_ever_sees_a_tunnel_to_github_never_the_key(monkeypatch, canary):
+    """HTTPS_PROXY may send the call through a proxy, but only as a tunnel to api.github.com:443: the proxy is shown
+    that name and nothing else (the request, with its Authorization, is inside TLS)."""
+    seen = []
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def proxy():
+        connection, _ = listener.accept()
+        with connection:
+            connection.settimeout(5)
+            try:
+                seen.append(connection.recv(65536))
+            except OSError:
+                pass
+
+    thread = threading.Thread(target=proxy, daemon=True)
+    thread.start()
+    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{listener.getsockname()[1]}")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    try:
+        with pytest.raises(net.NetError):
+            net.github("GET", "/repos/o/n", canary)
+        thread.join(timeout=10)
+    finally:
+        listener.close()
+    assert seen and seen[0].startswith(b"CONNECT api.github.com:443 ")
+    assert canary.encode() not in seen[0] and b"Authorization" not in seen[0]
+
+
+@pytest.mark.parametrize("path", ["", "repos/o/n", "//evil.example/x", "/@evil.example/x", "/x@evil.example",
+                                  "http://evil.example/x", "https://evil.example/", "/\\evil.example", "/x#frag",
+                                  "/a b", "/a\nb", "/a\tb", "/../x", "/a/../b", "/a/./b", "/a//b", "/x?a=b c", "/x?a=b#c",
+                                  "/x?\n", "/é", "/x:80", "/" + "a" * 3000, "/x?" + "a" * 3000, None, 5])
+def test_github_path_allow_list(path, canary):
+    with pytest.raises(ValueError) as error:
+        net._github_url(path)
+    assert canary not in str(error.value)
+    with pytest.raises(ValueError):
+        net.github("GET", path, canary)
+
+
+def test_github_path_fuzz_keeps_the_host_and_stays_fast():
+    """Many generated paths: each is refused or becomes an address on api.github.com; the slowest is measured."""
+    import random
+
+    rng = random.Random(20261120)
+    alphabet = "abcXYZ019-._~/?=&%,@:#\\ \t\né[]{}()*+;'\"<>|^`!$"
+    safe = "abcXYZ019-._~/"
+    slowest = 0.0
+    accepted = 0
+    for index in range(6000):
+        source = safe if index % 2 else alphabet
+        text = "/" + "".join(rng.choice(source) for _ in range(rng.randrange(0, 60)))
+        started = time.perf_counter()
+        try:
+            url = net._github_url(text)
+        except ValueError:
+            url = None
+        slowest = max(slowest, time.perf_counter() - started)
+        if url is not None:
+            accepted += 1
+            parts = net.urlsplit(url)
+            assert (parts.scheme, parts.netloc, parts.username, parts.fragment) == ("https", "api.github.com", None, "")
+            assert url.startswith("https://api.github.com/") and "\\" not in url and "@" not in url
+    assert accepted > 500  # a check that refused everything would pass the loop above and prove nothing
+    assert slowest < 0.05
+
+
+def test_github_accepts_the_paths_the_tool_uses():
+    for path in ("/repos/o/n", "/repos/o/n/releases/latest", "/repos/o/some-name.v2/issues?state=open&per_page=100",
+                 "/repos/o/n/issues/12/comments", "/repos/o/n/issues/12"):
+        assert net._github_url(path) == "https://api.github.com" + path
+
+
+@pytest.mark.parametrize("method", ["get", "TRACE", "CONNECT", "", "GET /x HTTP/1.1\r\nX:", None])
+def test_github_method_allow_list(method, canary):
+    with pytest.raises(ValueError):
+        net.github(method, "/repos/o/n", canary)
+
+
+@pytest.mark.parametrize("key", ["", " ", "abc def", "abc\r\nX-Evil: 1", "abc\n", "a" * 300, "ключ", "abc:def", "ab\x00c",
+                                 5, b"abc"])
+def test_github_key_shape_allow_list_refuses_without_echoing_it(key, api):
+    with pytest.raises(ValueError) as error:
+        net.github("GET", "/repos/o/n", key)
+    assert not isinstance(key, str) or not key.strip() or key not in str(error.value)
+    assert api.server.requests == [] and api.opened == []  # nothing was sent
+
+
+def test_github_tls_failure_says_nothing_of_the_key(monkeypatch, canary):
+    def refused(self, req):
+        raise net.urllib.error.URLError(ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED " + req.full_url))
+
+    monkeypatch.setattr(net.urllib.request.HTTPSHandler, "https_open", refused)
+    monkeypatch.setattr(net.urllib.request, "getproxies", lambda: {})
+    with pytest.raises(net.NetError) as error:
+        net.github("GET", "/repos/o/n", canary)
+    text = str(error.value) + repr(error.value) + "".join(traceback.format_exception(error.value))
+    assert canary not in text and "CERTIFICATE" not in text.upper() and error.value.status is None
+
+
+def test_github_uses_the_standard_checking_context(monkeypatch):
+    seen = []
+    real = ssl.create_default_context
+
+    def spy(*args, **kwargs):
+        context = real(*args, **kwargs)
+        seen.append(context)
+        return context
+
+    def nowhere(self, req):
+        raise net.urllib.error.URLError("no network in tests")
+
+    monkeypatch.setattr(net.ssl, "create_default_context", spy)
+    monkeypatch.setattr(net.urllib.request.HTTPSHandler, "https_open", nowhere)
+    monkeypatch.setattr(net.urllib.request, "getproxies", lambda: {})
+    with pytest.raises(net.NetError):
+        net.github("GET", "/repos/o/n", None)
+    assert seen and seen[0].verify_mode == ssl.CERT_REQUIRED and seen[0].check_hostname is True
+    assert seen[0].keylog_filename is None
+
+
+def test_github_takes_neither_an_address_nor_a_tls_policy():
+    import inspect
+
+    assert list(inspect.signature(net.github).parameters) == ["method", "path", "key", "body"]
+
+
+def test_github_nothing_listening_is_a_net_error_without_a_status(monkeypatch):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    def https_open(self, req):
+        return self.do_open(lambda host, **kw: http.client.HTTPConnection("127.0.0.1", port, timeout=kw.get("timeout")),
+                            req)
+
+    monkeypatch.setattr(net.urllib.request.HTTPSHandler, "https_open", https_open)
+    monkeypatch.setattr(net.urllib.request, "getproxies", lambda: {})
+    with pytest.raises(net.NetError) as error:
+        net.github("GET", "/repos/o/n", None)
+    assert error.value.status is None
+
+
+def _secrets_logged(log) -> bool:
+    """Whether the key log holds any secret lines (Python writes only a header line when the name is merely set)."""
+    return log.exists() and b"SECRET" in log.read_bytes() or log.exists() and b"CLIENT_RANDOM" in log.read_bytes()
+
+
+def _handshake(context, port):
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as raw:
+        try:
+            with context.wrap_socket(raw, server_hostname="127.0.0.1"):
+                pass
+        except ssl.SSLError:
+            pass  # a refused certificate still ran the key schedule; what matters is whether keys were logged
+
+
+def test_no_tls_key_log_is_written_even_when_the_environment_asks_for_one(server, good_cert, monkeypatch, tmp_path, canary):
+    """Python's default context writes TLS session secrets to the file SSLKEYLOGFILE names. With such a log and the
+    captured traffic the key in a request could be read back, so no context net makes may log."""
+    log = tmp_path / "keys.log"
+    monkeypatch.setenv("SSLKEYLOGFILE", str(log))
+    port = server.server_address[1]
+    control = ssl.create_default_context(cafile=str(good_cert[0]))
+    assert control.keylog_filename == str(log)  # the control: an ordinary context does honour the variable...
+    _handshake(control, port)
+    assert _secrets_logged(log)  # ...and writes secrets, so the check below can fail
+    control.keylog_filename = None  # lets go of the file so that it can be removed
+    log.unlink()
+    ours = net._tls_context()
+    assert ours.keylog_filename is None and ours.verify_mode == ssl.CERT_REQUIRED and ours.check_hostname is True
+    ours.load_verify_locations(cafile=str(good_cert[0]))
+    _handshake(ours, port)
+    assert not _secrets_logged(log)
+    # and through the real code paths: downloads and JSON (a refused certificate, still a handshake) ...
+    with pytest.raises(net.NetError):
+        net.get_json(server.base + "/json")
+    with pytest.raises(net.NetError):
+        net.download_to_file(server.base + "/small", tmp_path / "x.part")
+    # ... and the keyed call, whose every context is recorded
+    made = []
+    real = net._tls_context
+    monkeypatch.setattr(net, "_tls_context", lambda: made.append(real()) or made[-1])
+    monkeypatch.setattr(net.urllib.request.HTTPSHandler, "https_open",
+                        lambda self, req: (_ for _ in ()).throw(net.urllib.error.URLError("no network")))
+    monkeypatch.setattr(net.urllib.request, "getproxies", lambda: {})
+    with pytest.raises(net.NetError):
+        net.github("GET", "/repos/o/n", canary)
+    assert made and all(each.keylog_filename is None for each in made)
+    assert not _secrets_logged(log)
+
+
+def test_a_context_handed_to_the_download_path_is_made_quiet_too(server, trusting, monkeypatch, tmp_path):
+    log = tmp_path / "keys.log"
+    monkeypatch.setenv("SSLKEYLOGFILE", str(log))
+    trusting.keylog_filename = str(log)  # a context a test (or a caller) built, and left logging
+    assert net.get_json(server.base + "/json", context=trusting) == {"tag": "v1", "n": 3}
+    assert trusting.keylog_filename is None
+    assert not _secrets_logged(log)  # (Python writes a header line when the name is set)
+
+
+def test_github_a_silent_server_times_out(api, monkeypatch):
+    monkeypatch.setattr(net, "TIMEOUT_SECONDS", 0.5)
+    started = time.monotonic()
+    with pytest.raises(net.NetError):
+        api("GET", "/slow")
+    assert time.monotonic() - started < 2.8
+
+
+def test_github_answer_too_big_is_refused(api):
+    with pytest.raises(net.NetError):
+        api("GET", "/hugejson")
+
+
+# ---- the version check -----------------------------------------------------------------------------------------
+
+def _release(tag):
+    from fake_github import FakeGitHub, response
+
+    return FakeGitHub({("GET", net.RELEASES_PATH): response(200, {"tag_name": tag, "draft": False})})
+
+
+def test_version_check_newer_same_none():
+    from fake_github import FakeGitHub, response, NOT_FOUND
+
+    assert net.RELEASES_PATH == "/repos/sumguywhowantstobuild/study-transcriber/releases/latest"
+    assert net.check_release("0.2.0", _release("v0.3.0")) == net.ReleaseCheck("update", "v0.3.0")
+    assert net.check_release("0.2.0", _release("0.10.0")).state == "update"  # numbers, not text: 10 is more than 9
+    assert net.check_release("0.9.0", _release("v0.10.0")).state == "update"
+    assert net.check_release("0.2.0", _release("v0.2.0")) == net.ReleaseCheck("current", "v0.2.0")
+    assert net.check_release("0.2.0", _release("v0.1.5")).state == "ahead"
+    assert net.check_release("0.2.0", _release("v0.2.1")).state == "update"
+    none = FakeGitHub({("GET", net.RELEASES_PATH): response(404, NOT_FOUND)})
+    assert net.check_release("0.2.0", none) == net.ReleaseCheck("none")
+    assert none.calls == [("GET", net.RELEASES_PATH, None, None)]  # asked once, with no key
+
+
+@pytest.mark.parametrize("tag", ["", "latest", "v1", "v1.2", "v1.2.3.4", "v1.2.x", "1.2.3-beta", "vv1.2.3", "v-1.2.3",
+                                 None, 5, ["v1.2.3"]])
+def test_version_check_unreadable_tag_is_not_guessed(tag):
+    assert net.check_release("0.2.0", _release(tag)).state == "unreadable"
+
+
+def test_version_check_other_answers_are_errors_with_fixed_words():
+    from fake_github import FakeGitHub, response
+
+    for answer in (response(403, {"message": "API rate limit exceeded"}), response(500), response(200, ["x"])):
+        fake = FakeGitHub({("GET", net.RELEASES_PATH): answer})
+        with pytest.raises(net.NetError) as error:
+            net.check_release("0.2.0", fake)
+        assert "rate limit" not in str(error.value)
+    offline = FakeGitHub({("GET", net.RELEASES_PATH): net.NetError("The connection to the server failed.")})
+    with pytest.raises(net.NetError):
+        net.check_release("0.2.0", offline)
+
+
+def test_the_version_is_one_number_in_one_place():
+    from study_transcriber import _version
+
+    assert re.fullmatch(r"\d+\.\d+\.\d+", _version.__version__) and _version.__version__ == "0.2.0"
+    text = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'dynamic = ["version"]' in text and "study_transcriber._version.__version__" in text
+    assert not re.search(r'^version\s*=\s*"', text, re.MULTILINE)  # no second, typed-in number

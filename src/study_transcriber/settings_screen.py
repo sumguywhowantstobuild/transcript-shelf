@@ -1,0 +1,860 @@
+"""The Settings screen, shown in place of the board inside the main window (the line keeps running behind it).
+
+One group widget per section, in this order: the transcripts folder, the backup, the phone inbox (its name, the laptop key
+and the expiry date), the words that come out wrong, the programs found, the look, and updates. The screen holds what the
+person has typed until Save: the settings file is written only then, by ``settings.write_values`` (comments and order kept,
+the file replaced in one step), and a hand edit made while the screen was open is asked about, never overwritten silently.
+
+Every outside call (the backup's Test, the key check, the programs check, the version check) is a job on the one
+background thread (``background.py``): the screen's own timer reads the tickets, so a slow answer never freezes the window.
+The jobs touch no widget. The laptop key lives in the masked field only until "Check and save" is pressed: it is cleared
+from the field at once, checked against the inbox with one call, and kept (in Credential Manager, by ``credential``) only
+after GitHub answered 200. It is in no file, log, label, message or tooltip.
+
+The theme is applied at Save without a restart. So are the words and the backup address: Save tells the running worker
+(``on_saved``), which uses the words for the next link it starts and checks a new backup address in the background before
+it sends anything to it (a cleared one stops the backup at once). The transcripts folder, the inbox and the expiry date
+are used the next time Transcriber opens.
+
+The laptop key is kept for the inbox the settings already name, and only if that name is still the one on screen when the
+check ends: a key checked for another name can never replace the working one. The check needs a private inbox and a key
+that can read its issues.
+"""
+
+import re
+import shutil
+import threading
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QPainter
+from PySide6.QtWidgets import (
+    QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
+    QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+)
+
+from study_transcriber import _version, background, credential, net, theme, ui
+from study_transcriber.commit import backup_privacy, parse_github_remote
+from study_transcriber.proc import run
+from study_transcriber.settings import (
+    THEMES, FileChanged, Settings, SettingsError, file_stamp, is_inbox_name, parse_date, write_values,
+)
+from study_transcriber.startup import programs_found
+from study_transcriber.window import (
+    NARROW_BELOW, _draw_tick, _label, _outlined_button, _set_property, _set_text,
+)
+
+FILE_CHANGED_QUESTION = "The settings file changed since you opened Settings. Replace it with what's on screen?"
+_UNSAVED_QUESTION = "You have unsaved changes in Settings."
+_WORD_LIMIT = 60
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CHECKING = "Checking…"
+_BACKUP_NOT_GITHUB = ("That is not a GitHub address. Use https://github.com/owner/name or "
+                      "git@github.com:owner/name.git.")
+_BACKUP_WORDS = {
+    "private": ("Private repository. Backups go here.", "ok"),
+    "public": ("This repository is public, so nothing is pushed to it. Make it private first.", "bad"),
+    "unknown": ("Could not tell if it is private. Check the internet connection and try again.", "bad"),
+    "not_github": (_BACKUP_NOT_GITHUB, "bad"),
+}
+_KEY_GITHUB_UNUSABLE = "GitHub did not give an answer this can use. Try again."
+_STAYS_CURRENT = ("yt-dlp updates itself at each start.\n"
+                  "The speech engine is fixed and checked by its fingerprint; a new Transcriber says when it needs a "
+                  "newer one and the setup fetches it.\n"
+                  "FFmpeg, Git and Deno update through their own installers and are checked at each start.")
+_SECTIONS = (("transcripts", "TRANSCRIPTS"), ("backup", "BACKUP"), ("phone", "PHONE INBOX"), ("words", "WORDS"),
+             ("programs", "PROGRAMS"), ("look", "LOOK"), ("updates", "UPDATES"))
+
+
+# ---- the words that come out wrong ----------------------------------------------------------------------------------
+
+def split_words(text: str) -> list[str]:
+    """The comma-separated words of ``WORD_LIST`` (the list ends with a full stop, which is not part of a word)."""
+    words = [part.strip() for part in text.split(",")]
+    words = [word for word in words if word]
+    if words and words[-1].endswith("."):
+        words[-1] = words[-1][:-1].rstrip()
+    return [word for word in words if word]
+
+
+def join_words(words: list[str]) -> str:
+    return ", ".join(words) + "."
+
+
+# ---- the questions the screen can ask ------------------------------------------------------------------------------
+
+def ask_unsaved(parent) -> str:
+    """"save", "discard" or "cancel" (keep editing)."""
+    box = QMessageBox(QMessageBox.Icon.Question, "Transcriber", _UNSAVED_QUESTION, parent=parent)
+    save = box.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
+    discard = box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
+    box.addButton("Keep editing", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(save)
+    box.exec()
+    return "save" if box.clickedButton() is save else "discard" if box.clickedButton() is discard else "cancel"
+
+
+def ask_replace(parent) -> bool:
+    box = QMessageBox(QMessageBox.Icon.Warning, "Transcriber", FILE_CHANGED_QUESTION,
+                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, parent)
+    box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+    return box.exec() == QMessageBox.StandardButton.Yes
+
+
+def choose_folder(parent, start: str) -> str:
+    return QFileDialog.getExistingDirectory(parent, "Choose the transcripts folder", start)
+
+
+# ---- small widgets --------------------------------------------------------------------------------------------------
+
+class _Group(QFrame):
+    """One section: a header strip with its capital mono label, then the body the section's widgets go into."""
+
+    def __init__(self, key: str, title: str) -> None:
+        super().__init__()
+        self.setObjectName(f"{key}Group")
+        self.setProperty("role", "settingsGroup")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        header = QFrame()
+        header.setObjectName(f"{key}Header")
+        header.setProperty("role", "settingsHeader")
+        strip = QHBoxLayout(header)
+        strip.setContentsMargins(14, 8, 14, 8)
+        self.label = _label(f"{key}Label", theme.mono(11.5, QFont.Weight.Medium, 0.08))
+        self.label.setProperty("role", "settingsLabel")
+        ui.plain(self.label, title)
+        strip.addWidget(self.label)
+        body = QWidget()
+        self.body = QVBoxLayout(body)
+        self.body.setContentsMargins(14, 12, 14, 14)
+        self.body.setSpacing(10)
+        outer.addWidget(header)
+        outer.addWidget(body)
+
+
+class _ChoiceButton(QPushButton):
+    """One choice of a ``_Choice``: the chosen one shows the design's tick as well as its colour."""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.isChecked():
+            top = (self.height() - 10) / 2
+            _draw_tick(QPainter(self), QRectF(9, top, 10, 10), theme.tokens()["accentText"], 3)
+
+
+class _Choice(QFrame):
+    """A few outlined buttons of which exactly one is chosen (a drop-down would need its own drawing in two themes)."""
+
+    changed = Signal()
+
+    def __init__(self, name: str, items: tuple[str, ...]) -> None:
+        super().__init__()
+        self.setObjectName(name)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self._group = QButtonGroup(self)
+        self._group.setExclusive(True)
+        self._buttons: dict[str, QPushButton] = {}
+        for text in items:
+            button = _ChoiceButton()
+            button.setObjectName(f"{name}{text}")
+            button.setProperty("role", "choice")
+            button.setCheckable(True)
+            ui.plain(button, text)
+            button.setFont(theme.sans(12))
+            button.setFixedHeight(28)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._group.addButton(button)
+            self._buttons[text] = button
+            row.addWidget(button)
+            button.toggled.connect(self._toggled)
+        row.addStretch(1)
+        self._buttons[items[0]].setChecked(True)
+
+    def _toggled(self, on: bool) -> None:
+        if on:
+            self.changed.emit()
+
+    def count(self) -> int:
+        return len(self._buttons)
+
+    def itemText(self, index: int) -> str:
+        return list(self._buttons)[index]
+
+    def currentText(self) -> str:
+        return next(text for text, button in self._buttons.items() if button.isChecked())
+
+    def setCurrentText(self, text: str) -> None:
+        if text in self._buttons:
+            self._buttons[text].setChecked(True)
+
+
+class _InboxGuard:
+    """The inbox name on the screen, readable from the key check's job: the job keeps a key only while the name on screen
+    is still the name it was checked for (the window writes it under the lock; the job reads it under the same lock)."""
+
+    def __init__(self, inbox: str) -> None:
+        self.lock = threading.Lock()
+        self.inbox = inbox
+
+
+def _field(name: str, accessible: str, placeholder: str = "") -> QLineEdit:
+    edit = QLineEdit()
+    edit.setObjectName(name)
+    edit.setProperty("role", "field")
+    edit.setAccessibleName(accessible)
+    edit.setFont(theme.sans(13))
+    edit.setFixedHeight(32)
+    if placeholder:
+        edit.setPlaceholderText(placeholder)
+    return edit
+
+
+def _button(name: str, text: str) -> QPushButton:
+    button = _outlined_button(name, text)
+    button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # a settings button is also reached by a click that stays
+    return button
+
+
+def _text(name: str, wrap: bool = True, muted: bool = False) -> QLabel:
+    label = _label(name, theme.sans(13), wrap=wrap)
+    label.setProperty("role", "settingsMuted" if muted else "settingsText")
+    return label
+
+
+def _row(*items, stretch: int | None = 0) -> QHBoxLayout:
+    """A row of widgets; the one at index ``stretch`` takes the spare width (None: none does, and they sit at the left)."""
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(8)
+    for index, item in enumerate(items):
+        row.addWidget(item, 1 if index == stretch else 0)
+    if stretch is None:
+        row.addStretch(1)
+    return row
+
+
+def _tone(label: QLabel, kind: str) -> None:
+    _set_property(label, "kind", kind)
+
+
+def _show(label: QLabel, text: str, kind: str = "") -> None:
+    """Words under a field: shown with their tone, and gone (no gap) when there are none."""
+    ui.plain(label, text)
+    _tone(label, kind)
+    label.setVisible(bool(text))
+
+
+# ---- the screen -------------------------------------------------------------------------------------------------------
+
+class SettingsScreen(QWidget):
+    """``leave`` carries the words for the reply line (empty when nothing was saved): the window then shows the board.
+    Everything outside the screen is passed in: ``submit`` (the background thread's), ``github``, ``git``, ``which``,
+    ``today``, the two questions and the folder picker, so a test replaces each and no box ever opens."""
+
+    leave = Signal(str)
+
+    def __init__(self, home: Path, settings: Settings, *, submit: Callable = background.submit,
+                 github: Callable = net.github, git: Callable = run, which: Callable = shutil.which,
+                 today: Callable[[], date] = date.today, ask_unsaved: Callable = ask_unsaved,
+                 ask_replace: Callable = ask_replace, choose_folder: Callable = choose_folder,
+                 poll_ms: int = 100, on_saved: Callable[[dict[str, str]], None] | None = None) -> None:
+        super().__init__()
+        self._on_saved = on_saved  # told what a Save wrote (setting name to new text), so the worker can follow it
+        self._inbox_guard = _InboxGuard(settings.inbox_repo)
+        self._home = home
+        self._settings = settings
+        self._submit = submit
+        self._github = github
+        self._git = git
+        self._which = which
+        self._today = today
+        self._ask_unsaved = ask_unsaved
+        self._ask_replace = ask_replace
+        self._choose_folder = choose_folder
+        self._stamp = file_stamp(home)  # the file as it was when the screen opened, to notice a hand edit
+        self._pending: dict[str, tuple[background.Ticket, Callable]] = {}
+        self._narrow = False
+        self.setObjectName("settingsPage")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self._build_bar())
+        column.addWidget(self._build_scroll(), 1)
+        column.addWidget(self._build_footer())
+
+        self._initial = self._values_on_screen()
+        self._timer = QTimer(self)
+        self._timer.setInterval(poll_ms)
+        self._timer.timeout.connect(self._poll)
+        self._timer.start()
+        self._update_days()
+        self._refresh_key_status()
+        self._check_programs()
+
+    # ---- building ---------------------------------------------------------------------------------------------------
+
+    def _build_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("settingsBar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(16, 10, 16, 10)
+        row.setSpacing(12)
+        self._bar_row = row
+        self.backButton = _button("backButton", "← Back")
+        self.backButton.setFixedHeight(34)
+        self.backButton.clicked.connect(self._back)
+        title = _label("settingsTitle", theme.mono(11.5, QFont.Weight.Medium, 0.08))
+        title.setProperty("role", "settingsLabel")
+        ui.plain(title, "SETTINGS")
+        row.addWidget(self.backButton)
+        row.addWidget(title)
+        row.addStretch(1)
+        return bar
+
+    def _build_scroll(self) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setObjectName("settingsScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        content = QWidget()
+        content.setObjectName("settingsContent")
+        sides = QHBoxLayout(content)
+        sides.setContentsMargins(0, 0, 0, 0)
+        sides.addStretch(1)
+        holder = QWidget()
+        holder.setObjectName("settingsColumn")
+        holder.setMaximumWidth(760)
+        holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._groups = QVBoxLayout(holder)
+        self._groups.setContentsMargins(16, 14, 16, 14)
+        self._groups.setSpacing(12)
+        sides.addWidget(holder, 100)
+        sides.addStretch(1)
+        self.sections: dict[str, _Group] = {}
+        builders = (self._build_transcripts, self._build_backup, self._build_phone, self._build_words,
+                    self._build_programs, self._build_look, self._build_updates)
+        for (key, title), build in zip(_SECTIONS, builders):
+            group = _Group(key, title)
+            self.sections[key] = group
+            build(group.body)
+            self._groups.addWidget(group)
+        self._groups.addStretch(1)
+        scroll.setWidget(content)
+        return scroll
+
+    def _build_footer(self) -> QFrame:
+        footer = QFrame()
+        footer.setObjectName("settingsFooter")
+        row = QHBoxLayout(footer)
+        row.setContentsMargins(16, 10, 16, 10)
+        row.setSpacing(8)
+        self.statusLine = _text("statusLine", muted=True)
+        self.cancelButton = _button("cancelButton", "Cancel")
+        self.cancelButton.setFixedHeight(34)
+        self.cancelButton.clicked.connect(self._back)
+        self.saveButton = QPushButton()
+        self.saveButton.setObjectName("saveButton")
+        self.saveButton.setProperty("role", "primary")
+        ui.plain(self.saveButton, "Save")
+        self.saveButton.setFont(theme.sans(13, QFont.Weight.Medium))
+        self.saveButton.setFixedHeight(34)
+        self.saveButton.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.saveButton.clicked.connect(self.save)
+        row.addWidget(self.statusLine, 1)
+        row.addWidget(self.cancelButton)
+        row.addWidget(self.saveButton)
+        return footer
+
+    def _build_transcripts(self, body: QVBoxLayout) -> None:
+        self.transcriptsEdit = _field("transcriptsEdit", "Transcripts folder")
+        self.transcriptsEdit.setText(str(self._settings.transcripts))
+        self.transcriptsEdit.setCursorPosition(0)  # a long path shows from its start
+        self.transcriptsChoose = _button("transcriptsChoose", "Choose…")
+        self.transcriptsChoose.clicked.connect(self._choose)
+        body.addLayout(_row(self.transcriptsEdit, self.transcriptsChoose))
+        note = _text("transcriptsNote", muted=True)
+        ui.plain(note, "Notes are written here, in a folder that is a git repository of its own.")
+        body.addWidget(note)
+
+    def _build_backup(self, body: QVBoxLayout) -> None:
+        self.backupEdit = _field("backupEdit", "Backup address", "https://github.com/owner/name.git")
+        self.backupEdit.setText(self._settings.transcripts_remote)
+        self.backupEdit.setCursorPosition(0)
+        self.backupEdit.textChanged.connect(self._backup_edited)
+        self.backupTest = _button("backupTest", "Test")
+        self.backupTest.clicked.connect(self._test_backup)
+        body.addLayout(_row(self.backupEdit, self.backupTest))
+        self.backupResult = _text("backupResult")
+        _show(self.backupResult, "")
+        body.addWidget(self.backupResult)
+        note = _text("backupNote", muted=True)
+        ui.plain(note, "A private GitHub repository. Nothing is pushed until it has been shown to be private. "
+                       "Leave empty for no backup.")
+        body.addWidget(note)
+
+    def _build_phone(self, body: QVBoxLayout) -> None:
+        self.inboxEdit = _field("inboxEdit", "Inbox name", "owner/name")
+        self.inboxEdit.setText(self._settings.inbox_repo)
+        self.inboxEdit.textChanged.connect(self._inbox_edited)
+        body.addLayout(_row(self.inboxEdit))
+        self.keyStatus = _text("keyStatus")
+        self.keyReplace = _button("keyReplace", "Replace key…")
+        self.keyReplace.clicked.connect(self._show_key_box)
+        body.addLayout(_row(self.keyStatus, self.keyReplace))
+        self.keyBox = QWidget()
+        self.keyBox.setObjectName("keyBox")
+        box = QVBoxLayout(self.keyBox)
+        box.setContentsMargins(0, 0, 0, 0)
+        box.setSpacing(8)
+        self.keyEdit = _field("keyEdit", "Laptop key", "Paste the new key")
+        self.keyEdit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.keyEdit.setClearButtonEnabled(False)
+        self.keyEdit.returnPressed.connect(self._check_key)
+        self.keyCheck = _button("keyCheck", "Check and save")
+        self.keyCheck.clicked.connect(self._check_key)
+        box.addLayout(_row(self.keyEdit, self.keyCheck))
+        body.addWidget(self.keyBox)
+        self.keyBox.hide()
+        self.keyResult = _text("keyResult")
+        _show(self.keyResult, "")
+        body.addWidget(self.keyResult)
+        self.expiryEdit = _field("expiryEdit", "Expiry date", "YYYY-MM-DD")
+        self.expiryEdit.setFixedWidth(150)
+        expires = self._settings.keys_expire_on
+        self.expiryEdit.setText(expires.isoformat() if expires is not None else "")
+        self.expiryEdit.textChanged.connect(self._update_days)
+        self.expiryDays = _text("expiryDays")
+        heading = _text("expiryHeading", muted=True)
+        ui.plain(heading, "One date for both keys (this laptop's and the phone's):")
+        body.addWidget(heading)
+        body.addLayout(_row(self.expiryEdit, self.expiryDays, stretch=1))
+
+    def _build_words(self, body: QVBoxLayout) -> None:
+        note = _text("wordsNote", muted=True)
+        ui.plain(note, "Names and terms the transcriber should spell correctly. Changes apply to new transcripts only.")
+        body.addWidget(note)
+        self.wordsList = QListWidget()
+        self.wordsList.setObjectName("wordsList")
+        self.wordsList.setProperty("role", "field")
+        self.wordsList.setAccessibleName("Words")
+        self.wordsList.setFont(theme.sans(13))
+        self.wordsList.setFixedHeight(150)
+        self.wordsList.addItems(split_words(self._settings.word_list))
+        body.addWidget(self.wordsList)
+        self.wordEdit = _field("wordEdit", "Word to add", "A word or name")
+        self.wordEdit.returnPressed.connect(self._add_words)
+        self.wordAdd = _button("wordAdd", "Add")
+        self.wordAdd.clicked.connect(self._add_words)
+        self.wordRemove = _button("wordRemove", "Remove")
+        self.wordRemove.clicked.connect(self._remove_word)
+        body.addLayout(_row(self.wordEdit, self.wordAdd, self.wordRemove))
+
+    def _build_programs(self, body: QVBoxLayout) -> None:
+        self.program_rows: dict[str, tuple[QLabel, QLabel]] = {}
+        for name in ("FFmpeg", "FFprobe", "yt-dlp", "Git", "Deno", "Speech engine"):
+            name_label = _text(f"programName{re.sub(r'[^A-Za-z]', '', name)}", wrap=False)
+            ui.plain(name_label, name + (" (optional)" if name == "Deno" else ""))
+            name_label.setFixedWidth(130)
+            where = _text(f"programWhere{re.sub(r'[^A-Za-z]', '', name)}")
+            ui.plain(where, _CHECKING)
+            self.program_rows[name] = (name_label, where)
+            body.addLayout(_row(name_label, where, stretch=1))
+        self.programsCheck = _button("programsCheck", "Check again")
+        self.programsCheck.clicked.connect(self._check_programs)
+        body.addLayout(_row(self.programsCheck, stretch=None))
+
+    def _build_look(self, body: QVBoxLayout) -> None:
+        self.themeChoice = _Choice("themeChoice", THEMES)
+        self.themeChoice.setCurrentText(self._settings.theme)
+        body.addWidget(self.themeChoice)
+        note = _text("themeNote", muted=True)
+        ui.plain(note, "System follows the Windows app theme. The look changes when you save.")
+        body.addWidget(note)
+
+    def _build_updates(self, body: QVBoxLayout) -> None:
+        self.versionLabel = _text("versionLabel", wrap=False)
+        ui.plain(self.versionLabel, f"Transcriber {_version.__version__}")
+        self.versionCheck = _button("versionCheck", "Check for a new version")
+        self.versionCheck.clicked.connect(self._check_version)
+        body.addLayout(_row(self.versionLabel, self.versionCheck))
+        self.versionResult = _text("versionResult")
+        _show(self.versionResult, "")
+        body.addWidget(self.versionResult)
+        stays = _text("staysCurrent", muted=True)
+        ui.plain(stays, _STAYS_CURRENT)
+        body.addWidget(stays)
+
+    # ---- what is on the screen --------------------------------------------------------------------------------------
+
+    def _words(self) -> list[str]:
+        return [self.wordsList.item(i).text() for i in range(self.wordsList.count())]
+
+    def _values_on_screen(self) -> dict:
+        """The values as the settings file would hold them (the folder, the theme and the date as their text)."""
+        default_folder = str(self._settings.transcripts)
+        return {
+            "TRANSCRIPTS_PATH": self.transcriptsEdit.text().strip() or default_folder,
+            "TRANSCRIPTS_REMOTE": self.backupEdit.text().strip(),
+            "INBOX_REPO": self.inboxEdit.text().strip(),
+            "KEYS_EXPIRE_ON": self.expiryEdit.text().strip(),
+            "THEME": self.themeChoice.currentText(),
+            "WORD_LIST": self._words(),
+        }
+
+    def has_changes(self) -> bool:
+        return self._values_on_screen() != self._initial
+
+    def busy(self) -> bool:
+        """Whether a call is still out on the background thread."""
+        return bool(self._pending)
+
+    def _say(self, text: str, bad: bool = False) -> None:
+        _set_text(self.statusLine, text)
+        _tone(self.statusLine, "bad" if bad else "")
+
+    # ---- Save, Cancel and leaving -----------------------------------------------------------------------------------
+
+    def _validate(self) -> tuple[str, QWidget] | None:
+        """Why the screen cannot be saved as it is, with the field to look at; None when it can."""
+        values = self._values_on_screen()
+        for name, field in (("TRANSCRIPTS_PATH", self.transcriptsEdit), ("TRANSCRIPTS_REMOTE", self.backupEdit)):
+            if _CONTROL.search(values[name]):
+                return "The folder and the backup address must be on one line.", field
+        inbox = values["INBOX_REPO"]
+        if inbox and not is_inbox_name(inbox):
+            return "The inbox name must look like owner/name.", self.inboxEdit
+        expiry = values["KEYS_EXPIRE_ON"]
+        if expiry and parse_date(expiry) is None:
+            return "The expiry date must look like YYYY-MM-DD.", self.expiryEdit
+        if not values["WORD_LIST"]:
+            return "Keep at least one word in the list.", self.wordEdit
+        return None
+
+    def _changes(self) -> dict[str, str]:
+        now = self._values_on_screen()
+        return {name: join_words(value) if name == "WORD_LIST" else value
+                for name, value in now.items() if value != self._initial[name]}
+
+    def save(self) -> bool:
+        """Write what changed into the settings file and leave for the board. False (and the screen stays, saying why)
+        when something cannot be saved."""
+        problem = self._validate()
+        if problem is not None:
+            self._say(problem[0], bad=True)
+            problem[1].setFocus()
+            return False
+        changes = self._changes()
+        if not changes:
+            self.leave.emit("Nothing changed, so nothing was saved.")
+            return True
+        try:
+            try:
+                write_values(self._home, changes, self._stamp)
+            except FileChanged:
+                if not self._ask_replace(self):
+                    self._say("Not saved: the settings file was changed by hand.", bad=True)
+                    return False
+                write_values(self._home, changes, self._stamp, replace_changed=True)
+        except SettingsError as error:  # its words are our own fixed ones
+            self._say(f"{error}.", bad=True)
+            return False
+        if self._on_saved is not None:  # the running worker follows the words and the backup address from here on
+            self._on_saved(dict(changes))
+        if "THEME" in changes:
+            theme.apply(QApplication.instance(), changes["THEME"].lower())
+        later = (" The folder, inbox and expiry date are used the next time Transcriber opens."
+                 if set(changes) & {"TRANSCRIPTS_PATH", "INBOX_REPO", "KEYS_EXPIRE_ON"} else "")
+        self.leave.emit("Saved." + later)
+        return True
+
+    def _back(self) -> None:
+        """Back or Cancel: leave at once with nothing changed, or ask when something is unsaved."""
+        if not self.has_changes():
+            self.leave.emit("")
+            return
+        choice = self._ask_unsaved(self)
+        if choice == "discard":
+            self.leave.emit("")
+        elif choice == "save":
+            self.save()  # leaves when it worked, stays (saying why) when it did not
+
+    def confirm_leave(self) -> bool:
+        """For the window closing: True when nothing is unsaved or the person gave it up; False to stay."""
+        if not self.has_changes():
+            return True
+        choice = self._ask_unsaved(self)
+        if choice == "discard":
+            return True
+        return self.save() if choice == "save" else False
+
+    # ---- the transcripts folder -------------------------------------------------------------------------------------
+
+    def _choose(self) -> None:
+        picked = self._choose_folder(self, self.transcriptsEdit.text().strip())
+        if picked:
+            self.transcriptsEdit.setText(str(Path(picked)))
+
+    # ---- calls on the background thread -----------------------------------------------------------------------------
+
+    def _start(self, key: str, job: Callable[[], object], done: Callable[[background.Ticket], None]) -> None:
+        self._pending[key] = (self._submit(job), done)
+
+    def _poll(self) -> None:
+        for key, (ticket, done) in list(self._pending.items()):
+            if ticket.done:
+                del self._pending[key]
+                done(ticket)
+
+    # ---- the backup address -----------------------------------------------------------------------------------------
+
+    def _backup_edited(self) -> None:
+        _show(self.backupResult, "")
+
+    def _show_backup(self, text: str, kind: str) -> None:
+        _show(self.backupResult, text, kind)
+
+    def _test_backup(self) -> None:
+        address = self.backupEdit.text().strip()
+        if not address:
+            self._show_backup("No backup address, so nothing is pushed.", "")
+            return
+        if parse_github_remote(address) is None:
+            self._show_backup(_BACKUP_NOT_GITHUB, "bad")
+            return
+        self._show_backup(_CHECKING, "")
+        self.backupTest.setEnabled(False)
+        github, git = self._github, self._git
+        folder = self._settings.transcripts  # the probe runs in the transcripts repo, with its git configuration
+        cwd = folder if folder.is_dir() else None
+        self._start("backup", lambda: backup_privacy(address, github, git, cwd),
+                    lambda ticket: self._backup_tested(ticket, address))
+
+    def _backup_tested(self, ticket: background.Ticket, address: str) -> None:
+        self.backupTest.setEnabled(True)
+        if self.backupEdit.text().strip() != address:
+            return  # the address was edited while the test was out: its answer is about another address, so it is dropped
+        if ticket.error is not None:
+            self._show_backup("Could not check right now. Try again later.", "bad")
+            return
+        self._show_backup(*_BACKUP_WORDS.get(ticket.result, _BACKUP_WORDS["unknown"]))
+
+    # ---- the laptop key ---------------------------------------------------------------------------------------------
+
+    def _inbox_edited(self, text: str) -> None:
+        with self._inbox_guard.lock:
+            self._inbox_guard.inbox = text.strip()
+
+    def _refresh_key_status(self) -> None:
+        try:
+            saved = credential.exists()
+        except credential.CredentialError:
+            saved = False
+        ui.plain(self.keyStatus, "A laptop key is saved on this laptop." if saved else "No laptop key saved yet.")
+
+    def _show_key(self, text: str, kind: str) -> None:
+        _show(self.keyResult, text, kind)
+
+    def _show_key_box(self) -> None:
+        self.keyBox.show()
+        self.keyEdit.setFocus()
+
+    def _check_key(self) -> None:
+        """Check the key in the field against the inbox on the screen, once, and keep it only after GitHub says 200.
+        The field is emptied here, before anything else happens, whatever the answer will be."""
+        key = self.keyEdit.text().strip()
+        self.keyEdit.clear()
+        if not self.keyCheck.isEnabled():
+            return  # a check is already out
+        inbox = self.inboxEdit.text().strip()
+        if not is_inbox_name(inbox):
+            self._show_key("Type the inbox name (owner/name) first.", "bad")
+            return
+        if inbox != self._settings.inbox_repo:
+            # The key is kept for the inbox the settings name. A key checked for a name that is not saved yet could
+            # replace the working key of the saved inbox, so the name is saved first.
+            self._show_key("Save the inbox name first, then replace the key.", "bad")
+            return
+        if not key:
+            self._show_key("Paste the new key first.", "bad")
+            return
+        if not net.valid_key(key):
+            self._show_key("That does not look like a GitHub key.", "bad")
+            return
+        self._show_key(_CHECKING, "")
+        self.keyCheck.setEnabled(False)
+        github, guard = self._github, self._inbox_guard
+
+        def job() -> tuple:  # runs on the background thread; the key is kept nowhere but here and in the store
+            # Step 1: the inbox must be a private repository the key can see. Step 2: the key must be able to read its
+            # issues, which is what collecting the shares needs. (Writing is proven at the first real collection.)
+            try:
+                repo = github("GET", f"/repos/{inbox}", key)
+                if repo.status != 200:
+                    return "status", repo.status, 1
+                if not (isinstance(repo.json, dict) and repo.json.get("private") is True):
+                    return "public", None, 1
+                issues = github("GET", f"/repos/{inbox}/issues?per_page=1", key)
+            except net.NetError as error:
+                return "net", error.status, 0
+            if issues.status != 200:
+                return "status", issues.status, 2
+            with guard.lock:  # the key replaces the stored one only if the inbox on screen is still the one checked
+                if guard.inbox != inbox:
+                    return "changed", None, 0
+                try:
+                    credential.save(key)
+                except credential.CredentialError:
+                    return "store", None, 0
+            return "ok", None, 0
+
+        self._start("key", job, lambda ticket: self._key_checked(ticket, inbox))
+
+    def _key_checked(self, ticket: background.Ticket, inbox: str) -> None:
+        self.keyCheck.setEnabled(True)
+        if ticket.error is not None:
+            self._show_key("Could not check the key right now. Try again.", "bad")
+            return
+        kind, detail, step = ticket.result
+        if kind == "ok":
+            self._show_key("Laptop key can read the inbox", "ok")
+            self.keyBox.hide()
+            self._refresh_key_status()
+        elif kind == "store":
+            self._show_key("The key could not be saved on this laptop.", "bad")
+        elif kind == "public":
+            self._show_key("The inbox must be a private repository", "bad")
+        elif kind == "changed":
+            self._show_key("The inbox name changed while the key was checked, so the key was not kept. Check it again.",
+                           "bad")
+        elif kind == "net" and detail is None:
+            self._show_key("No internet connection", "bad")
+        elif kind == "status" and detail == 401:
+            self._show_key("The key was refused", "bad")
+        elif kind == "status" and detail in (403, 404):
+            self._show_key(f"The key can't see {inbox}" if step == 1 else f"The key can't read the issues of {inbox}",
+                           "bad")
+        else:
+            self._show_key(_KEY_GITHUB_UNUSABLE, "bad")
+
+    # ---- the expiry date --------------------------------------------------------------------------------------------
+
+    def _update_days(self) -> None:
+        text = self.expiryEdit.text().strip()
+        if not text:
+            words, kind = "No date set", ""
+        elif (expires := parse_date(text)) is None:
+            words, kind = "Use the form YYYY-MM-DD", "bad"
+        else:
+            left = (expires - self._today()).days
+            if left > 1:
+                words, kind = f"{left} days left", ""
+            elif left == 1:
+                words, kind = "1 day left", ""
+            elif left == 0:
+                words, kind = "Expires today", "bad"
+            else:
+                words, kind = f"Expired {-left} day{'' if left == -1 else 's'} ago", "bad"
+        ui.plain(self.expiryDays, words)
+        _tone(self.expiryDays, kind)
+
+    # ---- the words --------------------------------------------------------------------------------------------------
+
+    def _add_words(self) -> None:
+        typed = [part.strip() for part in self.wordEdit.text().split(",")]
+        typed = [part for part in typed if part]
+        if not typed:
+            return
+        if any(len(word) > _WORD_LIMIT or _CONTROL.search(word) for word in typed):
+            self._say(f"A word is one line of up to {_WORD_LIMIT} characters.", bad=True)
+            return
+        have = {word.lower() for word in self._words()}
+        already = []
+        for word in typed:
+            if word.lower() in have:
+                already.append(word)
+                continue
+            have.add(word.lower())
+            self.wordsList.addItem(word)
+        self._say(f"{', '.join(already)} {'is' if len(already) == 1 else 'are'} already in the list."
+                  if already else "", bad=bool(already))
+        self.wordEdit.clear()
+
+    def _remove_word(self) -> None:
+        row = self.wordsList.currentRow()
+        if row >= 0:
+            self.wordsList.takeItem(row)
+
+    # ---- the programs found -----------------------------------------------------------------------------------------
+
+    def _check_programs(self) -> None:
+        if "programs" in self._pending:
+            return
+        for _, where in self.program_rows.values():
+            ui.plain(where, _CHECKING)
+            _tone(where, "")
+        self.programsCheck.setEnabled(False)
+        settings, which = self._settings, self._which
+        self._start("programs", lambda: programs_found(settings, which), self._programs_checked)
+
+    def _programs_checked(self, ticket: background.Ticket) -> None:
+        self.programsCheck.setEnabled(True)
+        found = {} if ticket.error is not None else {program.name: program for program in ticket.result}
+        for name, (_, where) in self.program_rows.items():
+            program = found.get(name)
+            ui.plain(where, program.where if program is not None and program.where else "Not found")
+            missing = program is None or program.where is None
+            _tone(where, "bad" if missing and not (program is not None and program.optional) else "")
+
+    # ---- the version ------------------------------------------------------------------------------------------------
+
+    def _show_version(self, text: str, kind: str = "") -> None:
+        _show(self.versionResult, text, kind)
+
+    def _check_version(self) -> None:
+        if not self.versionCheck.isEnabled():
+            return
+        self._show_version(_CHECKING)
+        self.versionCheck.setEnabled(False)
+        github = self._github
+        self._start("version", lambda: net.check_release(_version.__version__, github), self._version_checked)
+
+    def _version_checked(self, ticket: background.Ticket) -> None:
+        self.versionCheck.setEnabled(True)
+        error = ticket.error
+        if isinstance(error, net.NetError):
+            self._show_version("Could not check: No internet connection." if error.status is None
+                               else "Could not check right now. Try again later.", "bad")
+            return
+        if error is not None:
+            self._show_version("Could not check right now. Try again later.", "bad")
+            return
+        answer = ticket.result
+        words = {
+            "update": f"A newer version is out: {answer.tag}.",
+            "current": "You have the newest version.",
+            "ahead": "This version is newer than the newest release.",
+            "none": "No releases published yet.",
+            "unreadable": "The newest release has a name this version cannot read.",
+        }[answer.state]
+        self._show_version(words, "ok" if answer.state == "update" else "")
+
+    # ---- the narrow layout ------------------------------------------------------------------------------------------
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        narrow = self.width() < NARROW_BELOW
+        if narrow != self._narrow:
+            self._narrow = narrow
+            side = 12 if narrow else 16
+            self._groups.setContentsMargins(side, 12 if narrow else 14, side, 12 if narrow else 14)
+            self._groups.setSpacing(10 if narrow else 12)
+            self._bar_row.setContentsMargins(side, 10, side, 10)

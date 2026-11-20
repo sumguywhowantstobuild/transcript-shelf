@@ -7,7 +7,9 @@ off ``main`` or in the middle of a merge or rebase. A note that is gone, or was 
 session is working on it), or is already committed, leaves the outbox without being committed.
 
 ``push_backup`` sends ``main`` to ``origin`` only when ``origin``'s push address is exactly the one in
-``TRANSCRIPTS_REMOTE``. It never prompts and never waits longer than a minute, and a failure is an answer, not
+``TRANSCRIPTS_REMOTE`` and that address has been shown to be a private GitHub repository (``backup_privacy``; the
+``PrivacyGate`` keeps a private or public answer until the address changes or the next start, and asks again after an
+``unknown`` one). It never prompts and never waits longer than a minute, and a failure is an answer, not
 an exception: the worker carries on and the commits stay local. The tool never pulls, fetches or forces.
 
 Every git call is an argument list (no shell) with the notes after ``--``.
@@ -24,15 +26,23 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from study_transcriber import rules
+from study_transcriber import net, rules
 from study_transcriber.checker import inside
 from study_transcriber.deleted import FILE as DELETED_LIST
 from study_transcriber.note import clean_line
 from study_transcriber.proc import Result, run
 from study_transcriber.repo import _front_matter_value
-from study_transcriber.settings import Settings
+from study_transcriber.settings import GITHUB_NAME, GITHUB_OWNER, Settings
 
 PUSH_SECONDS = 60
+LS_REMOTE_SECONDS = 60
+# The two ways a GitHub repository is written (``.git`` optional), and nothing else: the owner and the name are in
+# GitHub's own shapes, so what reaches ``git ls-remote`` is never an option, a helper or another host.
+_NAME_LAZY = GITHUB_NAME.replace("}", "}?")  # the name's own ``.git`` ending is matched by the group after it
+_GITHUB_REMOTES = (
+    re.compile(r"https://github\.com/(" + GITHUB_OWNER + ")/(" + _NAME_LAZY + r")(?:\.git)?", re.ASCII),
+    re.compile(r"git@github\.com:(" + GITHUB_OWNER + ")/(" + _NAME_LAZY + r")(?:\.git)?", re.ASCII),
+)
 _LOCAL_SECONDS = 30  # status, log, rev-parse: local and quick
 _COMMIT_SECONDS = 60  # a commit can run the repo's hooks
 _IN_PROGRESS = (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"), ("rebase-apply", "rebase"))
@@ -67,7 +77,9 @@ class PushResult:
     ahead: int  # local commits that GitHub does not have (after the push, when it worked)
     message: str
     notes: int = 0  # transcript notes those commits add that GitHub does not have (0 after a push that worked)
-    reason: str = ""  # needs_you only: "no_origin", "address" or "refused"
+    # needs_you: "no_origin", "address", "refused", "public" (the repository is public) or "not_github"; pending: "unknown"
+    # when the repository could not be shown to be private (nothing was sent), "" when the network did not answer
+    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -76,7 +88,10 @@ class BackupState:
 
     state: str  # "unknown" | "off" | "up_to_date" | "after_line" | "pushing" | "pending" | "needs_you" | "paused"
     notes: int = 0  # notes GitHub does not have yet, where known
-    reason: str = ""  # needs_you: "no_origin" | "address" | "refused"; paused: "merge" | "rebase" | "branch"
+    # needs_you: "no_origin" | "address" | "refused" | "public" | "not_github"; pending: "unknown" (privacy not shown) |
+    # "checking" (the privacy check is still out);
+    # paused: "merge" | "rebase" | "branch"
+    reason: str = ""
     detail: str = ""  # paused on another branch: its name
 
 
@@ -196,44 +211,177 @@ def _first_line(text: str) -> str:
     return next((line.strip() for line in text.splitlines() if line.strip()), "")
 
 
+def parse_github_remote(remote: object) -> tuple[str, str] | None:
+    """``(owner, name)`` of ``https://github.com/<owner>/<name>(.git)`` or ``git@github.com:<owner>/<name>(.git)``;
+    None for anything else (another host, a folder, extra parts, an option, a stray space)."""
+    if not isinstance(remote, str):
+        return None
+    for shape in _GITHUB_REMOTES:
+        found = shape.fullmatch(remote)
+        if found and not set(found.group(2)) <= {"."}:
+            return found.group(1), found.group(2)
+    return None
+
+
+def backup_privacy(remote: str, github: Callable[..., net.Response] = net.github,
+                   git: Callable[..., Result] = run, cwd: Path | None = None) -> str:
+    """Whether ``remote`` is a private GitHub repository: "private", "public", "not_github" or "unknown".
+
+    A public repository answers GitHub's own API with ``private: false``, with no key. A 404 alone could be a private or
+    a missing repository, so it is "unknown" until there is positive evidence taken without pushing: ``git ls-remote``
+    through the person's own git login (read-only, never prompting, one minute at most) succeeds, which shows the
+    repository exists and this person can read it while anyone without a login cannot. ``cwd`` is the transcripts repo:
+    the probe then runs with the same git configuration (url rewrites, credential helpers) as the push will. Anything
+    else (the network, a busy GitHub, a rate limit, an answer of another shape) is "unknown". Only "private" lets the
+    tool push. (A repository GitHub calls "internal" is not told apart from a private one here: that needs a second
+    credential and an enterprise organisation, and is parked.)"""
+    parsed = parse_github_remote(remote)
+    if parsed is None:
+        return "not_github"
+    owner, name = parsed
+    try:
+        answer = github("GET", f"/repos/{owner}/{name}", None)
+    except (net.NetError, OSError):
+        return "unknown"
+    if answer.status == 200:
+        body = answer.json
+        return "public" if isinstance(body, dict) and body.get("private") is False else "unknown"
+    if answer.status != 404:
+        return "unknown"
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    try:
+        listed = git(["git", "ls-remote", "--", remote], env=env, cwd=cwd, timeout=LS_REMOTE_SECONDS)
+    except OSError:
+        return "unknown"
+    return "private" if listed.code == 0 and not listed.timed_out else "unknown"
+
+
+class PrivacyGate:
+    """Keeps ``backup_privacy``'s answer for the address it was asked about: a "private", "public" or "not_github" answer
+    stands until the address changes (or the tool starts again: the gate lives as long as the worker), and an "unknown" one
+    is asked again each time, so a start while offline only delays the backup.
+
+    With ``submit`` (the background thread's), the check runs there and the thread that asks (the worker) never waits for
+    it: asking starts the check and answers None ("not yet"); asking again answers once the check is in. ``ready()`` says
+    that a check has finished and has not been read yet, so the worker can ask again at its next idle moment and send
+    what is waiting. ``cwd`` is the transcripts repo (the probe runs with its git configuration)."""
+
+    def __init__(self, github: Callable[..., net.Response] = net.github, git: Callable[..., Result] = run,
+                 submit: Callable[[Callable[[], object]], object] | None = None, cwd: Path | None = None) -> None:
+        self._github = github
+        self._git = git
+        self._submit = submit
+        self._cwd = cwd
+        self._remote: str | None = None
+        self._answer: str | None = None
+        self._pending: tuple[str, object] | None = None  # the address being checked, and the ticket of its check
+
+    def __call__(self, remote: str) -> str | None:
+        if self._answer is not None and remote == self._remote:
+            return self._answer
+        if self._submit is None:
+            return self._keep(remote, backup_privacy(remote, self._github, self._git, self._cwd))
+        if self._pending is not None and self._pending[0] == remote:
+            ticket = self._pending[1]
+            if not ticket.done:
+                return None
+            self._pending = None
+            if ticket.error is not None:
+                raise ticket.error
+            return self._keep(remote, ticket.result)
+        # nothing is being checked for this address (or an older address was): start its check, and say "not yet"
+        github, git, cwd = self._github, self._git, self._cwd
+        self._pending = (remote, self._submit(lambda: backup_privacy(remote, github, git, cwd)))
+        return None
+
+    def ready(self) -> bool:
+        """A check has finished and its answer has not been taken yet."""
+        return self._pending is not None and self._pending[1].done
+
+    def _keep(self, remote: str, answer: str) -> str:
+        self._remote, self._answer = (remote, answer) if answer != "unknown" else (None, None)
+        return answer
+
+
 def push_backup(settings: Settings, git: Callable[..., Result] = run,
-                on_sending: Callable[[int], None] | None = None) -> PushResult:
-    """Send ``main`` to ``origin`` when there is something to send and the address is the expected one.
-    ``on_sending`` hears how many notes are going out, just before the push starts."""
+                on_sending: Callable[[int], None] | None = None,
+                privacy: Callable[[str], str] | None = None) -> PushResult:
+    """Send ``main`` to the backup when there is something to send, ``origin``'s push address is exactly the one in
+    ``TRANSCRIPTS_REMOTE`` and that address is a private GitHub repository. ``privacy`` answers for an address (the
+    worker's ``PrivacyGate``, which may say None for "not yet"); without one the check is made afresh each call. The push
+    goes to the verified address itself (``git push -- <address> main``), after ``origin``'s address has been read again
+    and found unchanged since the check, so what the check approved is what receives the notes. ``on_sending`` hears how
+    many notes are going out, just before the push starts."""
     expected = settings.transcripts_remote
     if not expected:
         return PushResult("off", 0, "")
     repo = settings.transcripts
+    check = privacy if privacy is not None else (lambda remote: backup_privacy(remote, git=git, cwd=repo))
     ahead = notes = 0
     try:
         ahead = _ahead(repo, git)
         notes = _notes_ahead(repo, git) if ahead else 0
-        # --all: a push goes to every push address of origin, so every one must be the expected address
-        address = _git(git, repo, ["remote", "get-url", "--push", "--all", "origin"], _LOCAL_SECONDS)
-        if address.code != 0:
-            return PushResult("needs_you", ahead, "backup needs you: the transcripts repo has no 'origin' to send "
-                              "to, so nothing was sent. Notes keep saving here.", notes, "no_origin")
-        addresses = address.out.splitlines()
-        if not addresses or any(line != expected for line in addresses):
-            return PushResult("needs_you", ahead, "backup needs you: the transcripts repo's push address is not "
-                              "the one in TRANSCRIPTS_REMOTE, so nothing was sent. Notes keep saving here.", notes,
-                              "address")
+        problem = _address_problem(repo, git, expected, ahead, notes)
+        if problem is not None:
+            return problem
+        # Only a repository shown to be private is pushed to: this is asked before any push, whatever the address
+        # was last time, and a public or not-GitHub answer is a notice even when there is nothing to send yet.
+        answer = check(expected)
+        if answer == "public":
+            return PushResult("needs_you", ahead, "backup needs you: the backup repository is public, so nothing was "
+                              "sent. Notes keep saving here.", notes, "public")
+        if answer == "not_github":
+            return PushResult("needs_you", ahead, "backup needs you: the backup address is not a GitHub repository, "
+                              "so nothing was sent. Notes keep saving here.", notes, "not_github")
+        if answer is None:  # the check is still out: the worker goes on, and sends once the answer is in
+            if ahead == 0:
+                return PushResult("nothing", 0, "")
+            return PushResult("pending", ahead, "backup: checking that the backup repository is private; nothing is "
+                              "sent until it has been shown to be.", notes, "checking")
+        if answer != "private":
+            if ahead == 0:
+                return PushResult("nothing", 0, "")
+            return PushResult("pending", ahead, "backup: could not confirm that the backup repository is private, so "
+                              "nothing was sent yet. It will try again after the next batch and at the next start.",
+                              notes, "unknown")
         if ahead == 0:
             return PushResult("nothing", 0, "")
+        # The check can have taken a while: the address is read again right before the push, and the push goes to the
+        # address that was verified, not to whatever ``origin`` has become.
+        changed = _address_problem(repo, git, expected, ahead, notes)
+        if changed is not None:
+            return changed
         if on_sending is not None:
             on_sending(notes)
-        sent = _git(git, repo, ["push", "origin", "main"], PUSH_SECONDS, {"GCM_INTERACTIVE": "never"})
+        sent = _git(git, repo, ["push", "--", expected, "main"], PUSH_SECONDS, {"GCM_INTERACTIVE": "never"})
     except OSError as error:
         reason = _first_line(str(error)) or type(error).__name__
         return PushResult("pending", ahead, _pending(f"git could not be run: {reason}"), notes)
     if sent.timed_out:
         return PushResult("pending", ahead, _pending("it took too long"), notes)
     if sent.code == 0:
+        # What a push to ``origin`` by name would have recorded: GitHub now has ``main`` as it is here.
+        _git(git, repo, ["update-ref", "refs/remotes/origin/main", "refs/heads/main"], _LOCAL_SECONDS)
         return PushResult("pushed", 0, "")
     if any(sign in sent.err.lower() for sign in _NETWORK_SIGNS):
         return PushResult("pending", ahead, _pending("the network did not answer"), notes)
     return PushResult("needs_you", ahead, "backup needs you: GitHub did not accept the push. Follow the fix-up "
                       "steps in how-to.md in the transcripts repo.", notes, "refused")
+
+
+def _address_problem(repo: Path, git: Callable[..., Result], expected: str, ahead: int, notes: int) -> PushResult | None:
+    """None when every push address of ``origin`` is exactly ``expected`` (``--all``: a push by name goes to every one),
+    else the needs-you answer saying why."""
+    address = _git(git, repo, ["remote", "get-url", "--push", "--all", "origin"], _LOCAL_SECONDS)
+    if address.code != 0:
+        return PushResult("needs_you", ahead, "backup needs you: the transcripts repo has no 'origin' to send "
+                          "to, so nothing was sent. Notes keep saving here.", notes, "no_origin")
+    addresses = address.out.splitlines()
+    if not addresses or any(line != expected for line in addresses):
+        return PushResult("needs_you", ahead, "backup needs you: the transcripts repo's push address is not "
+                          "the one in TRANSCRIPTS_REMOTE, so nothing was sent. Notes keep saving here.", notes,
+                          "address")
+    return None
 
 
 def _pending(reason: str) -> str:

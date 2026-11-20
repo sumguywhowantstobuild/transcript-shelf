@@ -20,7 +20,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication, QCompleter, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QPushButton,
-    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from study_transcriber import notices as notice_words
@@ -154,6 +154,38 @@ class _Mark(QWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(t["warn"]))
             painter.drawEllipse(QRectF(2, 2, 8, 8))
+
+
+class _GearButton(QPushButton):
+    """The gear on the top row that opens Settings: an outlined square with the gear drawn in it (a gear glyph would
+    depend on the font)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("gearButton")
+        self.setFixedSize(34, 34)
+        self.setAccessibleName("Settings")
+        ui.tip(self, "Settings")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        colour = QColor(theme.tokens()["text" if self.underMouse() or self.hasFocus() else "muted"])
+        centre = QPointF(self.width() / 2, self.height() / 2)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(colour, 1.8))
+        painter.drawEllipse(centre, 4.0, 4.0)  # the hub
+        painter.setPen(QPen(colour, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        for step in range(8):  # eight teeth
+            painter.save()
+            painter.translate(centre)
+            painter.rotate(step * 45)
+            painter.drawLine(QPointF(0, -7.0), QPointF(0, -9.0))
+            painter.restore()
+        painter.setPen(QPen(colour, 1.8))
+        painter.drawEllipse(centre, 7.0, 7.0)  # the ring the teeth stand on
 
 
 class _ShrinkingRow(QWidget):
@@ -660,7 +692,8 @@ class MainWindow(QMainWindow):
                  open_outside: Callable[[str | Path], None], home: Path, repo: Path | None,
                  tags: Callable[[], list[str]] = list, clock: Callable[[], float] = time.monotonic,
                  wall: Callable[[], float] = time.time, poll_ms: int = 250, last_open: LastOpen | None = None,
-                 recheck: Callable[[], Recheck] | None = None) -> None:
+                 recheck: Callable[[], Recheck] | None = None,
+                 settings_screen: Callable[[], QWidget | None] | None = None) -> None:
         super().__init__()
         self._line = line
         self._box = box
@@ -671,6 +704,10 @@ class MainWindow(QMainWindow):
         # When the window was last opened (read and marked by the start-up), for the heading's counts.
         self._last_open = last_open if last_open is not None else LastOpen(None, "", wall())
         self._recheck = recheck  # Check again: the start-up checks once more (and the worker starts once fixed)
+        # The gear's Settings: makes a fresh screen each time (None when the settings file cannot be read). The screen
+        # takes the place of the board while it is open; the board's timer and the worker go on behind it.
+        self._settings_factory = settings_screen
+        self._settings_page: QWidget | None = None
         self._narrow = False
         self._tab = "needs"  # the list shown on a narrow window
         self._many_failed = False
@@ -696,9 +733,11 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)  # a video file dropped anywhere on the window is typed into the add box
         self.resize(1040, 760)
         self.setMinimumSize(400, 520)
+        self._stack = QStackedWidget()  # the board (first page), and the Settings screen while it is open
+        self.setCentralWidget(self._stack)
         central = QWidget()
         central.setObjectName("central")
-        self.setCentralWidget(central)
+        self._stack.addWidget(central)
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -753,6 +792,10 @@ class MainWindow(QMainWindow):
         row.addWidget(self.addBox, 1)
         row.addWidget(self.addButton)
         row.addWidget(self._build_since_chips())
+        self.gearButton = _GearButton()
+        self.gearButton.clicked.connect(self._open_settings)
+        self.gearButton.setVisible(self._settings_factory is not None)
+        row.addWidget(self.gearButton)
         return heading
 
     def _build_since_chips(self) -> QWidget:
@@ -855,6 +898,33 @@ class MainWindow(QMainWindow):
             words = "Fixed."
         self.show_reply(Reply("plain", words))
         self._poll()
+
+    # ---- Settings, in place of the board -----------------------------------------------------------------------------
+
+    def _open_settings(self) -> None:
+        """The gear: a fresh Settings screen takes the board's place (the timer, and the worker, go on behind it)."""
+        if self._settings_page is not None or self._settings_factory is None:
+            return
+        screen = self._settings_factory()
+        if screen is None:  # the settings file cannot be read: the notice says what to fix
+            self.show_reply(Reply("plain", "Settings could not be opened: fix the problem in the notice first."))
+            return
+        screen.leave.connect(self._close_settings)
+        self._settings_page = screen
+        self._stack.addWidget(screen)
+        self._stack.setCurrentWidget(screen)
+
+    def _close_settings(self, reply: str) -> None:
+        """Back to the board, with ``reply`` on the reply line when there is one."""
+        screen, self._settings_page = self._settings_page, None
+        if screen is None:
+            return
+        self._stack.setCurrentIndex(0)
+        self._stack.removeWidget(screen)
+        screen.hide()
+        screen.deleteLater()
+        if reply:
+            self.show_reply(Reply("plain", reply))
 
     def _backup_now(self) -> None:
         """The backup's Try now (or Check again on a pause): the worker tries once the line is idle."""
@@ -1320,6 +1390,9 @@ class MainWindow(QMainWindow):
             if choice == "keep":
                 event.ignore()
                 self._hide_to_tray()
+                return
+            if self._settings_page is not None and not self._settings_page.confirm_leave():
+                event.ignore()  # unsaved settings, and the person chose to go on editing
                 return
             self._shut_down()
         super().closeEvent(event)

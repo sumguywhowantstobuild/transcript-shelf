@@ -54,6 +54,25 @@ def check_tools(settings: Settings, which: Which = shutil.which) -> StartupRepor
     return StartupReport(blocking, warnings)
 
 
+@dataclass(frozen=True)
+class Program:
+    """One line of the Settings screen's list of programs: where it was found, or None when it was not."""
+
+    name: str
+    where: str | None
+    optional: bool = False
+
+
+def programs_found(settings: Settings, which: Which = shutil.which) -> list[Program]:
+    """Where each program the tool uses is, read the way the start checks read them (nothing is changed or created):
+    FFmpeg, FFprobe, yt-dlp, Git, Deno (only YouTube needs it) and the speech engine."""
+    ytdlp = str(settings.ytdlp) if settings.ytdlp.is_file() else which(str(settings.ytdlp))
+    engine = str(settings.engine) if engine_problem(settings.engine) is None else None
+    return [Program("FFmpeg", which("ffmpeg")), Program("FFprobe", which("ffprobe")), Program("yt-dlp", ytdlp),
+            Program("Git", which("git")), Program("Deno", which("deno"), optional=True),
+            Program("Speech engine", engine)]
+
+
 def _found(program: Path, which: Which) -> bool:
     """A file at that path, or a name the path search finds."""
     return program.is_file() or which(str(program)) is not None
