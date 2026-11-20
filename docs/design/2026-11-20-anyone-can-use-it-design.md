@@ -2,7 +2,7 @@
 
 Amends `2026-10-29-study-transcriber-design.md`, `2026-11-01-transcripts-repo-design.md`,
 `2026-11-02-engine-without-buzz-design.md` and `2026-11-09-task-steps-design.md`. Where they differ, this document
-wins. Anything it does not mention stays as approved. Status: reviewed by Codex (GPT-6.2 Astra, high), one fix round and one re-check, fixes applied; for Ariel's approval, 2026-11-20.
+wins. Anything it does not mention stays as approved. Status: reviewed by Codex (GPT-6.2 Astra, high), one fix round and one re-check, fixes applied; approved by Ariel 2026-11-20 ("Approve, start Task 13").
 
 ## Why
 
