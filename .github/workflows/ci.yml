@@ -56,7 +56,9 @@ jobs:
     name: Tests
     # The tool is a Windows console program (job object, file lock, console input), so its tests run where it runs.
     runs-on: windows-2025
-    timeout-minutes: 10
+    # About 11 minutes with no saved packages since Task 22 (3693 tests): the limit leaves room for the plan's later tasks
+    # and only matters when a run hangs.
+    timeout-minutes: 20
     env:
       QT_QPA_PLATFORM: offscreen # the window tests draw into memory: the runner has no screen
     steps:
