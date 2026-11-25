@@ -16,13 +16,18 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fake_github import response
+from fake_inbox import FakeInbox, issue, make_settings, rate_limited
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QTextDocument
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QFrame, QLabel, QLineEdit, QPushButton, QScrollArea, QWidget,
 )
 
-from study_transcriber import progress, theme, ui
+from study_transcriber import credential, net, progress, theme, ui
+from study_transcriber.background import Background
+from study_transcriber.inbox import InboxChecks
+from study_transcriber.linestore import LineStore
 from study_transcriber.progress import Progress, ProgressBox, Reply
 from study_transcriber.commit import BackupState
 from study_transcriber.notices import ERROR_NOTE, LastOpen, Notice, Recheck
@@ -282,10 +287,12 @@ def repo(tmp_path):
 
 def _builder(qtbot, line, box, clock, wall, opened, tmp_path, repo):
     def build(notices=(), blocked=False, open_outside=None, repo=repo, tags=list, poll_ms=20, last_open=None,
-              recheck=None, keep_as="library", device_switcher=None, device_of=lambda: "gpu"):
+              recheck=None, keep_as="library", device_switcher=None, device_of=lambda: "gpu", inbox=None,
+              settings_now=lambda: None, settings_screen=None):
         window = MainWindow(line, box, list(notices), blocked, open_outside or opened.append, tmp_path / "home", repo,
                             tags, clock=clock, wall=wall, poll_ms=poll_ms, last_open=last_open, recheck=recheck,
-                            keep_as=keep_as, device_switcher=device_switcher, device_of=device_of)
+                            keep_as=keep_as, device_switcher=device_switcher, device_of=device_of, inbox=inbox,
+                            settings_now=settings_now, settings_screen=settings_screen)
         qtbot.addWidget(window)
         window.show()
         return window
@@ -3329,4 +3336,588 @@ def test_a_reply_note_outside_the_transcripts_folder_is_not_opened(make, qtbot, 
     wait_for(qtbot, lambda: window.replyButton.isVisible())
     qtbot.mouseClick(window.replyButton, Qt.MouseButton.LeftButton)
     assert opened == [] and window.replyLine.text() == "› That note is not inside the transcripts folder, so it was not opened."
+
+
+# ---- the phone inbox and the key reminder (Task 14) --------------------------------------------------------------------
+# The window gets an ``InboxChecks`` (the real one, on its own background thread) over a fake GitHub, and the real stored
+# line. The key is a value made fresh for each test, in the per-test Credential Manager entry.
+
+LINK_A = "https://vm.tiktok.com/ZMmadeup1/"
+LINK_B = "https://www.instagram.com/reel/madeup2/"
+INBOX = "owner/inbox"
+OFFLINE = "Phone inbox: can't reach GitHub. Trying again in 5 minutes."
+REFUSED = "Phone inbox: the laptop key was refused. Make a new one (setup guide, renewing keys)."
+UNREACHABLE = f"Phone inbox: the key can't reach {INBOX}. Check the inbox name in settings and the key's permission."
+BUSY = "Phone inbox: GitHub isn't answering. Trying again in 5 minutes."
+
+
+def local(year, month, day, hour=12, minute=0) -> float:
+    return time.mktime((year, month, day, hour, minute, 0, 0, 0, -1))
+
+
+@pytest.fixture
+def store(tmp_path):
+    found = LineStore(tmp_path / "line.db")
+    yield found
+    found.close()
+
+
+@pytest.fixture
+def bg():
+    thread = Background()
+    yield thread
+    thread.stop()
+
+
+class Phone:
+    """The phone parts of one test: a fake GitHub, the settings the window reads now, and the checks over them."""
+
+    def __init__(self, store, bg, tmp_path, issues=()):
+        self.github = FakeInbox(issues)
+        self.settings = make_settings(tmp_path, INBOX)
+        self.inbox = InboxChecks(store, lambda: self.settings, submit=bg.submit, github=self.github)
+
+    def idle(self) -> bool:
+        return not self.inbox.busy()
+
+
+@pytest.fixture
+def phone(store, bg, tmp_path, canary):
+    credential.save(canary)
+    return Phone(store, bg, tmp_path, [issue(101, 1, LINK_A)])
+
+
+@pytest.fixture
+def make_phone(qtbot, store, box, clock, wall, opened, tmp_path, repo, phone):
+    build = _builder(qtbot, store, box, clock, wall, opened, tmp_path, repo)
+
+    def make(**options):
+        options.setdefault("inbox", phone.inbox)
+        options.setdefault("settings_now", lambda: phone.settings)
+        return build(**options)
+    return make
+
+
+def waiting_urls(store) -> list[str]:
+    return [item.url for item in store.snapshot().waiting]
+
+
+def notice_words(window, key) -> str:
+    return label(notice_frame(window, key), "noticeText").text()
+
+
+def screen_words(window) -> str:
+    """Every word the window shows or says on hover, in one string."""
+    parts = [w.text() for w in window.findChildren(QLabel)] + [w.text() for w in window.findChildren(QPushButton)]
+    parts += [w.toolTip() for w in window.findChildren(QWidget)] + [window.replyLine.text()]
+    return "\n".join(parts)
+
+
+def test_inbox_checked_while_a_link_transcribes(make_phone, qtbot, store, box, clock, phone, tmp_path, monkeypatch):
+    """A real worker (the worker's entry point, on its own thread) is held inside a fake transcription on a file the test
+    releases at the end. The checks at open and on schedule both add and close their issues before the release: collection
+    never waits for work only the worker does."""
+    import sys
+
+    from study_transcriber.progress import finished_reporter, step_reporter
+    from study_transcriber.repo import MARKER
+    from study_transcriber.settings import Settings
+    from study_transcriber.startup import Tools
+    from study_transcriber.worker import Context, worker_loop
+
+    fakes = Path(__file__).parent / "fakes"
+    folder, home = tmp_path / "Plain notes", tmp_path / "worker-home"
+    folder.mkdir()
+    home.mkdir()
+    (folder / MARKER).write_bytes(b"")
+    started, release = tmp_path / "engine-started", tmp_path / "engine-release"
+    monkeypatch.setenv("FAKE_ENGINE_STARTED", str(started))
+    monkeypatch.setenv("FAKE_ENGINE_WAIT_FOR", str(release))
+    monkeypatch.setenv("FAKE_YTDLP_ID_FROM_URL", "1")
+    settings = Settings(transcripts=folder, transcripts_remote="", engine=tmp_path / "engine", ytdlp=tmp_path / "yt-dlp.exe",
+                        word_list="Claude Code.", home=home, keep_as="folder")
+    tools = Tools(ytdlp=[sys.executable, str(fakes / "fake_ytdlp.py")], engine=[sys.executable, str(fakes / "fake_engine.py")],
+                  engine_dir=tmp_path, ffprobe=[sys.executable, str(fakes / "fake_ffprobe.py")])
+    ctx = Context(settings, tools, store, lambda: date(2026, 11, 2), step_reporter(box), say=box.say)
+    stop = threading.Event()
+    worker = threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), kwargs={"stop": stop}, daemon=True)
+    store.add("https://example.com/v/busy", "")
+    worker.start()
+    try:
+        qtbot.waitUntil(started.exists, timeout=30000)  # the worker is inside the transcription, and stays there
+        window = make_phone()
+        wait_for(qtbot, lambda: phone.github.closed == [1])  # the check at open
+        wait_for(qtbot, phone.idle)  # and read by the window: the five minutes count from here, at this clock
+        assert waiting_urls(store) == [LINK_A] and not release.exists()
+        phone.github.issues.append(issue(102, 2, LINK_B))
+        clock.now = 1000.0 + 299.0
+        qtbot.wait(100)
+        assert phone.github.closed == [1]  # not yet five minutes
+        clock.now = 1000.0 + 300.0
+        wait_for(qtbot, lambda: phone.github.closed == [1, 2])  # the scheduled check, with the transcription still held
+        assert waiting_urls(store) == [LINK_A, LINK_B] and not release.exists()
+        assert store.snapshot().current.url == "https://example.com/v/busy" and box.get() is not None
+        assert threading.get_ident() not in phone.github.thread_ids and len(set(phone.github.thread_ids)) == 1
+        assert window.isVisible()  # held for the whole test: its timer is what runs the checks
+    finally:
+        release.write_text("go", encoding="utf-8")  # let the transcription end, and the worker stop
+        stop.set()
+        worker.join(60)
+    assert not worker.is_alive()
+
+
+def test_a_check_runs_at_open_and_collects_the_shares(make_phone, qtbot, store, phone):
+    window = make_phone()
+    wait_for(qtbot, lambda: phone.github.closed == [1])
+    assert waiting_urls(store) == [LINK_A]
+    assert [i.source for i in store.snapshot().waiting] == ["phone"]
+    assert "phone" not in window.notices.keys()
+
+
+@pytest.mark.parametrize("answer, words", [
+    (net.NetError("The connection to the server failed."), OFFLINE),
+    (response(401, {"message": "Bad credentials"}), REFUSED),
+    (response(403, {"message": "Resource not accessible by personal access token"}), UNREACHABLE),
+    (response(404, {"message": "Not Found"}), UNREACHABLE),
+    (response(500, None), BUSY),
+    (response(502, None), BUSY),
+    (rate_limited(), BUSY),
+    (response(429, {"message": "slow"}), BUSY),
+])
+def test_401_403_404_5xx_rate_limit_notices(make_phone, qtbot, store, phone, canary, answer, words):
+    phone.github.list_answers.append(answer)
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone" in window.notices.keys())
+    assert notice_words(window, "phone") == words
+    frame = notice_frame(window, "phone")
+    assert frame.property("level") == "WARN" and frame.objectName() == "noticeRow"
+    assert notice_button(window, "phone", "noticeFix").text() == "Check now"
+    assert waiting_urls(store) == [] and phone.github.closed == []  # the shares stay safe in the inbox
+    assert canary not in screen_words(window)
+    qtbot.mouseClick(notice_button(window, "phone", "noticeFix"), Qt.MouseButton.LeftButton)  # Check now
+    wait_for(qtbot, lambda: "phone" not in window.notices.keys())  # clears on a check that lists
+    wait_for(qtbot, lambda: waiting_urls(store) == [LINK_A])
+    assert phone.github.closed == [1] and canary not in screen_words(window)
+
+
+def test_offline_notice_and_retry(make_phone, qtbot, store, clock, phone):
+    phone.github.list_answers.append(net.NetError("The connection to the server failed."))
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone" in window.notices.keys())
+    assert notice_words(window, "phone") == OFFLINE
+    qtbot.wait(100)
+    assert len(phone.github.listing_calls()) == 1  # it waits: "Trying again in 5 minutes"
+    clock.now = 1000.0 + 300.0
+    wait_for(qtbot, lambda: "phone" not in window.notices.keys() and waiting_urls(store) == [LINK_A])
+
+
+def test_the_unreachable_notice_names_the_inbox_as_plain_text(make_phone, qtbot, tmp_path, phone):
+    phone.settings = make_settings(tmp_path, "owner/in.box_1")
+    phone.github.list_answers.append(response(404, {"message": "Not Found"}))
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone" in window.notices.keys())
+    assert "owner/in.box_1" in notice_words(window, "phone")
+    assert label(notice_frame(window, "phone"), "noticeText").textFormat() == Qt.TextFormat.PlainText
+
+
+def test_a_problem_notice_is_replaced_by_the_next_problem_and_cleared_by_a_good_list(make_phone, qtbot, clock, phone):
+    phone.github.list_answers += [net.NetError("x"), response(401, None)]
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone" in window.notices.keys() and notice_words(window, "phone") == OFFLINE)
+    clock.now = 1300.0
+    wait_for(qtbot, lambda: notice_words(window, "phone") == REFUSED)
+    assert window.notices.keys().count("phone") == 1
+    clock.now = 1600.0
+    wait_for(qtbot, lambda: "phone" not in window.notices.keys())
+
+
+def test_no_key_no_checks(make_phone, qtbot, store, phone):
+    credential.delete()  # no key stored: the phone parts are hidden, and nothing is asked of GitHub
+    window = make_phone()
+    wait_for(qtbot, phone.idle)
+    qtbot.wait(100)
+    assert phone.github.calls == []
+    assert not [k for k in window.notices.keys() if k.startswith("phone")]
+    sincePhone = window.findChild(QFrame, "sincePhone")
+    assert sincePhone is None or not sincePhone.isVisibleTo(window)
+    assert "from phone" not in window.sinceRest.text()
+
+
+def test_no_inbox_set_no_checks(make_phone, qtbot, tmp_path, phone):
+    phone.settings = make_settings(tmp_path, "")
+    window = make_phone()
+    qtbot.wait(150)
+    assert phone.github.calls == []
+    assert not [k for k in window.notices.keys() if k.startswith("phone")]
+    assert not window.findChild(QFrame, "sincePhone").isVisibleTo(window)
+
+
+def test_a_key_that_cannot_be_read_shows_no_notice(make_phone, qtbot, store, bg, phone):
+    def broken():
+        raise credential.CredentialError(credential.READ_FAILED)
+    inbox = InboxChecks(store, lambda: phone.settings, submit=bg.submit, github=phone.github, load_key=broken)
+    window = make_phone(inbox=inbox)
+    wait_for(qtbot, lambda: not inbox.busy())
+    qtbot.wait(100)
+    assert phone.github.calls == [] and not [k for k in window.notices.keys() if k.startswith("phone")]
+
+
+def test_removing_the_inbox_takes_the_phone_parts_away(make_phone, qtbot, tmp_path, clock, phone):
+    phone.github.list_answers.append(response(401, None))
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone" in window.notices.keys())
+    wait_for(qtbot, lambda: window.findChild(QFrame, "sincePhone").isVisibleTo(window))
+    phone.settings = make_settings(tmp_path, "")  # a Save in Settings; used by the next check
+    clock.now = 1300.0
+    wait_for(qtbot, lambda: "phone" not in window.notices.keys())
+    wait_for(qtbot, lambda: not window.findChild(QFrame, "sincePhone").isVisibleTo(window))
+
+
+def test_from_phone_count(make_phone, qtbot, store, phone):
+    store.add_from_inbox("https://old.invalid/1", 1, INBOX, 1, now=local(2026, 11, 19, 7) - 5000)  # before the last open
+    phone.github.issues = [issue(101, 1, LINK_A), issue(102, 2, LINK_B)]
+    window = make_phone(last_open=LastOpen(local(2026, 11, 19, 11), "cleanly", NOON))
+    wait_for(qtbot, lambda: chip(window, "sincePhone") == ("2", "from phone"))
+    assert window.findChild(QFrame, "sincePhone").isVisibleTo(window)
+    wait_for(qtbot, lambda: "2 from phone" in window.sinceRest.text())  # the narrow window's line says it too
+    assert [c.objectName() for c in window.sinceChips.findChildren(QFrame) if c.objectName().startswith("since")][:2] == [
+        "sincePhone", "sinceFiled"]  # in front of the others
+
+
+def test_from_phone_shows_zero_as_zero_once_there_is_a_route(make_phone, qtbot, phone):
+    phone.github.issues = []
+    window = make_phone()
+    wait_for(qtbot, lambda: chip(window, "sincePhone") == ("0", "from phone"))
+
+
+def test_from_phone_counts_repeats_of_a_link_already_in_the_line(make_phone, qtbot, store, phone):
+    store.add(LINK_A, "")
+    window = make_phone(last_open=LastOpen(local(2026, 11, 19, 11), "cleanly", NOON))
+    wait_for(qtbot, lambda: chip(window, "sincePhone") == ("1", "from phone"))
+    assert waiting_urls(store) == [LINK_A]
+
+
+def first_check_read(window, qtbot, phone):
+    """The check at open has finished and the window has read it (the next one is five minutes after the clock then)."""
+    wait_for(qtbot, lambda: len(phone.github.listing_calls()) == 1 and phone.idle())
+
+
+def next_check(qtbot, clock, phone):
+    """Five minutes pass; the next check has run and the window has read it."""
+    calls = len(phone.github.listing_calls())
+    clock.now += 300.0
+    wait_for(qtbot, lambda: len(phone.github.listing_calls()) == calls + 1 and phone.idle())
+
+
+def phone_keys(window) -> list[str]:
+    return [key for key in window.notices.keys() if key.startswith("phone")]
+
+
+def test_items_with_no_link_are_one_combined_notice_left_open(make_phone, qtbot, store, clock, phone):
+    hostile = '<b>x</b><img src="\\\\host\\share\\p.png"> thought'
+    phone.github.issues = [issue(101, 9, "a thought", "no link"), issue(102, 7, hostile, "no link")]
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone:nolink" in window.notices.keys())
+    assert notice_words(window, "phone:nolink") == "Phone inbox: items #7 and #9 have no link; close them on GitHub"
+    assert phone_keys(window) == ["phone:nolink"]
+    assert "<b>" not in screen_words(window) and "host" not in screen_words(window)  # a stranger's words are not shown
+    assert phone.github.closed == [] and phone.github.close_calls() == []  # left open
+
+
+def test_many_items_with_no_link_are_still_one_notice(make_phone, qtbot, clock, phone):
+    phone.github.issues = [issue(5000 + n, n, "just a thought") for n in range(1, 61)]
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone:nolink" in window.notices.keys())
+    first_check_read(window, qtbot, phone)
+    assert phone_keys(window) == ["phone:nolink"]
+    assert notice_words(window, "phone:nolink") == (
+        "Phone inbox: items #1, #2, #3 and 57 more have no link; close them on GitHub")
+    frames = [f for f in window.notices.findChildren(QFrame) if f.property("noticeKey")]
+    assert len(frames) == 1  # one box on the board, however many malformed issues there are
+    assert window.addButton.isVisible() and window.nowPanel.isVisible()
+
+
+def test_a_no_link_notice_follows_the_latest_list_present_absent_present(make_phone, qtbot, clock, phone):
+    phone.github.issues = [issue(101, 7, "a thought")]
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone:nolink" in window.notices.keys())
+    phone.github.issues = []  # a short list (or the person closed it on GitHub): it is not there now
+    next_check(qtbot, clock, phone)
+    assert "phone:nolink" not in window.notices.keys()
+    phone.github.issues = [issue(101, 7, "a thought")]  # and it is back, and still needs the person
+    next_check(qtbot, clock, phone)
+    assert notice_words(window, "phone:nolink") == "Phone inbox: item #7 has no link; close it on GitHub"
+
+
+def test_a_dismissed_no_link_notice_stays_hidden_for_those_items_and_a_new_one_names_only_itself(make_phone, qtbot, clock,
+                                                                                                phone):
+    phone.github.issues = [issue(101, 7, "a thought")]
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone:nolink" in window.notices.keys())
+    qtbot.mouseClick(notice_button(window, "phone:nolink", "noticeFix"), Qt.MouseButton.LeftButton)  # Dismiss
+    assert "phone:nolink" not in window.notices.keys()
+    next_check(qtbot, clock, phone)  # listed again by the check, but the person has seen it
+    assert "phone:nolink" not in window.notices.keys()
+    phone.github.issues.append(issue(102, 8, "another thought"))  # a new one brings the notice back, naming only itself
+    next_check(qtbot, clock, phone)
+    assert notice_words(window, "phone:nolink") == "Phone inbox: item #8 has no link; close it on GitHub"
+    qtbot.mouseClick(notice_button(window, "phone:nolink", "noticeFix"), Qt.MouseButton.LeftButton)
+    phone.github.issues = []  # both gone from one list (a short one) ...
+    next_check(qtbot, clock, phone)
+    phone.github.issues = [issue(101, 7, "a thought"), issue(102, 8, "another thought")]  # ... and back
+    next_check(qtbot, clock, phone)
+    assert "phone:nolink" not in window.notices.keys()  # dismissed once: hidden for the whole session
+    phone.github.issues.append(issue(103, 9, "a third"))  # only one the person has not seen is said
+    next_check(qtbot, clock, phone)
+    assert notice_words(window, "phone:nolink") == "Phone inbox: item #9 has no link; close it on GitHub"
+
+
+def test_dismissing_the_combined_notice_dismisses_only_the_items_it_named(make_phone, qtbot, clock, phone):
+    phone.github.issues = [issue(100 + n, n, "just a thought") for n in range(1, 6)]
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone:nolink" in window.notices.keys())
+    assert notice_words(window, "phone:nolink") == "Phone inbox: items #1, #2, #3 and 2 more have no link; close them on GitHub"
+    qtbot.mouseClick(notice_button(window, "phone:nolink", "noticeFix"), Qt.MouseButton.LeftButton)  # Dismiss
+    assert notice_words(window, "phone:nolink") == "Phone inbox: items #4 and #5 have no link; close them on GitHub"
+    qtbot.mouseClick(notice_button(window, "phone:nolink", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert "phone:nolink" not in window.notices.keys()
+    next_check(qtbot, clock, phone)  # nothing the person has not seen: nothing comes back
+    assert "phone:nolink" not in window.notices.keys()
+
+
+OUTSIDER_ONE = "Phone inbox: item #7 wasn't made by you; it was left open. Close it on GitHub."
+
+
+def test_issues_not_made_by_you_are_one_combined_notice_and_never_collected(make_phone, qtbot, store, phone):
+    hostile = '<b>x</b> https://evil.example/x \\\\host\\share'
+    phone.github.issues = [issue(101, 7, hostile, association="NONE"), issue(102, 3, LINK_B, association="CONTRIBUTOR")]
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone:outsider" in window.notices.keys())
+    assert notice_words(window, "phone:outsider") == (
+        "Phone inbox: items #3 and #7 weren't made by you; they were left open. Close them on GitHub.")
+    assert "<b>" not in screen_words(window) and "evil" not in screen_words(window) and "host" not in screen_words(window)
+    assert phone.github.close_calls() == [] and waiting_urls(store) == []  # nothing queued, nothing closed
+    assert "phone:nolink" not in window.notices.keys()
+
+
+def test_one_outsider_item_and_the_dismissal_of_it(make_phone, qtbot, clock, phone):
+    phone.github.issues = [issue(101, 7, LINK_A, association="NONE")]
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone:outsider" in window.notices.keys())
+    assert notice_words(window, "phone:outsider") == OUTSIDER_ONE
+    qtbot.mouseClick(notice_button(window, "phone:outsider", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert "phone:outsider" not in window.notices.keys()
+    next_check(qtbot, clock, phone)
+    assert "phone:outsider" not in window.notices.keys()  # the person has seen it
+    phone.github.issues.append(issue(102, 8, LINK_B, association="NONE"))
+    next_check(qtbot, clock, phone)
+    assert notice_words(window, "phone:outsider") == "Phone inbox: item #8 wasn't made by you; it was left open. Close it on GitHub."
+
+
+def test_five_outsider_items_are_dismissed_three_and_then_two(make_phone, qtbot, phone):
+    phone.github.issues = [issue(100 + n, n, LINK_A, association="NONE") for n in range(1, 6)]
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone:outsider" in window.notices.keys())
+    assert notice_words(window, "phone:outsider") == (
+        "Phone inbox: items #1, #2, #3 and 2 more weren't made by you; they were left open. Close them on GitHub.")
+    qtbot.mouseClick(notice_button(window, "phone:outsider", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert notice_words(window, "phone:outsider") == (
+        "Phone inbox: items #4 and #5 weren't made by you; they were left open. Close them on GitHub.")
+    qtbot.mouseClick(notice_button(window, "phone:outsider", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert "phone:outsider" not in window.notices.keys()
+
+
+IDLE_PHONE = "Idle. New shares from your phone start on their own."
+
+
+def test_a_waiting_row_from_the_phone_says_so_and_a_pasted_one_does_not(make_phone, qtbot, store, phone):
+    store.add("https://www.youtube.com/watch?v=pasted", "python")  # pasted: a row as it always was
+    window = make_phone()
+    wait_for(qtbot, lambda: len(waiting_rows(window)) == 2)
+    subs = {waiting_texts(row)[1]: waiting_texts(row)[2] for row in waiting_rows(window)}
+    assert subs == {"youtube.com/watch?v=pasted": "YouTube · python", "vm.tiktok.com/ZMmadeup1/": "TikTok · from your phone"}
+
+
+def test_the_idle_sentence_names_the_phone_while_a_route_exists(make_phone, qtbot, phone):
+    window = make_phone()
+    wait_for(qtbot, lambda: window.nowDetail.text() == IDLE_PHONE)  # an inbox set and a key stored: checks run
+
+
+def test_the_idle_sentence_stays_plain_without_a_route(make_phone, qtbot, tmp_path, phone):
+    credential.delete()  # no key stored
+    window = make_phone()
+    wait_for(qtbot, phone.idle)
+    qtbot.wait(100)
+    assert window.nowDetail.text() == "Idle."
+    phone.settings = make_settings(tmp_path, "")  # and no inbox either
+    window2 = make_phone()
+    qtbot.wait(150)
+    assert window2.nowDetail.text() == "Idle." and window.nowDetail.text() == "Idle."
+
+
+def test_the_idle_sentence_is_the_plain_one_when_a_problem_holds_links_back(make_phone, qtbot, phone):
+    window = make_phone(blocked=True)
+    wait_for(qtbot, lambda: len(phone.github.listing_calls()) == 1 and phone.idle())
+    assert window.nowDetail.text() == "Waiting for the problem above to be fixed."
+
+
+def test_the_phone_idle_sentence_goes_when_a_link_runs_and_the_route_goes(make_phone, qtbot, tmp_path, clock, box, phone):
+    window = make_phone()
+    wait_for(qtbot, lambda: window.nowDetail.text() == IDLE_PHONE)
+    box.set(Progress("download", 1000.0, None))
+    wait_for(qtbot, lambda: window.nowDetail.text() != IDLE_PHONE)  # a running link says its own words
+    box.set(None)
+    wait_for(qtbot, lambda: window.nowDetail.text() == IDLE_PHONE)
+    phone.settings = make_settings(tmp_path, "")  # the inbox is taken out in Settings: the next check sees no route
+    clock.now = 1300.0
+    wait_for(qtbot, lambda: window.nowDetail.text() == "Idle.")
+
+
+def test_the_phone_idle_sentence_fits_the_narrowest_window(make_phone, qtbot, phone):
+    window = make_phone()
+    window.resize(window.minimumWidth(), 700)
+    wait_for(qtbot, lambda: window._narrow and window.nowDetail.text() == IDLE_PHONE)
+    qtbot.wait(100)
+    detail, panel = window.nowDetail, window.nowPanel
+    assert detail.isVisible() and detail.width() >= detail.sizeHint().width()  # the whole sentence has its room
+    assert detail.mapTo(panel, QPoint(detail.width(), 0)).x() <= panel.width()  # inside the Now panel
+
+
+def test_a_public_inbox_is_said_and_nothing_is_collected_from_it(make_phone, qtbot, store, phone):
+    phone.github.private = False
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone" in window.notices.keys())
+    assert notice_words(window, "phone") == (
+        f"Phone inbox: {INBOX} is public, so nothing is collected from it. Make it private on GitHub.")
+    assert phone.github.listing_calls() == [] and phone.github.closed == [] and waiting_urls(store) == []
+    phone.github.private = True  # made private on GitHub, then Check now
+    qtbot.mouseClick(notice_button(window, "phone", "noticeFix"), Qt.MouseButton.LeftButton)
+    wait_for(qtbot, lambda: "phone" not in window.notices.keys() and waiting_urls(store) == [LINK_A])
+
+
+def test_a_key_that_cannot_close_is_said_while_the_shares_are_still_collected(make_phone, qtbot, store, clock, phone):
+    phone.github.close_always = response(403, {"message": "Resource not accessible by personal access token"})
+    phone.github.issues.append(issue(102, 2, "no link here"))
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone" in window.notices.keys())
+    assert notice_words(window, "phone") == ("Phone inbox: shares were picked up, but GitHub wouldn't close them. Give the "
+                                             "laptop key Issues: Read and write.")
+    assert waiting_urls(store) == [LINK_A] and "phone:nolink" in window.notices.keys()  # collected, and the rest still said
+    phone.github.close_always = None  # the key was given write access
+    next_check(qtbot, clock, phone)
+    assert "phone" not in window.notices.keys() and phone.github.closed == [1]  # cleared by a check whose closes worked
+
+
+def test_check_now_runs_a_check_at_once_and_says_so(make_phone, qtbot, clock, phone):
+    phone.github.list_answers.append(response(500, None))
+    window = make_phone()
+    wait_for(qtbot, lambda: "phone" in window.notices.keys())
+    qtbot.mouseClick(notice_button(window, "phone", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Checking the phone inbox now."
+    wait_for(qtbot, lambda: len(phone.github.listing_calls()) == 2)  # with the clock where it was
+
+
+def test_check_inbox_now_is_there_for_the_panels(make_phone, qtbot, phone):
+    window = make_phone()
+    wait_for(qtbot, lambda: len(phone.github.listing_calls()) == 1 and phone.idle())
+    window.check_inbox_now()
+    wait_for(qtbot, lambda: len(phone.github.listing_calls()) == 2)
+
+
+def test_never_two_checks_at_a_time(make_phone, qtbot, phone):
+    phone.github.block = threading.Event()
+    window = make_phone()
+    wait_for(qtbot, phone.github.entered.is_set)
+    for _ in range(4):
+        window.check_inbox_now()  # four requests while one is out
+    qtbot.wait(150)
+    assert len(phone.github.calls) == 1  # only the first call of the one check, held up
+    phone.github.block.set()
+    wait_for(qtbot, lambda: len(phone.github.listing_calls()) == 2)  # one more check, not four
+    qtbot.wait(150)
+    assert len(phone.github.listing_calls()) == 2
+
+
+def test_a_check_when_the_line_empties(make_phone, qtbot, store, phone):
+    phone.github.issues = []
+    store.add("https://busy.invalid/1", "")
+    running = store.next()
+    window = make_phone()
+    wait_for(qtbot, lambda: len(phone.github.listing_calls()) == 1 and phone.idle())
+    qtbot.wait(100)
+    assert len(phone.github.listing_calls()) == 1  # a link running: no more checks until five minutes pass
+    phone.github.issues = [issue(101, 1, LINK_B)]
+    store.done(running.id)  # the line empties
+    wait_for(qtbot, lambda: waiting_urls(store) == [LINK_B])
+    assert len(phone.github.listing_calls()) == 2 and window.notices.keys() == []
+
+
+def test_the_key_is_never_on_the_screen_or_in_the_replies(make_phone, qtbot, clock, phone, canary):
+    phone.github.list_answers += [net.NetError("x"), response(401, None), rate_limited(), response(404, None)]
+    window = make_phone()
+    for number in range(1, 5):  # four checks, each with a problem of its own
+        wait_for(qtbot, lambda n=number: len(phone.github.listing_calls()) >= n and phone.idle())
+        assert canary not in screen_words(window)
+        clock.now += 300.0
+    assert canary not in screen_words(window)
+
+
+# ---- the key reminder -----------------------------------------------------------------------------------------------------
+
+def test_reminder_from_14_days_with_a_renew_button(make_phone, qtbot, tmp_path, wall, phone):
+    wall.now = local(2026, 11, 25)
+    phone.settings = make_settings(tmp_path, "", keys_expire_on=date(2026, 12, 9))  # no inbox: the reminder shows anyway
+    asked = []
+    window = make_phone(settings_screen=lambda: asked.append(1))
+    assert notice_words(window, "keys") == "Your phone and laptop keys expire on 9 December 2026, in 14 days. Renew both."
+    assert notice_button(window, "keys", "noticeFix").text() == "Renew…"
+    qtbot.mouseClick(notice_button(window, "keys", "noticeFix"), Qt.MouseButton.LeftButton)
+    assert asked == [1]  # opens Settings for now (Task 15 points it at its renew panel)
+    assert window.notices.count("ERROR") == 0  # a reminder is not something that needs you
+
+
+def test_no_reminder_before_the_14_days_or_without_a_date(make_phone, qtbot, tmp_path, wall, phone):
+    wall.now = local(2026, 11, 24)
+    phone.settings = make_settings(tmp_path, "", keys_expire_on=date(2026, 12, 9))
+    window = make_phone()
+    assert "keys" not in window.notices.keys()
+    phone.settings = make_settings(tmp_path, "", keys_expire_on=None)
+    wall.now = local(2026, 12, 9)
+    wait_for(qtbot, lambda: "keys" not in window.notices.keys())
+
+
+def test_no_reminder_when_the_settings_could_not_be_read(make_phone, wall):
+    wall.now = local(2026, 12, 9)
+    window = make_phone(inbox=None, settings_now=lambda: None)  # no settings, no phone parts at all
+    assert "keys" not in window.notices.keys()
+
+
+def test_the_reminders_days_follow_the_clock_across_midnight_and_it_goes_when_the_date_is_changed(make_phone, qtbot, tmp_path,
+                                                                                                    wall, phone):
+    wall.now = local(2026, 12, 7, 23, 59)
+    phone.settings = make_settings(tmp_path, "", keys_expire_on=date(2026, 12, 9))
+    window = make_phone()
+    assert "in 2 days." in notice_words(window, "keys")
+    wall.now = local(2026, 12, 8, 0, 1)
+    wait_for(qtbot, lambda: "in 1 day." in notice_words(window, "keys"))
+    wall.now = local(2026, 12, 10, 0, 1)
+    wait_for(qtbot, lambda: "expired on 9 December 2026. Renew both." in notice_words(window, "keys"))
+    phone.settings = make_settings(tmp_path, "", keys_expire_on=date(2027, 12, 9))  # renewed: a Save with the new date
+    wait_for(qtbot, lambda: "keys" not in window.notices.keys())
+
+
+def test_the_reminder_shows_in_folder_mode_and_with_the_inbox_set(make_phone, qtbot, tmp_path, wall, phone):
+    wall.now = local(2026, 12, 1)
+    phone.settings = make_settings(tmp_path, INBOX, keep_as="folder", keys_expire_on=date(2026, 12, 9))
+    window = make_phone(keep_as="folder")
+    assert "in 8 days." in notice_words(window, "keys")
+    wait_for(qtbot, lambda: waiting_urls(window._line) == [LINK_A])  # and collection works in a folder too
+
+
+def test_a_check_again_leaves_the_phone_notices_alone(make_phone, qtbot, phone):
+    phone.github.list_answers.append(response(500, None))
+    window = make_phone(recheck=lambda: Recheck([], False, None))
+    wait_for(qtbot, lambda: "phone" in window.notices.keys())
+    window._check_again()
+    assert "phone" in window.notices.keys()
 

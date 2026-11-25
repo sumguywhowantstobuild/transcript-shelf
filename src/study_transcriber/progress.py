@@ -65,6 +65,7 @@ CHIPS_FOR = {"video": CHIPS, "post": ("GET POST", "FILE"), "file": ("TRANSCRIBE"
 POST_DETAIL = "Text as given by X's embed; may be cut short."
 FILE_DETAILS = "looking up the link's details"  # a file with a link: the site is asked about the link first
 IDLE = "Idle."
+IDLE_PHONE = "Idle. New shares from your phone start on their own."  # the window's, while a phone route exists
 IDLE_BLOCKED = "Waiting for the problem above to be fixed."
 
 _ON_DEVICE = {"gpu": "the graphics card", "cpu": "the processor"}
@@ -505,7 +506,8 @@ def site_for(item) -> str:
 
 def row_sub(item) -> str:
     """The line under a waiting row's title. A link: its site, then its tags when the topic has any, with
-    ``filed again on purpose`` after the site when it was added marked again. A file: ``<Site> link · your file``, or
+    ``filed again on purpose`` after the site when it was added marked again, and ``from your phone`` when it came from
+    the phone's inbox (a pasted link has no word of its own). A file: ``<Site> link · your file``, or
     ``no link, filed under other · your file`` with no link; the tags follow."""
     tags = tags_from_text(item.topic)
     after = f" · {', '.join(tags)}" if tags else ""
@@ -514,6 +516,8 @@ def row_sub(item) -> str:
             return "no link, filed under other · your file" + after
         site = site_for(item)
         return ("Link" if site == _OTHER_SITE else f"{site} link") + " · your file" + after
+    if getattr(item, "source", "") == "phone":  # shared from the phone's inbox; a pasted link has no word of its own
+        return site_for(item) + " · from your phone" + after
     if getattr(item, "again", 0):
         return site_for(item) + " · filed again on purpose" + after
     return site_for(item) + after

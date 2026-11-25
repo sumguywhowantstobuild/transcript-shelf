@@ -893,3 +893,106 @@ def test_a_migration_that_fails_does_not_leave_the_new_columns_behind(db, tmp_pa
     with pytest.raises(sqlite3.Error):
         LineStore(db, folder=tmp_path)
     assert "failure" not in {row[1] for row in raw_read(db, "PRAGMA table_info(links)")}
+
+
+# ---- the phone inbox's receipts (Task 14) ----------------------------------------------------------------------------------
+
+def test_add_from_inbox_adds_a_phone_link_and_one_receipt(db):
+    store = LineStore(db)
+    assert store.add_from_inbox("https://a.invalid/1", 901, "o/i", 3, now=1000.0) == "added"
+    [item] = store.snapshot().waiting
+    assert (item.url, item.topic, item.source) == ("https://a.invalid/1", "", "phone")
+    assert raw_read(db, "SELECT id, repo, number, received_at FROM inbox_receipts") == [(901, "o/i", 3, 1000.0)]
+    assert store.has_receipt(901) and not store.has_receipt(902)
+    store.close()
+
+
+def test_add_from_inbox_a_receipt_is_kept_once(db):
+    store = LineStore(db)
+    store.add_from_inbox("https://a.invalid/1", 901, "o/i", 3)
+    assert store.add_from_inbox("https://b.invalid/2", 901, "o/other", 9) == "received"  # the same global id, whatever the repo
+    assert [i.url for i in store.snapshot().waiting] == ["https://a.invalid/1"]
+    assert raw_read(db, "SELECT count(*) FROM inbox_receipts") == [(1,)]
+    store.close()
+
+
+def test_add_from_inbox_follows_add_rules_and_still_records_the_receipt(db):
+    store = LineStore(db)
+    store.add("https://a.invalid/1", "")
+    assert store.add_from_inbox("https://a.invalid/1", 901, "o/i", 1) == "already in the line"
+    item = store.next()
+    store.fail(item.id, "download", "no")
+    assert store.add_from_inbox("https://a.invalid/1", 902, "o/i", 2) == "needs you"
+    assert len(store.snapshot().failed) == 1 and store.snapshot().waiting == []
+    assert {row[0] for row in raw_read(db, "SELECT id FROM inbox_receipts")} == {901, 902}
+    store.close()
+
+
+def test_add_from_inbox_adds_a_link_that_was_filed_again(db):
+    store = LineStore(db)
+    store.add_from_inbox("https://a.invalid/1", 901, "o/i", 1)
+    store.done(store.next().id)
+    store.remove_done()
+    assert store.add_from_inbox("https://a.invalid/1", 902, "o/i", 2) == "added"  # a new share of a link filed before
+    assert [i.url for i in store.snapshot().waiting] == ["https://a.invalid/1"]
+    store.close()
+
+
+@pytest.mark.parametrize("table, what", [("inbox_receipts", "the receipt"), ("links", "the link")])
+def test_add_from_inbox_is_one_transaction(db, table, what):
+    """If the receipt cannot be written the link is not added, and if the link cannot be added no receipt is kept."""
+    store = LineStore(db)
+    raw = sqlite3.connect(db, isolation_level=None)
+    raw.execute(f"CREATE TRIGGER stop BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'no'); END")
+    raw.close()
+    with pytest.raises(sqlite3.Error):
+        store.add_from_inbox("https://a.invalid/1", 901, "o/i", 1)
+    assert raw_read(db, "SELECT count(*) FROM links") == [(0,)], what
+    assert raw_read(db, "SELECT count(*) FROM inbox_receipts") == [(0,)], what
+    assert not store.has_receipt(901)
+    store.close()
+
+
+def test_receipts_survive_a_restart_and_the_start_up_clean_up(db):
+    store = LineStore(db)
+    store.add_from_inbox("https://a.invalid/1", 901, "o/i", 1)
+    store.done(store.next().id)
+    store.close()
+    again, _ = open_line(db)  # clears the finished links; the receipts stay
+    assert again.has_receipt(901)
+    assert again.snapshot().done == 0 and again.snapshot().waiting == []
+    again.recover()
+    assert again.has_receipt(901)
+    again.close()
+
+
+def test_received_since_counts_the_receipts_from_that_time_on(db):
+    store = LineStore(db)
+    assert store.received_since(0.0) == 0
+    store.add_from_inbox("https://a.invalid/1", 901, "o/i", 1, now=100.0)
+    store.add_from_inbox("https://a.invalid/1", 902, "o/i", 2, now=200.0)  # a repeat of a link still counts as a share
+    store.add_from_inbox("https://b.invalid/2", 903, "o/i", 3, now=300.0)
+    assert store.received_since(0.0) == 3
+    assert store.received_since(200.0) == 2  # at the start itself, included
+    assert store.received_since(200.5) == 1
+    assert store.received_since(301.0) == 0
+    store.close()
+
+
+def test_receipts_use_the_clock_when_no_time_is_given(db):
+    store = LineStore(db)
+    before = time.time()
+    store.add_from_inbox("https://a.invalid/1", 901, "o/i", 1)
+    assert store.received_since(before - 1) == 1 and store.received_since(time.time() + 60) == 0
+    store.close()
+
+
+def test_has_receipt_and_received_since_are_read_from_another_thread(db):
+    store = LineStore(db)
+    store.add_from_inbox("https://a.invalid/1", 901, "o/i", 1)
+    seen = []
+    thread = threading.Thread(target=lambda: seen.append((store.has_receipt(901), store.received_since(0.0))))
+    thread.start()
+    thread.join(10)
+    assert seen == [(True, 1)]
+    store.close()

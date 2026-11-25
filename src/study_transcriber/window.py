@@ -8,6 +8,7 @@ Every piece of outside text (titles, links, sites, tags, reasons, replies, notic
 ``ui.plain`` and its tooltip through ``ui.tip``, so markup in a title is shown as the characters it is.
 """
 
+import dataclasses
 import re
 import threading
 import time
@@ -26,13 +27,15 @@ from PySide6.QtWidgets import (
 from study_transcriber import notices as notice_words
 from study_transcriber import progress, theme, ui
 from study_transcriber.commit import BackupState, is_note_path
+from study_transcriber.inbox import InboxChecks, Outcome
 from study_transcriber.line import ENGINE_FAILURE, Line, folder_key
 from study_transcriber.notices import LastOpen, Notice, Recheck
 from study_transcriber.repo import note_path
 from study_transcriber.progress import ProgressBox, Reply
+from study_transcriber.settings import Settings
 from study_transcriber.switcher import DeviceSwitcher, SwitchRun
 from study_transcriber.tray import (
-    CloseQuestion, Notifier, StillWorking, TrayIcon, Watcher, is_busy, status_line, tray_state,
+    CloseQuestion, Notifier, PhoneRefused, StillWorking, TrayIcon, Watcher, is_busy, status_line, tray_state,
 )
 
 NARROW_BELOW = 880  # narrower than this, the window takes the narrow layout (the design draws it at 400 to 480)
@@ -56,6 +59,7 @@ _LIST_KEYS = ("needs", "waiting", "filed")  # the narrow tabs, in their order (N
 OTHER_FOLDER_TIP = "Filed in another transcripts folder"  # the tool's own words
 NOT_IN_FOLDER = "That note is not inside the transcripts folder, so it was not opened."
 _NO_BACKUP = BackupState("unknown")  # what a folder shows of the backup: nothing
+_ITEM_NOTICES = ("phone:nolink", "phone:outsider")  # the phone inbox's combined notices for items of the inbox itself
 
 
 def _draw_tick(painter: QPainter, rect: QRectF, colour: str, stroke: float) -> None:
@@ -700,9 +704,25 @@ class MainWindow(QMainWindow):
                  recheck: Callable[[], Recheck] | None = None,
                  settings_screen: Callable[[], QWidget | None] | None = None, keep_as: str = "library",
                  device_switcher: DeviceSwitcher | None = None,
-                 device_of: Callable[[], str] = lambda: "gpu") -> None:
+                 device_of: Callable[[], str] = lambda: "gpu", inbox: InboxChecks | None = None,
+                 settings_now: Callable[[], Settings | None] = lambda: None) -> None:
         super().__init__()
         self._line = line
+        # The phone inbox: its checks (None: no phone parts, whatever the settings say), the settings in force now (read for
+        # the key reminder; a Save in Settings reaches it), whether a phone route stands (an inbox is set and a key stored, as
+        # of the last check: the "from phone" chip shows only then), the items with no link the person dismissed, and
+        # whether the line was busy at the last look (a link running or waiting: its end, with the line empty, asks for a check).
+        self._inbox = inbox
+        self._settings_now = settings_now
+        self._phone_route = False
+        self._phone_was_refused = False  # the last check ended with the key refused (told once, until one that was not)
+        # The two combined item notices ("phone:nolink", "phone:outsider"), each from the latest list that was read: the items
+        # in it as (issue id, number), the issue ids the person dismissed (kept for the session, whatever a list says), and the
+        # ids the notice showing now names (the three it spells out; a dismissal takes only those).
+        self._item_latest: dict[str, list[tuple[int, int]]] = {key: [] for key in _ITEM_NOTICES}
+        self._item_hidden: dict[str, set[int]] = {key: set() for key in _ITEM_NOTICES}
+        self._item_named: dict[str, list[int]] = {key: [] for key in _ITEM_NOTICES}
+        self._line_was_busy = False
         # Use the processor instead (a failed row whose engine could not be used, while the device is the graphics card):
         # the switcher starts the switch on its own thread; ``device_of`` says which device the worker uses now. The switch the
         # window follows on the reply line, and the link that asked for it (put back once the switch has worked).
@@ -830,7 +850,7 @@ class MainWindow(QMainWindow):
         self._count_chips: dict[str, _CountChip] = {}
         for key in ("phone", "filed", "needYou", "waiting"):
             chip = _CountChip(f"since{key[0].upper()}{key[1:]}")
-            chip.hide()  # shown once there is a count for it (the phone's only with a phone route: Task 14)
+            chip.hide()  # shown once there is a count for it (the phone's only with a phone route)
             self._count_chips[key] = chip
             chips.addWidget(chip)
         self.backupChip = _BackupChip()
@@ -882,6 +902,9 @@ class MainWindow(QMainWindow):
             self._backup_now()
         elif action == "dismiss":
             self.notices.clear(notice.key)
+            if notice.key in _ITEM_NOTICES:  # only the items it named stay out for this session; the rest are said next
+                self._item_hidden[notice.key] |= set(self._item_named[notice.key])
+                self._show_items(notice.key)
             self.show_reply(Reply("plain", "Dismissed."))
         elif action == "open_settings":
             self._open(self._home / "settings.env", "The settings file could not be opened.")
@@ -889,6 +912,11 @@ class MainWindow(QMainWindow):
             self.show_reply(Reply("plain", notice_words.HAND_DELETED_HELP))
         elif action == "open_hand_note":
             self._open_hand_note(notice_words.hand_rel(notice))
+        elif action == "check_inbox":
+            self.check_inbox_now()
+            self.show_reply(Reply("plain", "Checking the phone inbox now."))
+        elif action == "renew_keys":
+            self._open_settings()  # for now; the renew panel is Task 15's
 
     def _check_again(self) -> None:
         """Run the start-up checks again: the problems that are gone leave, what still stands is shown, and once
@@ -1483,6 +1511,93 @@ class MainWindow(QMainWindow):
         for key, notice in wanted.items():
             self.notices.set(key, notice)
 
+    # ---- the phone inbox and the key reminder ----------------------------------------------------------------------
+
+    def check_inbox_now(self) -> None:
+        """Ask for a check of the phone inbox at once (Check now; also for the setup panels). One at a time: a request made
+        while a check is out runs when it finishes. Nothing happens with no phone parts."""
+        if self._inbox is None:
+            return
+        self._inbox.trigger()
+        self._inbox_poll()
+
+    def _inbox_poll(self) -> None:
+        """Run what the inbox is due, and draw what it found. A link running or waiting that is no longer there (the line
+        emptied) asks for a check: the worker is idle, and shares may have come in."""
+        if self._inbox is None:
+            return
+        snapshot = self._line.snapshot()
+        busy = snapshot.current is not None or bool(snapshot.waiting)
+        if self._line_was_busy and not busy:
+            self._inbox.trigger()
+        self._line_was_busy = busy
+        outcome = self._inbox.poll(self._clock())
+        if outcome is not None:
+            self._phone_checked(outcome)
+
+    def _phone_checked(self, outcome: Outcome) -> None:
+        """What a finished check says on the screen. No inbox or no key: no phone parts at all. A problem listing: its notice
+        (one at a time), which the next check that lists clears. Items with no link, and issues not made by the inbox's
+        owner or team: one combined notice for each kind."""
+        found = outcome.collected
+        refused = found is not None and found.problem == "refused"
+        newly_refused = refused and not self._phone_was_refused
+        self._phone_was_refused = refused
+        if newly_refused:
+            self._tell_phone_refused()
+        if not outcome.route or not outcome.key or found is None:
+            self._phone_route = False
+            for key in _ITEM_NOTICES:
+                self._item_latest[key] = []
+                self._item_named[key] = []
+            for key in self.notices.keys():
+                if notice_words.is_phone_key(key):
+                    self.notices.clear(key)
+            return
+        self._phone_route = True
+        if found.problem is not None:
+            self.notices.set("phone", notice_words.phone_notice(found.problem, outcome.inbox))
+            if found.problem != "cant_close":  # the list was not read: what the last one said stands
+                return
+        else:
+            self.notices.clear("phone")
+        self._item_latest["phone:nolink"] = list(found.skipped)
+        self._item_latest["phone:outsider"] = list(found.outsiders)
+        for key in _ITEM_NOTICES:
+            self._show_items(key)
+
+    def _tell_phone_refused(self) -> None:
+        """The one tray notification for a laptop key that has newly been refused (the notice on the board stands as well).
+        The same path and the same rule as the other notifications: none while the window is in front, none with no tray."""
+        if self._tray is None:
+            return
+        event = PhoneRefused()
+        if self._notifier.should_notify(event, self._window_active()):
+            self._tray.popup(*self._notifier.words(event))
+
+    def _show_items(self, key: str) -> None:
+        """One combined notice for the items of the latest list that was read, less those the person dismissed (kept for
+        the session, so an item that leaves a short list and comes back is not said again). An item that is not in the list
+        has no part in it; a dismissal took only the three the notice named, so the rest come next."""
+        showing = [item for item in self._item_latest[key] if item[0] not in self._item_hidden[key]]
+        if not showing:
+            self._item_named[key] = []
+            self.notices.clear(key)
+            return
+        build = notice_words.no_link_notice if key == "phone:nolink" else notice_words.outsider_notice
+        self._item_named[key] = notice_words.named_numbers(showing)
+        self.notices.set(key, build(showing))
+
+    def _reminder_poll(self) -> None:
+        """The key reminder, from 14 days before the expiry date in the settings (kept up to date: it changes at local
+        midnight, and with a Save that renews the date). It does not depend on the inbox being set."""
+        settings = self._settings_now()
+        found = notice_words.key_reminder_notice(settings.keys_expire_on if settings is not None else None, self._wall())
+        if found is None:
+            self.notices.clear("keys")
+        else:
+            self.notices.set("keys", found)
+
     # ---- drawing what the worker left in the box and the line ------------------------------------------------
 
     def closeEvent(self, event) -> None:
@@ -1516,6 +1631,8 @@ class MainWindow(QMainWindow):
         else:
             self.notices.set("backup", backup_notice)
         self._hand_poll()
+        self._inbox_poll()
+        self._reminder_poll()
         self._draw_now()
         self._draw_lists()
         self._draw_since(backup)
@@ -1528,8 +1645,9 @@ class MainWindow(QMainWindow):
     def _draw_since(self, backup) -> None:
         """The heading's counts (or, narrow, the counts line): filed since the last open, what needs you and what
         waits now, and the backup."""
+        from_phone = (self._line.received_since(notice_words.since_start(self._last_open)) if self._phone_route else None)
         since = notice_words.count_since(self._last_open, self._line, len(self._board.waiting),
-                                         len(self._board.failed), self.notices.count("ERROR"), backup)
+                                         len(self._board.failed), self.notices.count("ERROR"), backup, from_phone)
         now = self._wall()
         tip = notice_words.since_tip(self._last_open, now)
         if self.sinceChips.toolTip() != tip:
@@ -1565,6 +1683,8 @@ class MainWindow(QMainWindow):
 
     def _draw_now(self) -> None:
         view = progress.now_view(self._box.get(), self._box.info(), self._clock(), self._blocked)
+        if view.detail == progress.IDLE and self._phone_route:  # idle, and shares from the phone are being collected
+            view = dataclasses.replace(view, detail=progress.IDLE_PHONE)
         running = view.active is not None
         if view.chips and view.chips != self._chip_names:  # idle has no chips: the row is left as it was
             self._set_chips(view.chips)

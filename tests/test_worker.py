@@ -2408,6 +2408,38 @@ def test_deleted_folder_note_files_again(folder_settings, folder, line, tools):
     assert json.loads(path.read_text(encoding="utf-8")) == [{**_DELETED_ENTRY, "video_id": "abc123"}]  # untouched
 
 
+def test_deleted_folder_note_new_share_files_old_issue_only_closed(folder_settings, folder, line, tools, git_processes,
+                                                                    ids_from_urls, canary):
+    """2026-11-20 amendment, Task 14: collection never depends on the mode. A made-up share is collected, filed through the
+    folder-mode worker, and its note deleted by hand; then the old issue (its receipt exists) is only closed, and a new issue
+    with the same link files the note again. No git call is made."""
+    from fake_github import response
+    from fake_inbox import FakeInbox, issue
+
+    from study_transcriber.inbox import Collected, collect
+
+    settings = replace(folder_settings, inbox_repo="owner/inbox")
+    link = link_for("one")
+    github = FakeInbox([issue(101, 1, f"look at this {link}")])
+    github.close_answers.append(response(500, None))  # the first issue is left open on GitHub
+    assert collect(line, settings, canary, github) == Collected(added=1, closed=0, skipped=(), problem=None)
+    ctx = Context(settings, tools, line, lambda: TODAY, lambda step, seconds: None)
+    assert work_one(ctx, lambda outcome: None) is True  # the worker takes the link and files it
+    note = folder / note_for("one")
+    assert note.is_file() and len(line.filed_today()) == 1 and line.snapshot().done == 1
+    note.unlink()  # the person deletes the note in Explorer
+
+    github = FakeInbox([issue(101, 1, f"look at this {link}"), issue(150, 5, f"again {link}")])
+    found = collect(line, settings, canary, github)
+    assert found == Collected(added=1, closed=2, skipped=(), problem=None)  # one new share; both issues closed
+    assert github.closed == [1, 5] and line.has_receipt(101) and line.has_receipt(150)
+    waiting = line.snapshot().waiting
+    assert [item.url for item in waiting] == [link] and waiting[0].source == "phone"  # only the new one is in the line
+    assert work_one(ctx, lambda outcome: None) is True and note.is_file()  # filed again: the note is back
+    assert [p.relative_to(folder).as_posix() for p in folder.rglob("*.md")] == [note_for("one")]
+    assert len(line.filed_today()) == 2 and git_processes == []
+
+
 def test_in_a_library_the_same_deleted_list_still_refuses(ctx, repo, line):
     _write_deleted(repo, [_DELETED_ENTRY])
     assert process(start(line), ctx).kind == "deleted"

@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from study_transcriber import engine_setup, theme
 from study_transcriber.gate import WindowReservation, WorkerGate
+from study_transcriber.inbox import InboxChecks
 from study_transcriber.instance import InstanceServer, ask_first_to_show, server_name
 from study_transcriber.linestore import NewerFile, open_line
 from study_transcriber.lock import acquire
@@ -35,7 +36,7 @@ from study_transcriber.progress import (
     ProgressBox, Reply, failed_reporter, finished_reporter, info_reporter, step_reporter,
 )
 from study_transcriber.repo import existing_tags, repo_problem
-from study_transcriber.settings import LiveSettings, Settings, SettingsError, home_dir, load_settings
+from study_transcriber.settings import LiveSettings, Settings, SettingsError, home_dir, load_settings, parse_date
 from study_transcriber.settings_screen import SettingsScreen, _InboxGuard
 from study_transcriber.startup import check_tools, tools_from
 from study_transcriber.switcher import DeviceSwitcher
@@ -170,9 +171,17 @@ class _Checks:
         """Settings saved ``changes`` (setting name to its new text), or a switch changed the device (``ENGINE_DEVICE``). The
         words reach the worker for the next link it starts, and so does the device; a new or cleared backup address reaches it
         now: the worker checks a new one in the background before it sends anything, and a cleared one stops sending at once
-        (the worker is asked to look, once the line is idle). Anything else is used from the next start."""
+        (the worker is asked to look, once the line is idle). A new inbox name or key expiry date is used by the next phone
+        inbox check and the key reminder. Anything else is used from the next start."""
         if "ENGINE_DEVICE" in changes and self.settings is not None:
             self.settings = dataclasses.replace(self.settings, engine_device=changes["ENGINE_DEVICE"])
+        # The phone inbox and the keys' expiry date are read by the window's checks and reminder from these settings: each
+        # check starts from the inbox as it is saved now, and the reminder from the date.
+        if self.settings is not None and ("INBOX_REPO" in changes or "KEYS_EXPIRE_ON" in changes):
+            self.settings = dataclasses.replace(
+                self.settings, inbox_repo=changes.get("INBOX_REPO", self.settings.inbox_repo),
+                keys_expire_on=(parse_date(changes["KEYS_EXPIRE_ON"]) if "KEYS_EXPIRE_ON" in changes
+                                else self.settings.keys_expire_on))
         live = self.live
         if live is None:  # the worker is not running (a problem holds links back): the next start reads the file
             return
@@ -296,7 +305,8 @@ def main_window(argv: list[str] | None = None) -> int:
                             last_open=last_open, recheck=checks.recheck,
                             settings_screen=_settings_screen(home, checks, switcher),
                             keep_as=settings.keep_as if settings else "library", device_switcher=switcher,
-                            device_of=checks.device)
+                            device_of=checks.device, inbox=InboxChecks(line, lambda: checks.settings),
+                            settings_now=lambda: checks.settings)
         # The lock is held before this listens, and the second copy retries, so the order is safe; it is listened to
         # last because what it calls is the window.
         server = InstanceServer(server_name(), window.bring_to_front)

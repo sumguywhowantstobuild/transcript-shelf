@@ -23,8 +23,8 @@ from study_transcriber.line import FiledNote, MemoryLine
 from study_transcriber.linestore import LineStore
 from study_transcriber.progress import Progress, ProgressBox
 from study_transcriber.tray import (
-    CloseQuestion, Emptied, NewNeed, Notifier, StillWorking, Stuck, TrayIcon, Watcher, icon_pixmap, status_line,
-    tray_state,
+    CloseQuestion, Emptied, NewNeed, Notifier, PhoneRefused, StillWorking, Stuck, TrayIcon, Watcher, icon_pixmap,
+    status_line, tray_state,
 )
 from study_transcriber.window import MainWindow
 
@@ -128,10 +128,15 @@ def test_a_long_title_and_reason_are_cut_for_the_notification():
 
 def test_no_notify_when_window_active():
     n = Notifier()
-    events = [Emptied(1, 0, "", True), NewNeed("a", "b"), Stuck(), StillWorking()]
-    assert [n.should_notify(e, window_active=True) for e in events] == [False] * 4
-    assert [n.should_notify(e, window_active=False) for e in events] == [True] * 4
-    assert n.should_notify(object(), window_active=False) is False  # only the four named events are ever told
+    events = [Emptied(1, 0, "", True), NewNeed("a", "b"), Stuck(), StillWorking(), PhoneRefused()]
+    assert [n.should_notify(e, window_active=True) for e in events] == [False] * 5
+    assert [n.should_notify(e, window_active=False) for e in events] == [True] * 5
+    assert n.should_notify(object(), window_active=False) is False  # only the five named events are ever told
+
+
+def test_the_phone_key_refused_has_its_words_and_opens_needs_you():
+    assert Notifier().words(PhoneRefused()) == (
+        "Phone inbox", "The laptop key was refused, so shares are not being collected. They are safe on GitHub.", "needs")
 
 
 def watcher(counts=None):
@@ -886,6 +891,102 @@ def test_a_new_failure_is_told_at_once_when_other_links_wait(rig):
     rig.window._tray_poll()
     rig.window._tray_poll()
     assert rig.popups == [("A link needs you", "a TikTok link: The download could not start.")]
+
+
+PHONE_REFUSED = ("Phone inbox", "The laptop key was refused, so shares are not being collected. They are safe on GitHub.")
+
+
+class Checks:
+    """An inbox checker that answers from a list, one outcome for each look the window takes."""
+
+    def __init__(self):
+        self.answers: list = []
+
+    def trigger(self):
+        pass
+
+    def poll(self, now):
+        return self.answers.pop(0) if self.answers else None
+
+    def say(self, problem):
+        """The next check ends with ``problem`` (None: it listed fine); ``"no key"`` and ``"no inbox"`` for those."""
+        from study_transcriber.inbox import Collected, Outcome
+        if problem == "no inbox":
+            self.answers.append(Outcome(False, False, "", None))
+        elif problem == "no key":
+            self.answers.append(Outcome(True, False, "o/i", None))
+        else:
+            self.answers.append(Outcome(True, True, "o/i", Collected(0, 0, (), problem)))
+
+
+@pytest.fixture
+def phone_rig(rig):
+    rig.checks = Checks()
+    rig.window._inbox = rig.checks
+    rig.line.received_since = lambda at: 0  # the memory line has no receipts (the phone's count is the stored line's)
+    return rig
+
+
+def a_check(rig, problem):
+    rig.checks.say(problem)
+    rig.window._poll()
+
+
+def test_the_phone_key_newly_refused_is_one_notification_and_clicking_it_shows_needs_you(phone_rig):
+    a_check(phone_rig,"refused")
+    assert phone_rig.popups == [PHONE_REFUSED]
+    assert "phone" in phone_rig.window.notices.keys()  # the board's notice is there as well
+    clicked = []
+    phone_rig.tray.notificationClicked.connect(clicked.append)
+    phone_rig.tray.messageClicked.emit()  # a click on it
+    assert clicked == ["needs"]  # opens the window on Needs you, like the other "needs you" notifications
+
+
+def test_the_phone_key_refused_is_told_once_until_a_check_that_was_not_refused_comes_between(phone_rig):
+    a_check(phone_rig,"refused")
+    a_check(phone_rig,"refused")
+    a_check(phone_rig,"refused")
+    assert phone_rig.popups == [PHONE_REFUSED]  # still refused: not again
+    a_check(phone_rig,None)  # a check that listed fine
+    a_check(phone_rig,"refused")  # and refused anew: told again
+    assert phone_rig.popups == [PHONE_REFUSED, PHONE_REFUSED]
+
+
+@pytest.mark.parametrize("between", ["offline", "busy", "unreachable", "public", "no key", "no inbox"])
+def test_any_check_that_was_not_refused_counts_as_between(phone_rig, between):
+    a_check(phone_rig,"refused")
+    a_check(phone_rig,between)
+    a_check(phone_rig,"refused")
+    assert phone_rig.popups == [PHONE_REFUSED, PHONE_REFUSED]
+
+
+@pytest.mark.parametrize("problem", ["offline", "busy", "unreachable", "public", "cant_close", None, "no key", "no inbox"])
+def test_nothing_but_a_refused_key_is_told_through_the_tray(phone_rig, problem):
+    a_check(phone_rig,problem)
+    assert phone_rig.popups == []
+
+
+def test_the_phone_key_refused_is_not_told_while_the_window_is_in_front(phone_rig):
+    phone_rig.window._window_active = lambda: True
+    a_check(phone_rig,"refused")
+    assert phone_rig.popups == [] and "phone" in phone_rig.window.notices.keys()  # the board shows it
+    a_check(phone_rig,"refused")
+    phone_rig.window._window_active = lambda: False
+    a_check(phone_rig,"refused")
+    assert phone_rig.popups == []  # it was refused already when the window went behind: told by the board, not again
+    a_check(phone_rig,None)
+    a_check(phone_rig,"refused")
+    assert phone_rig.popups == [PHONE_REFUSED]
+
+
+def test_a_window_with_no_tray_still_shows_the_refused_key_on_the_board(qtbot, tmp_path):
+    rig = Rig(qtbot, tmp_path, MemoryLine())
+    rig.window.attach_tray(None, Notifier(), None, lambda: None)  # no system tray: nowhere to notify
+    rig.checks = Checks()
+    rig.window._inbox = rig.checks
+    rig.line.received_since = lambda at: 0
+    a_check(rig, "refused")
+    assert rig.popups == [] and "phone" in rig.window.notices.keys()
 
 
 def test_the_stuck_signal_reaches_the_tray_through_the_progress_box(rig):

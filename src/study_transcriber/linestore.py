@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS outbox (
     sha256 TEXT NOT NULL
 )
 """
-# GitHub's global issue id is the key, so an inbox item is recorded once however often it is seen (Task 14 fills it).
+# GitHub's global issue id is the key, so an inbox item is recorded once however often it is seen (``add_from_inbox`` fills it,
+# in the same transaction as the link). ``received_at`` is ``time.time()``, in seconds like ``filed.filed_at``.
 _RECEIPTS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS inbox_receipts (
     id          INTEGER PRIMARY KEY,
@@ -248,23 +249,48 @@ class LineStore:
     def add(self, url: str, topic: str, *, source: str = "paste", file_path: str | None = None,
             file_id: str | None = None, again: bool = False) -> str:
         with self._write() as c:
-            if file_path is None:  # a file item is always added; a link matches only a link row
-                row = c.execute("SELECT id, state FROM links WHERE url = ? AND state != ? AND file_path IS NULL "
-                                "ORDER BY id LIMIT 1", (url, DONE)).fetchone()
-                if row is not None:
-                    if not again:
-                        return "needs you" if row[1] == FAILED else "already in the line"
-                    c.execute("UPDATE links SET again = 1 WHERE id = ?", (row[0],))
-                    if row[1] != FAILED:
-                        return "already in the line"
-                    if topic:
-                        c.execute("UPDATE links SET topic = ? WHERE id = ?", (topic, row[0]))
-                    self._requeue(c, [row[0]])
-                    return "added"
-            c.execute("INSERT INTO links (url, topic, state, added_at, source, file_path, file_id, again) "
-                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                      (url, topic, WAITING, self._stamp(c), source, file_path, file_id, int(again)))
-            return "added"
+            return self._add(c, url, topic, source, file_path, file_id, again)
+
+    def _add(self, c: sqlite3.Connection, url: str, topic: str, source: str, file_path: str | None,
+             file_id: str | None, again: bool) -> str:
+        """``add``'s rules, inside the write transaction the caller holds."""
+        if file_path is None:  # a file item is always added; a link matches only a link row
+            row = c.execute("SELECT id, state FROM links WHERE url = ? AND state != ? AND file_path IS NULL "
+                            "ORDER BY id LIMIT 1", (url, DONE)).fetchone()
+            if row is not None:
+                if not again:
+                    return "needs you" if row[1] == FAILED else "already in the line"
+                c.execute("UPDATE links SET again = 1 WHERE id = ?", (row[0],))
+                if row[1] != FAILED:
+                    return "already in the line"
+                if topic:
+                    c.execute("UPDATE links SET topic = ? WHERE id = ?", (topic, row[0]))
+                self._requeue(c, [row[0]])
+                return "added"
+        c.execute("INSERT INTO links (url, topic, state, added_at, source, file_path, file_id, again) "
+                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                  (url, topic, WAITING, self._stamp(c), source, file_path, file_id, int(again)))
+        return "added"
+
+    def add_from_inbox(self, url: str, issue_id: int, repo: str, number: int, *, now: float | None = None) -> str:
+        """A link shared from the phone: ``add``'s rules (source ``phone``, no topic) and the inbox receipt for GitHub's
+        global issue ``issue_id``, in one transaction, so a stop in between neither loses the share nor records it twice.
+        "added", "already in the line" or "needs you" (the share is recorded in each: the link is in the line); "received"
+        when the receipt was already there, with nothing changed."""
+        with self._write() as c:
+            if c.execute("SELECT 1 FROM inbox_receipts WHERE id = ?", (issue_id,)).fetchone() is not None:
+                return "received"
+            result = self._add(c, url, "", "phone", None, None, False)
+            c.execute("INSERT INTO inbox_receipts (id, repo, number, received_at) VALUES (?, ?, ?, ?)",
+                      (issue_id, repo, number, time.time() if now is None else now))
+            return result
+
+    def has_receipt(self, issue_id: int) -> bool:
+        return self._conn().execute("SELECT 1 FROM inbox_receipts WHERE id = ?", (issue_id,)).fetchone() is not None
+
+    def received_since(self, at: float) -> int:
+        """How many phone shares were recorded at ``at`` or later (the heading's "from phone" count)."""
+        return self._conn().execute("SELECT count(*) FROM inbox_receipts WHERE received_at >= ?", (at,)).fetchone()[0]
 
     def next(self) -> Item | None:
         if self._conn().execute("SELECT 1 FROM links WHERE state = ? LIMIT 1", (WAITING,)).fetchone() is None:

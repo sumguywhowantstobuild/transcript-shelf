@@ -1222,6 +1222,28 @@ def test_row_sub_of_a_plain_link_is_unchanged_by_the_new_fields():
     assert row_sub(item) == "TikTok · python"
 
 
+@pytest.mark.parametrize("platform, url, topic, words", [
+    ("", "https://www.tiktok.com/a", "", "TikTok · from your phone"),
+    ("", "https://www.tiktok.com/a", "python, n8n", "TikTok · from your phone · python, n8n"),
+    ("youtube", "https://x.example/", "", "YouTube · from your phone"),  # the site once the details said so
+    ("", "https://x.example/", "", "Other site · from your phone"),
+])
+def test_row_sub_of_a_link_from_the_phone_says_so(platform, url, topic, words):
+    item = SimpleNamespace(url=url, topic=topic, platform=platform, file_path=None, again=0, source="phone")
+    assert row_sub(item) == words
+
+
+@pytest.mark.parametrize("source", ["paste", "command", "file", ""])
+def test_row_sub_of_a_pasted_or_other_link_has_no_source_word(source):
+    item = SimpleNamespace(url="https://www.tiktok.com/a", topic="python", platform="", file_path=None, again=0, source=source)
+    assert row_sub(item) == "TikTok · python"
+
+
+def test_row_sub_of_a_file_never_says_phone():
+    item = SimpleNamespace(url="https://www.tiktok.com/a", topic="", platform="", file_path="C:\\a.mp4", again=0, source="phone")
+    assert row_sub(item) == "TikTok link · your file"
+
+
 def test_remove_reply_for_a_file_names_the_file_not_an_empty_link():
     line = new_line()
     item = line.seed("", file_path="C:\\Users\\you\\Videos\\Course week 3.mp4", source="file")

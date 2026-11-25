@@ -9,6 +9,7 @@ import sys
 import threading
 import types
 import uuid
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -536,9 +537,43 @@ def test_the_window_is_given_the_working_folder_the_repo_and_the_tag_completions
     assert window.blocked is False and window.open_outside is app.open_outside
     assert window.kwargs["home"] == tmp_path and window.kwargs["repo"] == transcripts
     assert set(window.kwargs) == {"home", "repo", "tags", "last_open", "recheck", "settings_screen", "keep_as",
-                                  "device_switcher", "device_of"}
+                                  "device_switcher", "device_of", "inbox", "settings_now"}
     assert asked == []  # nothing is read until the window asks
     assert window.kwargs["tags"]() == ["python", "n8n"] and asked == [transcripts]
+
+
+def test_the_window_is_given_the_phone_inbox_checks_over_the_settings_in_force(start, qapp, tmp_path):
+    from study_transcriber.inbox import InboxChecks
+
+    (tmp_path / "settings.env").write_text("INBOX_REPO=someone/inbox\nKEYS_EXPIRE_ON=2027-01-31\n", encoding="utf-8")
+    assert run(qapp) == 0
+    window = start.window
+    assert isinstance(window.kwargs["inbox"], InboxChecks)
+    found = window.kwargs["settings_now"]()
+    assert (found.inbox_repo, found.keys_expire_on) == ("someone/inbox", date(2027, 1, 31))
+
+
+def test_the_phone_checks_are_over_the_line_the_window_has(start, qapp):
+    assert run(qapp) == 0
+    window = start.window
+    assert window.kwargs["inbox"]._store is window.line  # one line: a collected link is the line's link
+
+
+def test_a_save_of_the_inbox_or_the_key_date_reaches_the_next_check(tmp_path):
+    from study_transcriber.progress import ProgressBox
+
+    checks = app._Checks(tmp_path, None, ProgressBox(), [])
+    checks.apply_saved({"INBOX_REPO": "o/i"})  # no settings read yet (a problem holds the start): nothing to change, no error
+    assert checks.settings is None
+    checks.settings = app.load_settings(tmp_path, {"USERPROFILE": str(tmp_path)})
+    assert (checks.settings.inbox_repo, checks.settings.keys_expire_on) == ("", None)
+    checks.apply_saved({"INBOX_REPO": "o/new", "KEYS_EXPIRE_ON": "2027-01-31", "THEME": "Light"})
+    assert (checks.settings.inbox_repo, checks.settings.keys_expire_on) == ("o/new", date(2027, 1, 31))
+    assert checks.settings.theme == "Dark"  # only the phone's two names follow a save
+    checks.apply_saved({"INBOX_REPO": "", "KEYS_EXPIRE_ON": ""})  # cleared
+    assert (checks.settings.inbox_repo, checks.settings.keys_expire_on) == ("", None)
+    checks.apply_saved({"WORD_LIST": "B."})
+    assert (checks.settings.inbox_repo, checks.settings.keys_expire_on) == ("", None)
 
 
 def test_the_gear_gets_a_settings_screen_made_from_the_file_as_it_is_each_time(start, qapp, tmp_path):
