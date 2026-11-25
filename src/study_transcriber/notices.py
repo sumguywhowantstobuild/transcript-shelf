@@ -16,6 +16,7 @@ from pathlib import Path
 
 from study_transcriber.commit import BackupState
 from study_transcriber.progress import is_unstoppable  # noqa: F401  (part of what this module answers)
+from study_transcriber.repo import NO_HARD_LINKS
 
 ERROR_NOTE = "Links you add or share are kept, and start once this is fixed."
 _DENO_NOTE = "Links still run; a YouTube link may fail until Deno is installed."
@@ -69,12 +70,13 @@ class Since:
 
 @dataclass(frozen=True)
 class Recheck:
-    """What Check again found: the start-up notices that still stand, whether links are still held back, and the
-    transcripts repo once the settings can be read."""
+    """What Check again found: the start-up notices that still stand, whether links are still held back, the transcripts
+    folder once the settings can be read, and how it is kept (``keep_as``; None while the settings cannot be read)."""
 
     notices: list[Notice]
     blocked: bool
     repo: Path | None
+    keep_as: str | None = None
 
 
 # ---- the last open -------------------------------------------------------------------------------------------------
@@ -188,6 +190,10 @@ def backup_notice(state: BackupState, repo: Path | None) -> Notice | None:
         if state.reason == "checking":  # on its way by itself: the worker sends once the answer is in
             return Notice("INFO", "backup", f"{waiting}Checking that the backup repository is private; nothing is sent "
                           "until it has been shown to be.", title="Backup pending")
+        if state.reason == "count":  # the repo's history could not be read, so what the backup lacks is not known
+            return Notice("WARN", "backup", "The transcripts repo's history could not be read just now, so the backup's state "
+                          "is not known; trying again after the next batch.", "Try now", "backup_now",
+                          title="Backup pending")
         if state.reason == "unknown":  # the repository could not be shown to be private, so nothing is sent
             return Notice("WARN", "backup", f"{waiting}Can't tell yet whether the backup repository is private, so "
                           "nothing is sent; trying again after the next batch.", "Try now", "backup_now",
@@ -273,6 +279,10 @@ def _blocking_notice(message: str, index: int) -> Notice:
                       ("Download yt-dlp.exe from github.com/yt-dlp/yt-dlp/releases.",
                        f"Put it at {where}, or set YTDLP_PATH in settings.env to where it is.", "Press Check again."),
                       other=True)
+    if message.startswith("The speech engine is set up for "):  # an engine for the other device: its words say which
+        return _check("ERROR", "check:engine:device", "The speech engine is for the other device", message,
+                      ("Open Settings (the gear) and, under Speech engine, switch to the device you want.",
+                       "Press Check again."))
     if message.startswith("The speech engine "):
         return _check("ERROR", "check:engine", "The speech engine needs setting up",
                       "It is missing, or older than this version needs.", _ENGINE_STEPS)
@@ -281,6 +291,10 @@ def _blocking_notice(message: str, index: int) -> Notice:
         return _check("ERROR", "check:repo", "The transcripts folder was not found",
                       f"at {found.group(1)}. If you moved it, set the new place in settings.env (TRANSCRIPTS_PATH).",
                       ("Open the settings file and set TRANSCRIPTS_PATH to the folder's new place.",
+                       "Save it, then press Check again."), other=True)
+    if message == NO_HARD_LINKS:  # a drive (FAT32, exFAT) that cannot hold the way the tool saves a note
+        return _check("ERROR", "check:repo:links", "The transcripts folder can't be used", message,
+                      ("Open the settings file and set TRANSCRIPTS_PATH to a folder on your main drive.",
                        "Save it, then press Check again."), other=True)
     if message.startswith("The transcripts folder"):
         return _check("ERROR", f"check:repo:{index}", "The transcripts folder can't be used", message,

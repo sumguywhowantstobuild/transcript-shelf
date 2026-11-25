@@ -1,18 +1,26 @@
-"""Filing a note: finding an earlier one, writing without replacing, and the repo boundary.
+"""Filing a note: finding an earlier one, writing without replacing, and the folder boundary.
 
-The notes go into the transcripts repo (``settings.transcripts``). Three guards:
+The notes go into the transcripts folder (``settings.transcripts``), kept as a plain folder or as a git library
+(``settings.keep_as``). Four guards:
 
 * ``write_new`` never replaces a file: it writes a temporary file and ``os.link``s it to the final name, which
   fails when that name exists, so a note that is already there keeps its bytes.
 * The note is checked by ``checker.check_note`` before it is written (the worker does that, step ``check``), so a
-  note the rules refuse never reaches the repo. The rules are ``rules.py``'s: the tool has no other copy.
-* ``repo_problem`` keeps notes inside the real transcripts repo: the folder must exist, be the top folder of its
-  own git repo (so a sub-folder, or a path that leads into another repo, is refused), hold the marker file
-  ``.study-transcriber-repo`` (so a repo that is not a transcripts repo is refused), and accept a file. Paths are
-  compared after links and junctions are resolved.
+  note the rules refuse never reaches the folder. The rules are ``rules.py``'s: the tool has no other copy.
+* ``repo_problem`` keeps notes inside the real transcripts folder. In both modes the folder must exist, hold the marker
+  file ``.study-transcriber-repo`` as a regular file at its top (not a link, not a folder, not one in a parent), accept
+  a file (made exclusively under a random name: a file that is there is never touched) and accept a hard link (a note is
+  published with ``os.link``, which FAT32 and exFAT drives refuse). In library mode it also requires the folder to be the
+  top folder of its own git repo (so a sub-folder, or a path that leads into another repo, is refused); in folder mode no
+  git program is run at all, and the folder may sit inside another repo or a synced folder. Paths are compared after
+  links and junctions are resolved.
+* ``note_path`` is the one way from a note's relative path to its file: the shape ``<platform>/<name>.md``, no link or
+  junction in any part, and a real place inside the folder's real place.
 """
 
 import os
+import re
+import secrets
 from collections.abc import Callable
 from pathlib import Path
 
@@ -25,19 +33,54 @@ from study_transcriber.settings import Settings
 MARKER = ".study-transcriber-repo"
 _GIT_SECONDS = 30
 _HEAD_BYTES = 8192  # the front matter is far smaller; only the top of a note is read to find its id
-_PROBE_NAME = ".write-probe-{pid}"
+_PROBE_PREFIX = ".write-probe-"
+_PROBE_TRIES = 8  # random names tried before giving up (a name that is taken is never touched, so another is tried)
+NO_HARD_LINKS = ("Notes can't be saved on this drive (it doesn't support the way the tool saves files safely). "
+                 "Pick a folder on your main drive.")
+# A note's path in the folder: a platform folder, then a file name that is one part, ends in .md and holds nothing Windows
+# gives a second meaning (a drive or stream colon, a backslash, a wildcard, a control character).
+_NOTE_SHAPE = re.compile("(?:" + "|".join(rules.PLATFORMS) + r')/[^/\\:*?"<>|\x00-\x1f]+\.md')
+
+
+def note_path(root: Path, rel: str) -> Path | None:
+    """The file a note's relative path names inside ``root``, or None. The path must be ``<platform>/<name>.md`` (a known
+    platform, one file name, no ``..``); the platform folder and the file must not be a link or junction (judged from the
+    entries themselves, before anything they point to is looked at); and the place the path really leads to must be inside
+    the real place of ``root``. The file need not exist yet. Every stored note path goes through here on its way to a
+    file."""
+    if not isinstance(rel, str) or _NOTE_SHAPE.fullmatch(rel) is None:
+        return None
+    platform, _, name = rel.partition("/")
+    folder = root / platform
+    path = folder / name
+    if _is_link(folder) or _is_link(path):
+        return None
+    try:
+        return path if Path(os.path.realpath(path)).is_relative_to(Path(os.path.realpath(root))) else None
+    except (OSError, ValueError):
+        return None
 
 
 def find_existing(repo: Path, platform: str, video_id: str) -> Path | None:
     """The note already filed for this video: a file ``<platform>/*-<safe id>.md`` whose front matter
-    ``video_id`` is this id (two ids can share a safe id, so the name alone is not enough)."""
+    ``video_id`` is this id (two ids can share a safe id, so the name alone is not enough). As ``find_by_url``, a platform
+    folder or a note that is a link or junction is skipped without being listed, opened or resolved, and so is anything
+    that leads outside the folder."""
     wanted = clean_line(video_id) or "(unknown)"
     try:
-        candidates = sorted((repo / platform).glob(f"*-{safe_id(video_id)}.md"))
+        real_repo = Path(os.path.realpath(repo))
+    except (OSError, ValueError):
+        return None
+    folder = repo / platform
+    if _is_link(folder) or not _stays_inside(folder, real_repo):
+        return None
+    try:
+        candidates = sorted(folder.glob(f"*-{safe_id(video_id)}.md"))
     except OSError:
         return None
     for path in candidates:
-        if path.is_file() and _front_matter_value(path, "video_id") == wanted:
+        if (not _is_link(path) and _stays_inside(path, real_repo) and path.is_file()
+                and _front_matter_value(path, "video_id") == wanted):
             return path
     return None
 
@@ -154,30 +197,57 @@ def _unquote(value: str) -> str:
 
 
 def write_new(path: Path, text: str) -> None:
-    """Write ``text`` (UTF-8, ``\\n`` line ends) to ``path``, which must not exist: it goes to
-    ``<name>.tmp-<pid>`` first and is linked to the final name, which fails if the name is taken. Raises
-    ``FileExistsError`` for a taken name; the temporary file is always removed."""
+    """Write ``text`` (UTF-8, ``\\n`` line ends) to ``path``, which must not exist: it goes to a temporary file first,
+    made exclusively under a fresh random name (``<name>.tmp-<random>``; a file that is already under a name is never
+    opened, truncated or deleted, whoever made it), and is linked to the final name, which fails if the name is taken.
+    Raises ``FileExistsError`` for a taken final name, and ``OSError`` when no free temporary name was found; the
+    temporary file this call made is always removed, and nothing else."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+    temp: Path | None = None
     try:
-        temp.unlink(missing_ok=True)  # a leftover under this name may be linked to a note: never write through it
-        with temp.open("wb") as handle:
+        for _ in range(_PROBE_TRIES):
+            candidate = path.with_name(f"{path.name}.tmp-{secrets.token_hex(8)}")
+            try:
+                handle = open(candidate, "xb")
+            except FileExistsError:
+                continue
+            temp = candidate
+            break
+        else:
+            raise OSError("no free temporary file name")
+        with handle:
             handle.write(text.encode("utf-8"))
             handle.flush()
             os.fsync(handle.fileno())
         os.link(temp, path)
     finally:
-        try:
-            temp.unlink()
-        except FileNotFoundError:
-            pass
+        if temp is not None:
+            try:
+                temp.unlink()
+            except FileNotFoundError:
+                pass
 
 
 def repo_problem(settings: Settings, git: Callable[..., Result] = run) -> str | None:
-    """Why notes cannot be filed in the transcripts repo, in plain words; None when they can. Checked before
-    anything is written: the folder exists, is the top folder of its own git repo, holds the marker file, and
-    accepts a file."""
-    folder = settings.transcripts
+    """Why notes cannot be filed in the transcripts folder, in plain words; None when they can. Checked before anything
+    is written. A folder (``keep_as`` "folder") is checked without any git call: it exists, holds the marker file as a
+    regular file at its top, accepts a file and accepts a hard link. A library also has to be the top folder of its own git
+    repo."""
+    if settings.keep_as == "folder":
+        return _folder_problem(settings.transcripts)
+    return _library_problem(settings.transcripts, git)
+
+
+def _folder_problem(folder: Path) -> str | None:
+    here = f"The transcripts folder at {folder}"
+    if not folder.is_dir():
+        return f"The transcripts folder was not found at {folder}."
+    if not _is_regular_file(folder / MARKER):
+        return f"{here} is not a transcripts folder (no {MARKER} file)."
+    return _probe_problem(folder, here)
+
+
+def _library_problem(folder: Path, git: Callable[..., Result]) -> str | None:
     here = f"The transcripts folder at {folder}"
     if not folder.is_dir():
         return f"The transcripts folder was not found at {folder}."
@@ -192,14 +262,65 @@ def repo_problem(settings: Settings, git: Callable[..., Result] = run) -> str | 
         return f"{here} is not a git repository."
     if _real(Path(top)) != real:
         return f"{here} is not the top folder of its git repository."
-    if not (folder / MARKER).is_file():
+    if not _is_regular_file(folder / MARKER):
         return f"{here} is not a transcripts repo (no {MARKER} file)."
-    probe =folder / _PROBE_NAME.format(pid=os.getpid())
+    return _probe_problem(folder, here)
+
+
+def _is_regular_file(path: Path) -> bool:
+    """A plain file that is not a link (judged from the entry itself): a marker that is a folder, a link to a file somewhere
+    else or anything else does not count."""
+    return not _is_link(path) and path.is_file()
+
+
+def _probe_problem(folder: Path, here: str) -> str | None:
+    """None when a file can be made in ``folder`` and linked, else why not in plain words. The file is made exclusively
+    under a random name, so a file that is there is never opened, changed or removed; the link is made to a second random
+    name (``os.link`` fails for a name that is taken); and only the file or files this call made are removed."""
+    made: list[Path] = []
     try:
-        probe.write_bytes(b"")
-        probe.unlink()
-    except OSError:
+        source = _make_probe_file(folder)
+        if source is None:
+            return f"{here} cannot be written to."
+        made.append(source)
+        target = _link_probe_file(folder, source)
+        if target is None:
+            return NO_HARD_LINKS
+        made.append(target)
+        return None
+    except OSError:  # the file could not be made (the link's own failure is told apart inside ``_link_probe_file``)
         return f"{here} cannot be written to."
+    finally:
+        for path in made:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def _make_probe_file(folder: Path) -> Path | None:
+    for _ in range(_PROBE_TRIES):
+        path = folder / f"{_PROBE_PREFIX}{secrets.token_hex(8)}"
+        try:
+            with open(path, "xb"):
+                pass
+        except FileExistsError:
+            continue  # taken: left as it is, another name is tried
+        return path
+    return None
+
+
+def _link_probe_file(folder: Path, source: Path) -> Path | None:
+    """A hard link to ``source`` under a new random name; None when the drive does not make hard links."""
+    for _ in range(_PROBE_TRIES):
+        path = folder / f"{_PROBE_PREFIX}{secrets.token_hex(8)}"
+        try:
+            os.link(source, path)
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+        return path
     return None
 
 

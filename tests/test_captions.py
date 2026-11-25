@@ -11,6 +11,7 @@ import os
 import random
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pid_guard
@@ -19,7 +20,7 @@ import pytest
 from study_transcriber import captions as captions_module
 from study_transcriber import proc
 from study_transcriber.captions import (
-    Cue, DamagedCaptions, NoSpeech, engine_command, engine_env, parse_srt, progress_value, transcribe,
+    Cue, DamagedCaptions, EngineUnusable, NoSpeech, engine_command, engine_env, parse_srt, progress_value, transcribe,
 )
 from study_transcriber.download import StepFailed
 from study_transcriber.settings import Settings
@@ -92,27 +93,35 @@ def test_engine_command_is_the_prefix_then_the_three_arguments(tools, tmp_path):
 
 def test_engine_env_sets_offline_and_telemetry_and_libs_first():
     base = {"PATH": r"C:\a;C:\b", "KEEP": "me"}
-    env = engine_env(base, Path(r"C:\eng"))
-    assert env == {"PATH": r"C:\eng\libs;C:\a;C:\b", "KEEP": "me", "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1"}
+    env = engine_env(base, Path(r"C:\eng"), "gpu")
+    assert env == {"PATH": r"C:\eng\libs;C:\a;C:\b", "KEEP": "me", "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1",
+                   "STUDY_TRANSCRIBER_DEVICE": "gpu"}
     assert env["PATH"].split(os.pathsep)[0] == str(Path(r"C:\eng") / "libs")
     assert base == {"PATH": r"C:\a;C:\b", "KEEP": "me"}  # the mapping it was given is not changed
     assert "BUZZ_DISABLE_TELEMETRY" not in env
 
 
 def test_engine_env_keeps_one_path_whatever_its_spelling_and_overrides_set_values():
-    env = engine_env({"Path": r"C:\a", "HF_HUB_OFFLINE": "0", "ORT_DISABLE_TELEMETRY": "0"}, Path(r"C:\eng"))
+    env = engine_env({"Path": r"C:\a", "HF_HUB_OFFLINE": "0", "ORT_DISABLE_TELEMETRY": "0"}, Path(r"C:\eng"), "gpu")
     assert [key for key in env if key.upper() == "PATH"] == ["Path"]
     assert env["Path"] == r"C:\eng\libs;C:\a" and env["HF_HUB_OFFLINE"] == "1" and env["ORT_DISABLE_TELEMETRY"] == "1"
-    assert engine_env({}, Path(r"C:\eng")) == {
-        "PATH": r"C:\eng\libs", "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1"}
+    assert engine_env({}, Path(r"C:\eng"), "gpu") == {
+        "PATH": r"C:\eng\libs", "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1", "STUDY_TRANSCRIBER_DEVICE": "gpu"}
 
 
 def test_engine_env_does_not_touch_os_environ(monkeypatch):
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("STUDY_TRANSCRIBER_DEVICE", raising=False)
     before = dict(os.environ)
-    env = engine_env(os.environ, Path(r"C:\eng"))
-    assert env["HF_HUB_OFFLINE"] == "1"
+    env = engine_env(os.environ, Path(r"C:\eng"), "cpu")
+    assert env["HF_HUB_OFFLINE"] == "1" and env["STUDY_TRANSCRIBER_DEVICE"] == "cpu"
     assert dict(os.environ) == before and "HF_HUB_OFFLINE" not in os.environ
+
+
+@pytest.mark.parametrize("device", ["gpu", "cpu"])
+def test_engine_env_names_the_device_whatever_was_in_the_environment_before(device):
+    env = engine_env({"STUDY_TRANSCRIBER_DEVICE": "something else", "PATH": r"C:\a"}, Path(r"C:\eng"), device)
+    assert env["STUDY_TRANSCRIBER_DEVICE"] == device  # the tool's word, never an inherited one
 
 
 # Reading captions
@@ -535,7 +544,7 @@ def replace_engine(tools, engine):
 
 
 @pytest.mark.parametrize("code, message", [
-    (30, "The graphics card could not be used."), (31, "That audio could not be read."),
+    (30, "The speech engine could not be used on the graphics card."), (31, "That audio could not be read."),
     (7, "The transcriber did not finish (exit code 7)."), (1, "The transcriber did not finish (exit code 1)."),
     (2, "The transcriber did not finish (exit code 2)."), (3221225477, "The transcriber did not finish (exit code 3221225477)."),
 ])
@@ -547,7 +556,36 @@ def test_exit_codes_each_give_their_own_message_with_the_audio_kept(tools, setti
 def test_exit_30_graphics_card_message(tools, settings, audio, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_ENGINE_MODE", "exit30")
     assert failure(transcribe, tools, settings, audio, tmp_path / "b") == (
-        "transcribe", f"The graphics card could not be used. {kept(audio)}")
+        "transcribe", f"The speech engine could not be used on the graphics card. {kept(audio)}")
+
+
+def test_exit_30_on_the_processor_names_the_processor(tools, settings, audio, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit30")
+    on_cpu = replace(settings, engine_device="cpu")
+    assert failure(transcribe, tools, on_cpu, audio, tmp_path / "b") == (
+        "transcribe", f"The speech engine could not be used on the processor. {kept(audio)}")
+
+
+@pytest.mark.parametrize("device", ["gpu", "cpu"])
+def test_exit_30_is_marked_on_the_failure_and_no_other_failure_is(tools, settings, audio, tmp_path, monkeypatch, device):
+    """The window tells an engine failure from any other by this field, never by reading the message."""
+    on_device = replace(settings, engine_device=device)
+    for mode, marked in (("exit30", True), ("exit31", False), ("exit7", False), ("nocaptions", False)):
+        monkeypatch.setenv("FAKE_ENGINE_MODE", mode)
+        with pytest.raises(StepFailed) as raised:
+            transcribe(tools, on_device, audio, tmp_path / f"{device}-{mode}")
+        assert isinstance(raised.value, EngineUnusable) is marked, mode
+    scripted(monkeypatch, result=proc.WatchedResult(None, True, False))
+    with pytest.raises(StepFailed) as stalled:
+        transcribe(tools, on_device, audio, tmp_path / f"{device}-stall")
+    assert not isinstance(stalled.value, EngineUnusable)
+
+
+def test_the_helper_is_told_the_device_the_settings_name_on_every_run(tools, settings, audio, tmp_path, calls, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
+    transcribe(tools, settings, audio, tmp_path / "gpu-run")
+    transcribe(tools, replace(settings, engine_device="cpu"), audio, tmp_path / "cpu-run")
+    assert [row["STUDY_TRANSCRIBER_DEVICE"] for row in calls()] == ["gpu", "cpu"]
 
 
 def test_exit_31_audio_message(tools, settings, audio, tmp_path, monkeypatch):
@@ -668,7 +706,7 @@ def test_transcribe_gives_the_runner_its_command_environment_folder_and_error_fi
     called = scripted(monkeypatch, lambda on_line: (tmp_path / "b" / "captions.srt").write_text(GOOD, encoding="utf-8"))
     transcribe(tools, settings, audio, tmp_path / "b")
     assert called["cmd"] == engine_command(tools, audio, tmp_path / "b", settings.word_list)
-    assert called["env"] == engine_env(os.environ, tools.engine_dir)
+    assert called["env"] == engine_env(os.environ, tools.engine_dir, settings.engine_device)
     assert called["cwd"] == tools.engine_dir and called["stderr_path"] == tmp_path / "b" / "engine.err"
     assert called["stall_seconds"] == 600 and called["kwargs"] == {}
 

@@ -12,20 +12,25 @@ import time
 import weakref
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fake_github import NOT_FOUND, FakeGitHub, response
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QLabel, QLineEdit, QListWidget, QPushButton, QScrollArea, QWidget
+from test_switcher import FakeSwitch
 from test_window import FakeLine
 
 from study_transcriber import _version, credential, net, settings_screen, theme
 from study_transcriber.background import Background
+from study_transcriber.engine_setup import SetupResult
+from study_transcriber.gate import WorkerGate
 from study_transcriber.notices import Notice
 from study_transcriber.progress import ProgressBox
 from study_transcriber.proc import Result
-from study_transcriber.settings import DEFAULT_WORD_LIST, file_stamp, load_settings
+from study_transcriber.settings import DEFAULT_WORD_LIST, file_stamp, load_settings, write_values
 from study_transcriber.settings_screen import SettingsScreen, join_words, split_words
+from study_transcriber.switcher import DeviceSwitcher
 from study_transcriber.window import MainWindow
 
 TODAY = date(2026, 11, 20)
@@ -781,7 +786,7 @@ BACKUP_PATH = "/repos/someone/transcripts"
     (net.NetError("The connection to the server failed."), None,
      "Could not tell if it is private. Check the internet connection and try again."),
 ])
-def test_test_says_whether_the_backup_repository_is_private(make, qtbot, github, answer, ls_remote, words):
+def test_test_says_whether_the_backup_repository_is_private(make, qtbot, github, answer, ls_remote, words, tmp_path):
     calls = []
 
     def git_(cmd, **kwargs):
@@ -789,7 +794,9 @@ def test_test_says_whether_the_backup_repository_is_private(make, qtbot, github,
         return ls_remote
 
     github.routes[("GET", BACKUP_PATH)] = answer
-    screen = make("", git=git_)
+    folder = tmp_path / "the-transcripts"
+    folder.mkdir()  # the test is made in the transcripts repo, which has to be there
+    screen = make(f"TRANSCRIPTS_PATH={folder}\n", git=git_)
     screen.backupEdit.setText(HTTPS)
     screen.backupTest.click()
     assert text_of(screen, "backupResult") == "Checking…" and not screen.backupTest.isEnabled()
@@ -812,9 +819,10 @@ def test_test_on_an_address_that_is_not_github_or_empty_makes_no_call(make, qtbo
     assert github.calls == []
 
 
-def test_changing_the_address_clears_the_old_test_result(make, qtbot, github):
+def test_changing_the_address_clears_the_old_test_result(make, qtbot, github, tmp_path):
     github.routes[("GET", BACKUP_PATH)] = response(200, {"private": False})
-    screen = make("")
+    (tmp_path / "t").mkdir()  # the repo the test is made in has to be there
+    screen = make(f"TRANSCRIPTS_PATH={tmp_path / 't'}\n")
     screen.backupEdit.setText(HTTPS)
     screen.backupTest.click()
     settle(qtbot, screen)
@@ -823,10 +831,11 @@ def test_changing_the_address_clears_the_old_test_result(make, qtbot, github):
     assert text_of(screen, "backupResult") == ""
 
 
-def test_a_test_result_for_an_address_that_was_edited_meanwhile_is_not_shown(make, qtbot, github):
+def test_a_test_result_for_an_address_that_was_edited_meanwhile_is_not_shown(make, qtbot, github, tmp_path):
     github.routes[("GET", BACKUP_PATH)] = response(200, {"private": False})
     github.block = threading.Event()
-    screen = make("")
+    (tmp_path / "t").mkdir()  # the repo the test is made in has to be there
+    screen = make(f"TRANSCRIPTS_PATH={tmp_path / 't'}\n")
     screen.backupEdit.setText(HTTPS)
     screen.backupTest.click()
     assert github.entered.wait(5)
@@ -852,6 +861,57 @@ def test_the_backup_probe_runs_in_the_transcripts_repo(make, qtbot, github, tmp_
     screen.backupTest.click()
     settle(qtbot, screen)
     assert calls == [repo] and text_of(screen, "backupResult") == "Private repository. Backups go here."
+
+
+def test_the_backup_test_uses_the_folder_the_worker_uses_not_the_one_just_saved(make, qtbot, github, tmp_path):
+    """Review finding R2-4: after a Save of another folder the worker still files into the old one until the next start,
+    so Test probes there (the folder the app is working in), and reports about that repository."""
+    active, saved = tmp_path / "active", tmp_path / "saved-for-next-start"
+    active.mkdir()
+    saved.mkdir()
+    calls = []
+    github.routes[("GET", BACKUP_PATH)] = response(404, NOT_FOUND)
+    screen = make(f"TRANSCRIPTS_PATH={saved}\n", active_folder=active,
+                  git=lambda cmd, **kwargs: calls.append(kwargs.get("cwd")) or Result(0, "", ""))
+    screen.backupEdit.setText(HTTPS)
+    screen.backupTest.click()
+    settle(qtbot, screen)
+    assert calls == [active]
+
+
+def test_the_backup_test_never_falls_back_to_the_working_folder_for_a_missing_repo(make, qtbot, github, tmp_path):
+    missing = tmp_path / "gone"
+    calls = []
+    github.routes[("GET", BACKUP_PATH)] = response(404, NOT_FOUND)
+    screen = make(f"TRANSCRIPTS_PATH={missing}\n",
+                  git=lambda cmd, **kwargs: calls.append(kwargs.get("cwd")) or Result(0, "", ""))
+    screen.backupEdit.setText(HTTPS)
+    screen.backupTest.click()
+    settle(qtbot, screen)
+    assert calls == []  # git was never run with some other folder's configuration
+    assert text_of(screen, "backupResult") == ("Could not tell if it is private. Check the internet connection and try "
+                                               "again.")
+
+
+def test_the_backup_test_looks_at_the_folder_off_the_window_thread(make, qtbot, github, tmp_path, monkeypatch):
+    folder = tmp_path / "t"
+    folder.mkdir()
+    github.routes[("GET", BACKUP_PATH)] = response(404, NOT_FOUND)
+    main = threading.get_ident()
+    seen = []
+    real = Path.is_dir
+
+    def watched(self):
+        if self == folder:
+            seen.append(threading.get_ident())
+        return real(self)
+
+    screen = make(f"TRANSCRIPTS_PATH={folder}\n", git=lambda cmd, **kwargs: Result(0, "", ""))
+    monkeypatch.setattr(Path, "is_dir", watched)
+    screen.backupEdit.setText(HTTPS)
+    screen.backupTest.click()
+    settle(qtbot, screen)
+    assert seen and main not in seen  # looked at, but on the background thread
 
 
 # ---- what Save tells the running worker ----------------------------------------------------------------------------
@@ -1194,3 +1254,402 @@ def test_the_help_notice_buttons_still_open_the_settings_file(window_for):
     window._open_outside = opened.append
     window._notice_action(Notice("ERROR", "check:x", "t"), "open_settings")
     assert opened == [window._home / "settings.env"]
+
+
+# ---- Task 22, half 1: folder mode in Settings -------------------------------------------------------------------------
+
+def test_folder_mode_backup_controls_hidden(make, qtbot, home):
+    from study_transcriber.settings import file_stamp
+
+    library = make("")
+    assert library.sections["backup"].isVisible() and library.backupEdit.isVisible() and library.backupTest.isVisible()
+    assert "git repository" in text_of(library, "transcriptsNote")
+    screen = make("KEEP_AS=folder\nTRANSCRIPTS_REMOTE=https://github.com/someone/t.git\n")
+    group = screen.sections["backup"]
+    assert group.isHidden() and not group.isVisible()
+    for name in ("backupEdit", "backupTest", "backupResult", "backupNote"):
+        assert not screen.findChild(QWidget, name).isVisible(), name
+    assert "git repository" not in text_of(screen, "transcriptsNote")  # a folder is not described as a repository
+    assert [name for name in screen.sections] == list(SECTIONS)  # the rest of the screen is as it was
+    screen.themeChoice.setCurrentText("Light")
+    screen.saveButton.click()
+    saved = read_file(home)
+    assert "THEME=Light" in saved and "KEEP_AS=folder" in saved
+    assert "TRANSCRIPTS_REMOTE=https://github.com/someone/t.git" in saved  # hidden, not erased
+    assert file_stamp(home)
+
+
+def test_the_git_row_is_optional_in_folder_mode_and_says_why(make, qtbot):
+    table = {k: v for k, v in PROGRAMS_OK.items() if k != "git"}  # Git is not installed
+    screen = make("KEEP_AS=folder\n", which=lambda name: table.get(name))
+    settle(qtbot, screen)
+    name_label, where = screen.program_rows["Git"]
+    assert name_label.text() == "Git (optional)"
+    assert where.text() == "Not found: needed for a study library"
+    assert where.property("kind") != "bad"  # a missing optional program is not drawn as a problem
+    library = make("", which=lambda name: table.get(name))
+    settle(qtbot, library)
+    assert library.program_rows["Git"][0].text() == "Git" and library.program_rows["Git"][1].text() == "Not found"
+    assert library.program_rows["Git"][1].property("kind") == "bad"
+
+
+def test_the_git_row_in_folder_mode_still_shows_where_git_is_when_it_is_found(make, qtbot):
+    screen = make("KEEP_AS=folder\n")
+    settle(qtbot, screen)
+    assert screen.program_rows["Git"][1].text() == PROGRAMS_OK["git"]
+
+
+def test_explicit_path_kept_through_settings_save(make, home, tmp_path):
+    """A folder named in the file (as setup writes it) stays through a Save that changes something else, the mode line
+    too; and a path that happens to equal the built-in default is kept when it is written."""
+    chosen = tmp_path / "Documents" / "Transcripts"
+    screen = make(f"KEEP_AS=folder\nTRANSCRIPTS_PATH={chosen}\nENGINE_DEVICE=cpu\n")
+    assert screen.transcriptsEdit.text() == str(chosen)
+    screen.themeChoice.setCurrentText("Light")
+    screen.saveButton.click()
+    after = load_settings(home, {"USERPROFILE": str(tmp_path / "profile")})
+    assert (after.transcripts, after.keep_as, after.engine_device, after.theme) == (chosen, "folder", "cpu", "Light")
+    assert f"TRANSCRIPTS_PATH={chosen}" in read_file(home)
+    default = tmp_path / "profile" / "projects" / "transcripts"
+    screen = make(f"TRANSCRIPTS_PATH={chosen}\n")
+    screen.transcriptsEdit.setText(str(default))  # moved to what the built-in default is, on purpose
+    screen.saveButton.click()
+    assert f"TRANSCRIPTS_PATH={default}" in read_file(home)  # written down: no later change of the default moves it
+
+
+# ---- Task 22, half 1: the inbox guard is the window's, shared by every Settings screen (disposition R1-1) ------------
+
+def test_a_key_check_still_out_when_settings_closes_never_stores_a_key(make, qtbot, github, canary):
+    credential.save(canary)
+    screen = make("INBOX_REPO=someone/inbox\n")
+    github.block = threading.Event()
+    type_key(screen, canary[::-1])
+    screen.keyCheck.click()
+    assert github.entered.wait(5)
+    screen.close()  # leaving Settings drops the check: its answer must not be stored later either
+    github.block.set()
+    wait_background(screen)
+    assert credential.load() == canary
+
+
+def wait_background(screen, seconds=5):
+    """The key check's job has ended: the one background thread works in order, so a job queued now runs after it."""
+    assert screen._submit(lambda: None).wait(seconds)
+
+
+def test_a_key_checked_for_the_old_inbox_is_not_stored_after_a_reopen_and_a_save_of_another(make, qtbot, github,
+                                                                                         canary, home):
+    from study_transcriber.settings_screen import _InboxGuard
+
+    credential.save(canary)
+    guard = _InboxGuard("someone/inbox")
+    first = make("INBOX_REPO=someone/inbox\n", inbox_guard=guard)
+    github.block = threading.Event()
+    type_key(first, canary[::-1])
+    first.keyCheck.click()
+    assert github.entered.wait(5)
+    first.close()  # Settings is left with the check still out...
+    second = make(None, inbox_guard=guard)  # ...opened again (it reads the file afresh)...
+    second.inboxEdit.setText("someone/elsewhere")
+    second.saveButton.click()  # ...and another inbox is saved
+    assert "INBOX_REPO=someone/elsewhere" in read_file(home)
+    github.block.set()
+    wait_background(second)
+    assert credential.load() == canary  # the key checked for the old inbox was not stored for the new one
+
+
+def test_a_save_in_one_screen_stops_another_open_screens_key_check(make, qtbot, github, canary):
+    from study_transcriber.settings_screen import _InboxGuard
+
+    credential.save(canary)
+    guard = _InboxGuard("someone/inbox")
+    first = make("INBOX_REPO=someone/inbox\n", inbox_guard=guard)
+    second = make(None, inbox_guard=guard)
+    github.block = threading.Event()
+    type_key(first, canary[::-1])
+    first.keyCheck.click()
+    assert github.entered.wait(5)
+    second.inboxEdit.setText("someone/elsewhere")
+    second.saveButton.click()  # the saved inbox is now another one: the guard is shared, so the first check sees it
+    github.block.set()
+    settle(qtbot, first)
+    assert credential.load() == canary
+    assert text_of(first, "keyResult") == ("The inbox name changed while the key was checked, so the key was not kept. "
+                                           "Check it again.")
+
+
+def test_a_key_check_that_nobody_interrupted_is_still_stored(make, qtbot, github, canary):
+    from study_transcriber.settings_screen import _InboxGuard
+
+    guard = _InboxGuard("someone/inbox")
+    screen = make("INBOX_REPO=someone/inbox\n", inbox_guard=guard)
+    type_key(screen, canary)
+    screen.keyCheck.click()
+    settle(qtbot, screen)
+    assert credential.load() == canary and guard.inbox == "someone/inbox"
+
+
+def test_a_reopened_screen_reads_the_key_status_afresh(make, qtbot, github, canary):
+    first = make("INBOX_REPO=someone/inbox\n")
+    assert text_of(first, "keyStatus") == "No laptop key saved yet."
+    first.close()
+    credential.save(canary)  # a key was stored meanwhile (by a check that finished, or by another screen)
+    second = make("INBOX_REPO=someone/inbox\n")
+    assert text_of(second, "keyStatus") == "A laptop key is saved on this laptop."
+
+
+def test_editing_the_inbox_never_waits_for_a_credential_write(make, qtbot, github, canary, monkeypatch):
+    """The window thread's edit handler must not wait on a lock held while Credential Manager is slow (finding 5)."""
+    release = threading.Event()
+    entered = threading.Event()
+    real = credential.save
+
+    def slow_save(key):
+        entered.set()
+        release.wait(10)
+        return real(key)
+
+    monkeypatch.setattr(credential, "save", slow_save)
+    screen = make("INBOX_REPO=someone/inbox\n")
+    type_key(screen, canary)
+    screen.keyCheck.click()
+    assert entered.wait(5)
+    began = time.monotonic()
+    screen.inboxEdit.setText("someone/other")  # typing goes on while the credential write is out
+    waited = time.monotonic() - began
+    release.set()
+    settle(qtbot, screen)
+    assert waited < 1.0
+
+
+# ---- Task 22, half 2: the speech engine's device ---------------------------------------------------------------------------
+
+class WritingSwitch(FakeSwitch):
+    """The fake switch that, as the real one does at its step 3, writes ENGINE_DEVICE into the settings file."""
+
+    def __call__(self, home, engine, device, reservation, report, *, publish=None, **more):
+        result = super().__call__(home, engine, device, reservation, report, publish=publish, **more)
+        if result.ok:
+            write_values(home, {"ENGINE_DEVICE": device}, file_stamp(home))
+        return result
+
+
+@pytest.fixture
+def switching(home):
+    """A switcher over a fake switch the test lets go: ``switching.switch`` is the fake, ``switching.switcher`` the real
+    ``DeviceSwitcher``, ``switching.gate`` the worker's gate and ``switching.told`` what the worker was told."""
+    switch = WritingSwitch()
+    told: list[str] = []
+    gate = WorkerGate()
+    switcher = DeviceSwitcher(home, lambda: home / "engine", gate, told.append, switch=switch)
+    return SimpleNamespace(switch=switch, switcher=switcher, gate=gate, told=told)
+
+
+def until(qtbot, condition):
+    qtbot.waitUntil(condition, timeout=5000)
+
+
+def test_the_device_row_shows_the_device_in_the_settings_and_a_switch_button(make, switching):
+    screen = make("", device_switcher=switching.switcher)
+    assert text_of(screen, "deviceLabel") == "Speech engine:"
+    assert screen.deviceChoice.count() == 2 and screen.deviceChoice.currentText() == "Graphics card"
+    assert [screen.deviceChoice.itemText(i) for i in range(2)] == ["Graphics card", "Processor"]
+    assert screen.deviceSwitch.text() == "Switch" and screen.deviceSwitch.isEnabled()
+    assert screen.deviceSwitch.accessibleName() and screen.deviceChoice.isVisible()
+    assert "10-minute video takes about 1 to 4 minutes" in text_of(screen, "deviceNote")
+    assert screen.deviceStatus.isHidden()  # no words under the row until there is something to say
+    on_cpu = make("ENGINE_DEVICE=cpu\n", device_switcher=switching.switcher)
+    assert on_cpu.deviceChoice.currentText() == "Processor"
+
+
+def test_without_a_switcher_there_is_no_device_row(make):
+    screen = make("")
+    for name in ("deviceChoice", "deviceSwitch", "deviceLabel", "deviceStatus", "deviceNote"):
+        assert screen.findChild(QWidget, name) is None
+
+
+def test_the_row_is_in_the_programs_group_and_the_sections_are_as_they_were(make, switching):
+    screen = make("", device_switcher=switching.switcher)
+    assert list(screen.sections) == list(SECTIONS)
+    assert screen.deviceChoice in screen.sections["programs"].findChildren(type(screen.deviceChoice))
+    assert not screen.sections["programs"].findChildren(QLineEdit)  # still nothing to type in there
+
+
+def test_switch_runs_off_the_qt_thread_with_its_progress_in_the_row_and_the_controls_off(make, qtbot, switching, home):
+    screen = make("", device_switcher=switching.switcher)
+    screen.deviceChoice.setCurrentText("Processor")
+    screen.deviceSwitch.click()
+    assert switching.switch.started.wait(5)
+    assert switching.switch.threads[0] != threading.get_ident()  # never the window's thread
+    until(qtbot, lambda: "installing the engine's packages" in text_of(screen, "deviceStatus"))
+    assert text_of(screen, "deviceStatus") == "Switching to the processor: installing the engine's packages"
+    assert not screen.deviceSwitch.isEnabled() and not screen.deviceChoice.isEnabled()  # off while it runs
+    assert switching.gate.paused  # the worker is held under the window's reservation
+    switching.switch.go.set()
+    until(qtbot, lambda: screen.deviceSwitch.isEnabled())
+    assert text_of(screen, "deviceStatus") == "The speech engine now runs on the processor."
+    assert screen.deviceStatus.property("kind") == "ok" and screen.deviceChoice.isEnabled()
+    assert screen.deviceChoice.currentText() == "Processor" and switching.told == ["cpu"] and not switching.gate.paused
+    assert load_settings(home, {}).engine_device == "cpu"
+
+
+def test_a_refused_or_failed_switch_says_why_and_puts_the_choice_back(make, qtbot, switching):
+    switching.switch.result = SetupResult(False, "The new engine could not be used, so it was not installed.")
+    switching.switch.go.set()
+    screen = make("", device_switcher=switching.switcher)
+    screen.deviceChoice.setCurrentText("Processor")
+    screen.deviceSwitch.click()
+    until(qtbot, lambda: screen.deviceSwitch.isEnabled() and screen.deviceStatus.isVisible())
+    assert text_of(screen, "deviceStatus") == "The new engine could not be used, so it was not installed."
+    assert screen.deviceStatus.property("kind") == "bad"
+    assert screen.deviceChoice.currentText() == "Graphics card"  # the engine did not change: the row says what is so
+    assert switching.told == []
+
+
+def test_a_switch_is_refused_while_a_link_runs_and_the_row_says_so(make, qtbot, switching):
+    switching.gate.claim(lambda: "a link")
+    screen = make("", device_switcher=switching.switcher)
+    screen.deviceChoice.setCurrentText("Processor")
+    screen.deviceSwitch.click()
+    until(qtbot, lambda: screen.deviceSwitch.isEnabled() and screen.deviceStatus.isVisible())
+    assert text_of(screen, "deviceStatus") == "A link is being transcribed. Wait for it to finish, then try again."
+    assert screen.deviceChoice.currentText() == "Graphics card" and not switching.gate.paused
+
+
+def test_switching_to_the_device_it_has_changes_nothing(make, switching, home):
+    from test_engine_setup import make_engine_for
+
+    make_engine_for(home / "engine", "gpu")
+    screen = make("", device_switcher=switching.switcher)
+    screen.deviceSwitch.click()  # the choice is the graphics card, which is what it runs on
+    assert text_of(screen, "deviceStatus") == "The speech engine already runs on the graphics card."
+    assert switching.switch.calls == [] and screen.deviceSwitch.isEnabled()
+    import shutil
+
+    shutil.rmtree(home / "engine")
+    make_engine_for(home / "engine", "cpu")
+    on_cpu = make("ENGINE_DEVICE=cpu\n", device_switcher=switching.switcher)
+    on_cpu.deviceSwitch.click()
+    assert text_of(on_cpu, "deviceStatus") == "The speech engine already runs on the processor."
+    assert switching.switch.calls == []
+
+
+def test_the_mismatch_notices_repair_is_a_switch_not_a_no_op(make, qtbot, switching, home):
+    """Finding 15: the settings say the graphics card, the engine on disk is the processor's (the start check blocks with the
+    mismatch notice, which says to switch in Settings). Choosing the graphics card must start the switch."""
+    from test_engine_setup import make_engine_for
+
+    from study_transcriber.engine_setup import engine_problem
+
+    make_engine_for(home / "engine", "cpu")
+    screen = make("", device_switcher=switching.switcher)  # no ENGINE_DEVICE line: the graphics card
+    assert "set up for the processor, but the settings use the graphics card" in engine_problem(home / "engine", "gpu")
+    assert screen.deviceChoice.currentText() == "Graphics card"
+    screen.deviceSwitch.click()
+    assert switching.switch.started.wait(5)
+    assert [call[2] for call in switching.switch.calls] == ["gpu"]  # the switch to the device the settings already name
+    assert "already runs" not in text_of(screen, "deviceStatus")
+    switching.switch.go.set()
+    until(qtbot, lambda: screen.deviceSwitch.isEnabled())
+    assert screen.deviceStatus.property("kind") == "ok" and screen.deviceSwitch.isEnabled()
+
+
+def test_a_switch_that_ends_in_a_bug_is_said_in_plain_words(make, qtbot, switching):
+    switching.switch.raise_error = RuntimeError("secret C:\\path")
+    switching.switch.go.set()
+    screen = make("", device_switcher=switching.switcher)
+    screen.deviceChoice.setCurrentText("Processor")
+    screen.deviceSwitch.click()
+    until(qtbot, lambda: screen.deviceSwitch.isEnabled() and screen.deviceStatus.isVisible())
+    assert "secret" not in text_of(screen, "deviceStatus") and screen.deviceStatus.property("kind") == "bad"
+
+
+def test_the_choice_alone_is_not_an_unsaved_change_and_save_never_writes_the_device(make, home, asks, switching):
+    screen = make("THEME=Dark\n", device_switcher=switching.switcher)
+    screen.deviceChoice.setCurrentText("Processor")  # chosen, not switched
+    assert not screen.has_changes()
+    screen.themeChoice.setCurrentText("Light")
+    assert screen.save()
+    assert "ENGINE_DEVICE" not in read_file(home) and "THEME=Light" in read_file(home)
+
+
+def test_a_successful_switch_does_not_make_the_next_save_ask_about_a_hand_edit(make, qtbot, switching, home, asks):
+    screen = make("THEME=Dark\n", device_switcher=switching.switcher)
+    screen.deviceChoice.setCurrentText("Processor")
+    screen.deviceSwitch.click()
+    switching.switch.go.set()
+    until(qtbot, lambda: screen.deviceSwitch.isEnabled() and screen.deviceStatus.isVisible())
+    assert "ENGINE_DEVICE=cpu" in read_file(home)  # the switch changed the file under the open screen
+    screen.themeChoice.setCurrentText("Light")
+    assert screen.save() and asks.replace_asked == 0  # it is the tool's own write, not a hand edit
+    assert "ENGINE_DEVICE=cpu" in read_file(home) and "THEME=Light" in read_file(home)
+    assert screen.left == ["Saved."]
+
+
+def test_a_real_hand_edit_is_still_asked_about_after_a_switch(make, qtbot, switching, home, asks):
+    screen = make("THEME=Dark\n", device_switcher=switching.switcher)
+    screen.deviceChoice.setCurrentText("Processor")
+    screen.deviceSwitch.click()
+    switching.switch.go.set()
+    until(qtbot, lambda: screen.deviceSwitch.isEnabled() and screen.deviceStatus.isVisible())
+    write_file(home, read_file(home) + "WORD_LIST=Typed by hand.\n")  # a person edits the file after the switch
+    screen.themeChoice.setCurrentText("Light")
+    screen.save()
+    assert asks.replace_asked == 1
+
+
+def test_a_screen_closed_mid_switch_hands_the_run_on_and_the_switch_goes_on(make, qtbot, switching):
+    screen = make("", device_switcher=switching.switcher)
+    assert screen.running_switch() is None
+    screen.deviceChoice.setCurrentText("Processor")
+    screen.deviceSwitch.click()
+    assert switching.switch.started.wait(5)
+    run = screen.running_switch()
+    assert run is not None and run.device == "cpu" and not run.done
+    screen.close()
+    switching.switch.go.set()
+    until(qtbot, lambda: run.done)
+    assert run.result.ok and switching.told == ["cpu"]  # closing the screen did not undo or stop the switch
+
+
+def test_the_window_says_how_a_switch_ends_when_settings_was_closed_on_it(qtbot, tmp_path, home, switching, which):
+    write_file(home, "")
+
+    def factory():
+        return SettingsScreen(home, load_settings(home, {"USERPROFILE": str(tmp_path / "profile")}), which=which,
+                              today=lambda: TODAY, poll_ms=10, device_switcher=switching.switcher,
+                              github=FakeGitHub({}), git=lambda *a, **k: Result(128, "", ""))
+
+    window = MainWindow(FakeLine(), ProgressBox(), [], False, lambda target: None, home, tmp_path / "transcripts",
+                        poll_ms=20, settings_screen=factory, device_switcher=switching.switcher,
+                        device_of=lambda: "gpu")
+    qtbot.addWidget(window)
+    window.show()
+    child(window, QPushButton, "gearButton").click()
+    screen = window.findChild(SettingsScreen)
+    screen.deviceChoice.setCurrentText("Processor")
+    screen.deviceSwitch.click()
+    assert switching.switch.started.wait(5)
+    screen.backButton.click()  # leave Settings while the switch is out
+    assert window.findChild(SettingsScreen) is None or not window.findChild(SettingsScreen).isVisible()
+    until(qtbot, lambda: window.replyLine.text().startswith("› Switching to the processor"))
+    switching.switch.go.set()
+    until(qtbot, lambda: window.replyLine.text() == "› The speech engine now runs on the processor.")
+
+
+@pytest.mark.parametrize("width", [400, 460, 900])
+def test_the_device_row_fits_every_width(make, qtbot, switching, width):
+    screen = make("", device_switcher=switching.switcher)
+    screen.resize(width, 800)
+    qtbot.wait(30)
+    column = screen.findChild(QWidget, "settingsColumn")
+    for part in (screen.deviceChoice, screen.deviceSwitch, screen.deviceLabel):
+        corner = part.mapTo(column, part.rect().bottomRight()).x()
+        assert corner <= column.width(), (part.objectName(), corner, column.width())
+
+
+def test_the_device_row_texts_are_the_tools_own_words(make, switching):
+    screen = make("", device_switcher=switching.switcher)
+    texts = every_text(screen)
+    for words in ("Speech engine:", "Graphics card", "Processor", "Switch"):
+        assert words in texts

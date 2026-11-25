@@ -36,6 +36,7 @@ class Progress:
     of: float | None = None  # the audio's length (seconds) as the engine reports it
     route: str = "video"  # "post": a written X post (the chips Get post, File); "file": a video file from the disk
     #                       (the chips Transcribe, File); a link ending clears it with the rest
+    device: str | None = None  # "gpu" or "cpu": the device the engine step runs on (set on the transcribe step only)
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,7 @@ FILE_DETAILS = "looking up the link's details"  # a file with a link: the site i
 IDLE = "Idle."
 IDLE_BLOCKED = "Waiting for the problem above to be fixed."
 
+_ON_DEVICE = {"gpu": "the graphics card", "cpu": "the processor"}
 _SITES = {"tiktok": "TikTok", "youtube": "YouTube", "facebook": "Facebook", "instagram": "Instagram", "x": "X"}
 _OTHER_SITE = "Other site"
 
@@ -95,6 +97,16 @@ class ProgressBox:
         self._stuck = False
         self._hand_changes: HandChanges | None = None
         self._deleted_list_problem = False
+        self._device: str | None = None
+
+    def set_device(self, device: str) -> None:
+        """The device the running link's engine step will use (``gpu`` or ``cpu``), said by the worker as the link starts."""
+        with self._lock:
+            self._device = device
+
+    def device(self) -> str | None:
+        with self._lock:
+            return self._device
 
     def set_hand_changes(self, changes: HandChanges) -> None:
         """The notes a person deleted or changed by hand, as the worker last found them. A scan that could not ask git
@@ -209,7 +221,8 @@ def step_reporter(box: ProgressBox, clock: Callable[[], float] = time.monotonic)
         else:
             route = "post" if step == "details" or (before is not None and before.route == "post") else "video"
         same = before is not None and before.route == route and _chip(before.step, route) == _chip(step, route)
-        box.set(Progress(step, before.started if same else clock(), seconds, route=route))
+        device = box.device() if step == "transcribe" else None  # only the engine step runs on a device
+        box.set(Progress(step, before.started if same else clock(), seconds, route=route, device=device))
     return report
 
 
@@ -288,7 +301,10 @@ def now_view(progress: Progress | None, info: tuple[str, str], now: float, block
     chip = _chip(progress.step, progress.route)
     chips = CHIPS_FOR.get(progress.route, CHIPS)
     title, site = info
-    elapsed = f"{chips[chip].lower()} · {clock_text(now - progress.started)}"
+    name = chips[chip].lower()
+    if progress.step == "transcribe" and progress.device in _ON_DEVICE:
+        name += f" on {_ON_DEVICE[progress.device]}"  # the engine step names where it runs, for the whole step
+    elapsed = f"{name} · {clock_text(now - progress.started)}"
     fraction: float | None = None
     percent = ""
     if progress.route == "post":

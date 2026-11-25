@@ -669,7 +669,7 @@ def test_list_change_committed_with_batch(ctx, line, repo):
     finish()
     assert int(git(repo, "rev-list", "--count", "HEAD").stdout) == before + 1  # one commit for the batch
     assert sorted(committed_in_head(repo)) == sorted([NOTE, "deleted.json"])
-    assert git(repo, "log", "-1", "--format=%s").stdout.strip() == "transcripts: file 1 videos"  # the note, not the list
+    assert git(repo, "log", "-1", "--format=%s").stdout.strip() == "transcripts: file 1 note"  # the note, not the list
     assert json.loads(git(repo, "show", "HEAD:deleted.json").stdout) == [OTHERS[0]]
     assert git(repo, "status", "--porcelain").stdout == ""
 

@@ -3,6 +3,10 @@
     engine_helper.py <audio> <out dir> <word list>     transcribe, report progress, write <out dir>\\captions.srt
     engine_helper.py --self-check                      load the engine and the model, encode one block, exit
 
+Both need ``STUDY_TRANSCRIBER_DEVICE`` in the environment, ``gpu`` or ``cpu``: the tool sets it on every run (a missing or
+other value is a wrong call and exits 2 before anything of the engine is imported). ``gpu`` loads the model on the graphics
+card; ``cpu`` loads it on the processor with ``compute_type="int8"``.
+
 It prints one JSON line per caption on stdout (``{"at": 9.5, "of": 886.9}``, seconds), the tool's only sign of
 life, and writes ``captions.srt.part`` beside it, renaming it to ``captions.srt`` when every caption is in. What it
 says on stderr is for diagnosis only and is never shown. Exit codes: 0 done; 2 wrong arguments; 30 the engine or
@@ -27,6 +31,9 @@ EXIT_USAGE = 2
 EXIT_ENGINE = 30  # the engine or the graphics card
 EXIT_AUDIO = 31  # the audio could not be decoded
 USAGE = "usage: engine_helper.py --self-check | engine_helper.py <audio> <out dir> <word list>"
+DEVICE_VARIABLE = "STUDY_TRANSCRIBER_DEVICE"
+DEVICES = ("gpu", "cpu")
+DEVICE_USAGE = f"usage: set {DEVICE_VARIABLE} to gpu or cpu"
 SELF_CHECK_FLAG = "--self-check"
 PART_NAME = "captions.srt.part"
 CAPTIONS_NAME = "captions.srt"
@@ -140,17 +147,32 @@ def _clean_exit() -> int:
     return 0  # not reached; ``os._exit`` ends the process (tests replace it)
 
 
-def _load_model(faster_whisper):
-    """The model from the folder beside the helper's working folder, on the graphics card. ``device="cuda"`` because
-    the engine's default ``"auto"`` would fall back to the processor silently; ``compute_type="default"`` and half the
-    processors for ``cpu_threads`` are what Buzz passed (buzz/transcriber/whisper_file_transcriber.py, v1.4.5,
-    lines 341-347)."""
+def _device_from_environment() -> str | None:
+    """``gpu`` or ``cpu`` exactly as the tool wrote it into ``STUDY_TRANSCRIBER_DEVICE``; None for anything else."""
+    value = os.environ.get(DEVICE_VARIABLE)
+    return value if value in DEVICES else None
+
+
+def _load_model(faster_whisper, device: str):
+    """The model from the folder beside the helper's working folder, on the device the tool named, never on the engine's
+    own choice (its default ``"auto"`` would fall back to the processor silently). ``gpu``: ``device="cuda"`` with
+    ``compute_type="default"`` and half the processors for ``cpu_threads``, what Buzz passed
+    (buzz/transcriber/whisper_file_transcriber.py, v1.4.5, lines 341-347). ``cpu``: ``device="cpu"`` with
+    ``compute_type="int8"`` and the same ``cpu_threads`` (design 2026-11-20, section 4)."""
+    threads = max(1, (os.cpu_count() or 2) // 2)
+    if device == "cpu":
+        return faster_whisper.WhisperModel(str(Path.cwd() / "model"), device="cpu", compute_type="int8",
+                                           cpu_threads=threads)
     return faster_whisper.WhisperModel(str(Path.cwd() / "model"), device="cuda", compute_type="default",
-                                       cpu_threads=max(1, (os.cpu_count() or 2) // 2))
+                                       cpu_threads=threads)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    device = _device_from_environment()
+    if device is None:  # the tool always names it; anything else is a wrong call, answered before the engine is touched
+        print(DEVICE_USAGE, file=sys.stderr)
+        return EXIT_USAGE
     os.environ["HF_HUB_OFFLINE"] = "1"  # the tool sets both too; repeated so a run by hand is the same
     os.environ["ORT_DISABLE_TELEMETRY"] = "1"
     try:
@@ -166,18 +188,18 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         return _fail(EXIT_ENGINE)
     if args.self_check:
-        return _self_check()
-    return _transcribe(args)
+        return _self_check(device)
+    return _transcribe(args, device)
 
 
-def _self_check() -> int:
-    """Task 3's contract: 0 when the engine imports, the model loads on the graphics card and one block of zeros
+def _self_check(device: str) -> int:
+    """Task 3's contract: 0 when the engine imports, the model loads on the device the tool named and one block of zeros
     (30 s of silence through the model's own feature extractor) encodes; 30 for any failure on the way."""
     try:
         import numpy
         import faster_whisper
 
-        model = _load_model(faster_whisper)
+        model = _load_model(faster_whisper, device)
         silence = numpy.zeros(_SAMPLE_RATE * _BLOCK_SECONDS, dtype=numpy.float32)
         model.encode(model.feature_extractor(silence)[:, :_BLOCK_FRAMES])
     except Exception:
@@ -185,7 +207,7 @@ def _self_check() -> int:
     return _clean_exit()
 
 
-def _transcribe(args: Args) -> int:
+def _transcribe(args: Args, device: str) -> int:
     try:
         import numpy
         import faster_whisper
@@ -197,7 +219,7 @@ def _transcribe(args: Args) -> int:
         return _fail(EXIT_AUDIO)
     try:
         samples = numpy.frombuffer(pcm[:len(pcm) // 2 * 2], numpy.int16).astype(numpy.float32) / 32768.0
-        model = _load_model(faster_whisper)
+        model = _load_model(faster_whisper, device)
         # Buzz's batched faster-whisper call passes exactly these (buzz/transcriber/whisper_file_transcriber.py, v1.4.5,
         # lines 351-362): temperature 0 on Windows, the word list as the prompt, the language left to be detected,
         # no_speech_threshold 0.4, task "transcribe", word_timestamps off, and log_progress (only a progress bar on

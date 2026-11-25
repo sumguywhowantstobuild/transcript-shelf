@@ -50,6 +50,17 @@ class NoSpeech(StepFailed):
         super().__init__("transcribe", message)
 
 
+class EngineUnusable(StepFailed):
+    """The engine helper ended with its exit code 30: the engine could not be used (the graphics card, or any failure
+    from loading the engine to the first caption). The window offers "Use the processor instead" on this kind of failure,
+    known by the failure the worker records on its row (kind and ``device``, which is the device this attempt ran on), never by
+    reading its message."""
+
+    def __init__(self, message: str, device: str = "") -> None:
+        super().__init__("transcribe", message)
+        self.device = device
+
+
 class DamagedCaptions(StepFailed):
     """The file has valid cues but also text that is not a valid cue, so a transcript made from it
     would quietly lack words."""
@@ -71,14 +82,16 @@ def engine_command(tools: Tools, audio: Path, out_dir: Path, word_list: str) -> 
     return [*tools.engine, str(audio), str(out_dir), word_list]
 
 
-def engine_env(base: Mapping[str, str], engine_dir: Path) -> dict[str, str]:
+def engine_env(base: Mapping[str, str], engine_dir: Path, device: str) -> dict[str, str]:
     """A copy of ``base`` for the helper's process only: the engine's ``libs`` first on ``PATH`` (so its CUDA
-    libraries are the ones that load), and the engine's network and telemetry switches off."""
+    libraries are the ones that load), the engine's network and telemetry switches off, and the device the run is for
+    (``gpu`` or ``cpu``) in ``STUDY_TRANSCRIBER_DEVICE``, the tool's word and never one it inherited."""
     env = dict(base)
     path_name = next((name for name in env if name.upper() == "PATH"), "PATH")  # Windows spells it any way
     env[path_name] = os.pathsep.join(part for part in (str(engine_dir / "libs"), env.get(path_name, "")) if part)
     env["HF_HUB_OFFLINE"] = "1"
     env["ORT_DISABLE_TELEMETRY"] = "1"
+    env["STUDY_TRANSCRIBER_DEVICE"] = device
     return env
 
 
@@ -139,7 +152,8 @@ def transcribe(tools: Tools, settings: Settings, audio: Path, out_dir: Path,
 
     try:
         result = run_watched(engine_command(tools, audio, out_dir, settings.word_list),
-                             engine_env(os.environ, tools.engine_dir), tools.engine_dir, out_dir / _STDERR_NAME,
+                             engine_env(os.environ, tools.engine_dir, settings.engine_device), tools.engine_dir,
+                             out_dir / _STDERR_NAME,
                              on_line, stall_seconds, **watch)
     except OSError:
         raise StepFailed("transcribe", f"The transcriber could not be started. {kept}") from None
@@ -149,7 +163,8 @@ def transcribe(tools: Tools, settings: Settings, audio: Path, out_dir: Path,
         minutes = int(stall_seconds // 60)
         raise StepFailed("transcribe", f"{STALL_MESSAGE.format(minutes=_minutes(minutes))} {kept}")
     if result.code == _GRAPHICS_EXIT_CODE:
-        raise StepFailed("transcribe", f"The graphics card could not be used. {kept}")
+        where = "the processor" if settings.engine_device == "cpu" else "the graphics card"
+        raise EngineUnusable(f"The speech engine could not be used on {where}. {kept}", settings.engine_device)
     if result.code == _AUDIO_EXIT_CODE:
         raise StepFailed("transcribe", f"That audio could not be read. {kept}")
     if result.code != 0:

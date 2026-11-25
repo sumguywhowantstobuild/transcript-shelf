@@ -497,7 +497,7 @@ def make_newer_line(tmp_path) -> bytes:
     raw.execute("PRAGMA journal_mode=WAL")
     raw.execute("CREATE TABLE links (id INTEGER PRIMARY KEY, url TEXT)")
     raw.execute("INSERT INTO links (url) VALUES ('https://kept')")
-    raw.execute("PRAGMA user_version = 3")
+    raw.execute("PRAGMA user_version = 5")
     raw.close()
     return db.read_bytes()
 
@@ -535,7 +535,8 @@ def test_the_window_is_given_the_working_folder_the_repo_and_the_tag_completions
     window = start.window
     assert window.blocked is False and window.open_outside is app.open_outside
     assert window.kwargs["home"] == tmp_path and window.kwargs["repo"] == transcripts
-    assert set(window.kwargs) == {"home", "repo", "tags", "last_open", "recheck", "settings_screen"}
+    assert set(window.kwargs) == {"home", "repo", "tags", "last_open", "recheck", "settings_screen", "keep_as",
+                                  "device_switcher", "device_of"}
     assert asked == []  # nothing is read until the window asks
     assert window.kwargs["tags"]() == ["python", "n8n"] and asked == [transcripts]
 
@@ -892,3 +893,356 @@ def test_carrying_on_is_not_said_while_a_problem_holds_the_link_back(start, qapp
     monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport(["FFmpeg is not installed."], []))
     assert run(qapp) == 0
     assert start.window.replies == [Reply("plain", "Started with a problem; see the notice.")]  # it does not start now
+
+
+# -- Task 22, half 1: folder mode at start, the shared inbox guard, the filing folder ---------------------------------------
+
+@pytest.mark.parametrize("line, name", [("KEEP_AS=cloud", "KEEP_AS"), ("KEEP_AS=Folder", "KEEP_AS"),
+                                        ("ENGINE_DEVICE=npu", "ENGINE_DEVICE"), ("ENGINE_DEVICE=GPU", "ENGINE_DEVICE")])
+def test_invalid_values_reported_at_start_and_in_settings(start, qapp, tmp_path, line, name):
+    (tmp_path / "settings.env").write_text(f"# first\n{line}\n", encoding="utf-8")
+    add_saved_link(tmp_path)
+    assert run(qapp) == 0
+    window = start.window
+    assert window.blocked is True and start.worker_started.wait(0.3) is False  # at start: held back, the window stays
+    (notice,) = window.notices
+    assert notice.key == "check:settings" and "line 2" in notice.text and name in notice.text
+    assert line.partition("=")[2] not in notice.text  # the value is not repeated
+    assert window.kwargs["settings_screen"]() is None  # in Settings: no screen, the window says to fix the file first
+    assert waiting(tmp_path) == ["https://saved"]
+
+
+def test_a_folder_mode_start_checks_the_folder_without_git(start, qapp, monkeypatch, tmp_path):
+    from study_transcriber import repo
+
+    folder = tmp_path / "Transcripts"
+    folder.mkdir()
+    (folder / repo.MARKER).write_bytes(b"")  # a plain folder with the marker: no git repository anywhere
+    (tmp_path / "settings.env").write_text(f"KEEP_AS=folder\nTRANSCRIPTS_PATH={folder}\n", encoding="utf-8")
+    monkeypatch.setattr(app, "repo_problem", repo.repo_problem)  # the real check, not the fixture's stand-in
+    started = []
+    real = subprocess.Popen
+
+    class Guard(real):
+        def __init__(self, args, *more, **named):
+            if args and Path(str(args[0])).stem.lower() == "git":
+                started.append(list(args))
+            super().__init__(args, *more, **named)
+
+    monkeypatch.setattr(subprocess, "Popen", Guard)
+    assert run(qapp) == 0
+    assert start.window.blocked is False and start.worker_started.wait(2) is True
+    assert started == [] and start.ctx.settings.keep_as == "folder"
+    assert start.window.kwargs["keep_as"] == "folder"
+
+
+def test_a_start_with_no_mode_line_is_a_library(start, qapp):
+    assert run(qapp) == 0
+    assert start.window.kwargs["keep_as"] == "library" and start.ctx.settings.keep_as == "library"
+
+
+def test_check_again_tells_the_window_the_mode(start, qapp, tmp_path):
+    (tmp_path / "settings.env").write_text("ENGINE_PATHS=typo\n", encoding="utf-8")  # held back: Check again reads the file
+    assert run(qapp) == 0 and start.window.blocked is True
+    (tmp_path / "settings.env").write_text("KEEP_AS=folder\n", encoding="utf-8")
+    result = start.window.kwargs["recheck"]()
+    assert result.keep_as == "folder" and result.blocked is False
+
+
+def test_check_again_with_unreadable_settings_does_not_claim_a_mode(start, qapp, tmp_path):
+    (tmp_path / "settings.env").write_text("KEEP_AS=cloud\n", encoding="utf-8")
+    assert run(qapp) == 0
+    assert start.window.kwargs["recheck"]().keep_as is None
+
+
+def test_a_folder_mode_save_of_the_backup_address_asks_the_worker_for_nothing(tmp_path):
+    from study_transcriber.progress import ProgressBox
+    from study_transcriber.settings import LiveSettings, Settings
+
+    box = ProgressBox()
+    checks = app._Checks(tmp_path, None, box, [])
+    checks.settings = Settings(transcripts=tmp_path, transcripts_remote="", engine=tmp_path, ytdlp=tmp_path,
+                               word_list="A.", home=tmp_path, keep_as="folder")
+    checks.live = LiveSettings("A.", "")
+    checks.apply_saved({"TRANSCRIPTS_REMOTE": "https://github.com/o/new.git"})
+    assert box.take_backup_request() is False  # there is no backup in a folder: nothing for the worker to look at
+
+
+def test_every_settings_screen_shares_one_inbox_guard_and_knows_the_folder_the_worker_uses(start, qapp, tmp_path):
+    (tmp_path / "settings.env").write_text("INBOX_REPO=someone/inbox\n", encoding="utf-8")
+    assert run(qapp) == 0
+    make = start.window.kwargs["settings_screen"]
+    first, second = make(), make()
+    try:
+        assert first._inbox_guard is second._inbox_guard
+        assert first._inbox_guard.inbox == "someone/inbox"
+        assert first._active_folder == second._active_folder == start.ctx.settings.transcripts
+        (tmp_path / "settings.env").write_text("INBOX_REPO=other/place\n", encoding="utf-8")  # saved since, or by hand
+        third = make()
+        assert third._inbox_guard is first._inbox_guard and first._inbox_guard.inbox == "other/place"
+        third.deleteLater()
+    finally:
+        first.deleteLater()
+        second.deleteLater()
+
+
+def test_a_second_window_gets_its_own_guard(start, qapp):
+    assert run(qapp) == 0
+    first = start.window.kwargs["settings_screen"]
+    assert run(qapp) == 0
+    second = FakeWindow.instances[-1].kwargs["settings_screen"]
+    a, b = first(), second()
+    try:
+        assert a._inbox_guard is not b._inbox_guard
+    finally:
+        a.deleteLater()
+        b.deleteLater()
+
+
+def test_the_line_is_opened_with_the_folder_the_upgrade_stamps(start, qapp, tmp_path):
+    import sqlite3
+
+    from test_linestore import make_v2
+
+    folder = tmp_path / "Mine"
+    folder.mkdir()
+    (tmp_path / "settings.env").write_text(f"TRANSCRIPTS_PATH={folder}\n", encoding="utf-8")
+    make_v2(tmp_path / "line.db")
+    assert run(qapp) == 0
+    raw = sqlite3.connect(tmp_path / "line.db")
+    try:
+        stamped = {row[0] for row in raw.execute("SELECT folder FROM filed")}
+    finally:
+        raw.close()
+    assert stamped == {os.path.normcase(os.path.realpath(folder))}
+
+
+# -- Task 22, half 2: the device, the gate, and the choice after a switch that was cut short --------------------------------
+
+def test_the_worker_and_the_window_share_one_gate_and_one_switcher(start, qapp):
+    from study_transcriber.gate import WorkerGate
+    from study_transcriber.switcher import DeviceSwitcher
+
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    ctx, window = start.ctx, start.window
+    assert isinstance(ctx.gate, WorkerGate) and not ctx.gate.paused
+    switcher = window.kwargs["device_switcher"]
+    assert isinstance(switcher, DeviceSwitcher) and switcher._gate is ctx.gate  # the one the worker takes its links through
+    assert window.kwargs["device_of"]() == "gpu"
+    assert ctx.settings.engine_device == "gpu" and ctx.live.device() == "gpu"
+
+
+def test_the_worker_tells_the_box_its_device(start, qapp):
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    box, ctx = start.window.box, start.ctx
+    ctx.on_device("cpu")
+    assert box.device() == "cpu"
+
+
+def test_every_settings_screen_gets_the_windows_switcher(start, qapp, tmp_path):
+    assert run(qapp) == 0
+    switcher = start.window.kwargs["device_switcher"]
+    screen = start.window.kwargs["settings_screen"]()
+    try:
+        assert screen._switcher is switcher and screen.deviceChoice.currentText() == "Graphics card"
+    finally:
+        screen.deleteLater()
+
+
+def test_a_switch_tells_the_running_worker_and_the_window_the_new_device(tmp_path):
+    from dataclasses import replace
+
+    from study_transcriber.progress import ProgressBox
+    from study_transcriber.settings import LiveSettings
+
+    checks = app._Checks(tmp_path, None, ProgressBox(), [])
+    checks.settings = app.load_settings(tmp_path, {"USERPROFILE": str(tmp_path)})
+    assert checks.device() == "gpu"
+    checks.apply_saved({"ENGINE_DEVICE": "cpu"})  # no worker yet: the settings it holds follow, the next start reads the file
+    assert checks.device() == "cpu" and checks.live is None
+    checks.live = LiveSettings("A.", "", "cpu")
+    checks.apply_saved({"ENGINE_DEVICE": "gpu"})
+    assert checks.live.device() == "gpu" and checks.device() == "gpu" and checks.settings.engine_device == "gpu"
+    checks.apply_saved({"WORD_LIST": "B."})  # the other settings leave it alone
+    assert checks.live.device() == "gpu"
+    assert replace(checks.settings).engine_device == "gpu"
+
+
+def test_the_started_worker_is_given_the_device_the_settings_name(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from study_transcriber.gate import WorkerGate
+    from study_transcriber.progress import ProgressBox
+
+    started = []
+    fake_thread = lambda target, args, daemon: SimpleNamespace(start=lambda: started.append(args[0]))  # noqa: E731
+    monkeypatch.setattr(app, "threading", SimpleNamespace(Thread=fake_thread, Event=threading.Event))
+    (tmp_path / "settings.env").write_text("ENGINE_DEVICE=cpu\n", encoding="utf-8")
+    settings = app.load_settings(tmp_path, {"USERPROFILE": str(tmp_path)})
+    gate = WorkerGate()
+    box = ProgressBox()
+    checks = app._Checks(tmp_path, None, box, [], gate=gate)
+    checks._start_worker(settings)
+    (ctx,) = started
+    assert ctx.live.device() == "cpu" and ctx.settings.engine_device == "cpu" and ctx.gate is gate
+    assert ctx.on_device == box.set_device
+
+
+# The state a crash between the swap and the write leaves: the processor's engine in place, the graphics card's kept as
+# engine.old, and the setting (no line) still saying the graphics card.
+
+def crash_state(tmp_path):
+    from test_engine_setup import make_engine_for, make_old_engine, mark
+
+    make_engine_for(tmp_path / "engine", "cpu", exe=b"NEW", marker=True)  # a swapped-in engine carries its staging marker
+    make_old_engine(mark(tmp_path / "engine.old"), exe=b"OLD")
+
+
+def engine_only_check(monkeypatch, check_result=0):
+    """The start check, reduced to what is under test: the engine as its own check reads it for the settings' device. The
+    engine's own self-check (run by "keep" before it discards the backup) is replaced by one answering ``check_result``."""
+    from study_transcriber import engine_setup
+    from study_transcriber.proc import Result
+
+    monkeypatch.setattr(app, "_run_program", lambda *args, **kwargs: Result(check_result, "", ""))
+    def check(settings, which):
+        problem = engine_setup.engine_problem(settings.engine, settings.engine_device)
+        return StartupReport([problem] if problem else [], [])
+
+    monkeypatch.setattr(app, "check_tools", check)
+
+
+def test_a_switch_cut_short_asks_before_the_worker_starts_and_keep_writes_the_setting(start, qapp, tmp_path, monkeypatch):
+    crash_state(tmp_path)
+    engine_only_check(monkeypatch)
+    asked = []
+    monkeypatch.setattr(app, "_ask_switch_choice",
+                        lambda device, other: asked.append((device, other, start.worker_started.is_set())) or "keep")
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert asked == [("cpu", "gpu", False)]  # asked once, with no worker started yet: before it can take a link
+    assert "ENGINE_DEVICE=cpu" in (tmp_path / "settings.env").read_text(encoding="utf-8")
+    assert not (tmp_path / "engine.old").exists()
+    assert start.ctx.settings.engine_device == "cpu" and start.ctx.live.device() == "cpu"
+    assert start.window.blocked is False and start.window.notices == []
+    assert not start.ctx.gate.paused  # the window's reservation was given back
+
+
+def test_a_switch_cut_short_and_go_back_restores_the_old_engine_and_leaves_the_setting(start, qapp, tmp_path, monkeypatch):
+    from test_engine_setup import engine_files
+
+    crash_state(tmp_path)
+    before = engine_files(tmp_path / "engine.old")
+    engine_only_check(monkeypatch)
+    monkeypatch.setattr(app, "_ask_switch_choice", lambda device, other: "back")
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert engine_files(tmp_path / "engine") == before and not (tmp_path / "engine.old").exists()
+    assert not (tmp_path / "settings.env").exists()  # never written: the setting always said the graphics card
+    assert start.ctx.settings.engine_device == "gpu" and start.window.blocked is False
+
+
+def test_deciding_later_changes_nothing_blocks_with_the_mismatch_and_asks_again_at_check_again(start, qapp, tmp_path,
+                                                                                               monkeypatch):
+    from test_engine_setup import engine_files
+
+    crash_state(tmp_path)
+    before = (engine_files(tmp_path / "engine"), engine_files(tmp_path / "engine.old"))
+    engine_only_check(monkeypatch)
+    answers = [None, "keep"]
+    asked = []
+    monkeypatch.setattr(app, "_ask_switch_choice", lambda device, other: asked.append(device) or answers.pop(0))
+    assert run(qapp) == 0
+    window = start.window
+    assert window.blocked is True and start.worker_started.is_set() is False
+    [notice] = window.notices
+    assert notice.key == "check:engine:device"
+    assert "set up for the processor, but the settings use the graphics card" in notice.text
+    assert (engine_files(tmp_path / "engine"), engine_files(tmp_path / "engine.old")) == before
+    found = window.kwargs["recheck"]()  # Check again: asked again, and this time answered
+    assert asked == ["cpu", "cpu"] and found.blocked is False and start.worker_started.wait(2) is True
+    assert "ENGINE_DEVICE=cpu" in (tmp_path / "settings.env").read_text(encoding="utf-8")
+
+
+def test_a_choice_that_cannot_be_carried_out_is_said_and_the_start_stays_blocked(start, qapp, tmp_path, monkeypatch):
+    crash_state(tmp_path)
+    (tmp_path / "engine.old" / "libs" / "cublas64_12.dll").unlink()  # the old engine is not whole: going back is refused
+    engine_only_check(monkeypatch)
+    monkeypatch.setattr(app, "_ask_switch_choice", lambda device, other: "back")
+    assert run(qapp) == 0
+    window = start.window
+    assert window.blocked is True and start.worker_started.is_set() is False
+    assert [n.text for n in window.notices][0] == (
+        "The old speech engine is incomplete, so it cannot be put back. Keep the new one.")  # why it was not done, first
+    assert any("set up for the processor" in n.text for n in window.notices)  # and the mismatch that still holds links back
+
+
+def test_nothing_is_asked_when_no_switch_was_cut_short(start, qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "_ask_switch_choice", lambda device, other: pytest.fail("no switch was cut short"))
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+
+
+def test_the_question_has_the_agreed_words_and_three_buttons(start, qapp):
+    assert app._ask_switch_choice("cpu", "gpu") is None  # the recording box is never answered
+    [box] = start.boxes
+    assert box["text"] == ("The speech engine was being switched to the processor when Transcriber closed. "
+                           "Keep the processor, or go back to the graphics card?")
+    assert box["icon"] == QMessageBox.Icon.Question
+    start.boxes.clear()
+    app._ask_switch_choice("gpu", "cpu")
+    assert start.boxes[0]["text"] == ("The speech engine was being switched to the graphics card when Transcriber closed. "
+                                      "Keep the graphics card, or go back to the processor?")
+
+
+@pytest.mark.parametrize("pressed, answer", [("Keep the processor", "keep"), ("Go back to the graphics card", "back"),
+                                             ("Decide later", None)])
+def test_each_button_of_the_question_gives_its_answer(start, qapp, monkeypatch, pressed, answer):
+    class Clicking(QMessageBox):
+        def exec(self):
+            next(b for b in self.buttons() if b.text() == pressed).click()
+            return 0
+
+    monkeypatch.setattr(app, "QMessageBox", Clicking)
+    assert app._ask_switch_choice("cpu", "gpu") == answer
+
+
+# -- fix round: keep checks first; a missing engine is put back; a nameless engine path ------------------------------------
+
+def test_keep_at_start_runs_the_engines_own_check_and_a_failing_one_changes_nothing(start, qapp, tmp_path, monkeypatch):
+    """Finding 3: the crash may have come before the in-place check ever ran. "Keep" must not throw the working backup away
+    for an engine that does not pass it."""
+    from test_engine_setup import engine_files
+
+    def files(folder):  # (the check's own log is the one thing it writes)
+        return {name: data for name, data in engine_files(folder).items() if name != "self-check.log"}
+
+    crash_state(tmp_path)
+    before = (files(tmp_path / "engine"), files(tmp_path / "engine.old"))
+    assert len(before[0]) == 5 and len(before[1]) == 7
+    engine_only_check(monkeypatch, check_result=30)
+    monkeypatch.setattr(app, "_ask_switch_choice", lambda device, other: "keep")
+    assert run(qapp) == 0
+    window = start.window
+    assert window.blocked is True and start.worker_started.is_set() is False
+    assert window.notices[0].text == "The processor could not be used, so the new engine was not installed."
+    assert (files(tmp_path / "engine"), files(tmp_path / "engine.old")) == before
+    assert not (tmp_path / "settings.env").exists()
+
+
+def test_an_engine_that_is_missing_with_its_backup_whole_is_put_back_before_the_worker_starts(start, qapp, tmp_path,
+                                                                                               monkeypatch):
+    from test_engine_setup import make_old_engine, mark
+
+    make_old_engine(mark(tmp_path / "engine.old"), exe=b"OLD")
+    engine_only_check(monkeypatch)
+    monkeypatch.setattr(app, "_ask_switch_choice", lambda device, other: pytest.fail("nothing to choose between"))
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert (tmp_path / "engine" / "python" / "python.exe").read_bytes() == b"OLD" and not (tmp_path / "engine.old").exists()
+    assert start.window.blocked is False and not start.ctx.gate.paused
+
+
+def test_an_engine_path_with_no_name_is_a_settings_problem_and_the_window_still_opens(start, qapp, tmp_path):
+    (tmp_path / "settings.env").write_text("ENGINE_PATH=C:\\\n", encoding="utf-8")
+    assert run(qapp) == 0
+    window = start.window
+    assert window.blocked is True and start.worker_started.is_set() is False
+    [notice] = window.notices
+    assert notice.key == "check:settings" and "ENGINE_PATH that is not a folder with a name of its own" in notice.text

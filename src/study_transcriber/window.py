@@ -25,10 +25,12 @@ from PySide6.QtWidgets import (
 
 from study_transcriber import notices as notice_words
 from study_transcriber import progress, theme, ui
-from study_transcriber.commit import is_note_path
-from study_transcriber.line import Line
+from study_transcriber.commit import BackupState, is_note_path
+from study_transcriber.line import ENGINE_FAILURE, Line, folder_key
 from study_transcriber.notices import LastOpen, Notice, Recheck
+from study_transcriber.repo import note_path
 from study_transcriber.progress import ProgressBox, Reply
+from study_transcriber.switcher import DeviceSwitcher, SwitchRun
 from study_transcriber.tray import (
     CloseQuestion, Notifier, StillWorking, TrayIcon, Watcher, is_busy, status_line, tray_state,
 )
@@ -51,6 +53,9 @@ _TAG_POPUP_WIDTH = 220
 _AFTER_LINK = re.compile(r"\s*\S+\s+(.*)", re.DOTALL)
 _TAG_PART = re.compile(r"[^,\s]*\Z")
 _LIST_KEYS = ("needs", "waiting", "filed")  # the narrow tabs, in their order (Needs you first, as drawn)
+OTHER_FOLDER_TIP = "Filed in another transcripts folder"  # the tool's own words
+NOT_IN_FOLDER = "That note is not inside the transcripts folder, so it was not opened."
+_NO_BACKUP = BackupState("unknown")  # what a folder shows of the backup: nothing
 
 
 def _draw_tick(painter: QPainter, rect: QRectF, colour: str, stroke: float) -> None:
@@ -693,14 +698,29 @@ class MainWindow(QMainWindow):
                  tags: Callable[[], list[str]] = list, clock: Callable[[], float] = time.monotonic,
                  wall: Callable[[], float] = time.time, poll_ms: int = 250, last_open: LastOpen | None = None,
                  recheck: Callable[[], Recheck] | None = None,
-                 settings_screen: Callable[[], QWidget | None] | None = None) -> None:
+                 settings_screen: Callable[[], QWidget | None] | None = None, keep_as: str = "library",
+                 device_switcher: DeviceSwitcher | None = None,
+                 device_of: Callable[[], str] = lambda: "gpu") -> None:
         super().__init__()
         self._line = line
+        # Use the processor instead (a failed row whose engine could not be used, while the device is the graphics card):
+        # the switcher starts the switch on its own thread; ``device_of`` says which device the worker uses now. The switch the
+        # window follows on the reply line, and the link that asked for it (put back once the switch has worked).
+        self._switcher = device_switcher
+        self._device_of = device_of
+        self._switch_run: SwitchRun | None = None
+        self._switch_retry: int | None = None
+        self._switch_text = ""
         self._box = box
         self._blocked = blocked
         self._open_outside = open_outside
         self._home = home
         self._repo = repo
+        # The transcripts folder as a string to compare with what a filed row says it was filed in. Worked out here, once,
+        # and again when Check again finds another folder: never once for each row drawn.
+        self._repo_key = folder_key(repo) if repo is not None else None
+        # Kept in a plain folder: no backup exists, so its chip, its sentence, its notices and its "Try now" are not shown.
+        self._folder_mode = keep_as == "folder"
         # When the window was last opened (read and marked by the start-up), for the heading's counts.
         self._last_open = last_open if last_open is not None else LastOpen(None, "", wall())
         self._recheck = recheck  # Check again: the start-up checks once more (and the worker starts once fixed)
@@ -724,6 +744,8 @@ class MainWindow(QMainWindow):
         self._clock = clock
         self._wall = wall
         self._reply_note: Path | None = None
+        self._reply_rel: str | None = None  # its name in the transcripts folder, and the folder it was shown for
+        self._reply_folder: str | None = None
         self._reply_again: tuple[str, str] | None = None
         self._reply_again_file: str | None = None  # a refused dropped file: File it anyway adds the file again
         self._now_tip = ""
@@ -882,8 +904,11 @@ class MainWindow(QMainWindow):
         for notice in found.notices:
             self.notices.set(notice.key, notice)
         self._blocked = found.blocked
+        if found.keep_as is not None:
+            self._folder_mode = found.keep_as == "folder"
         if found.repo is not None and found.repo != self._repo:
             self._repo = found.repo
+            self._repo_key = folder_key(found.repo)
             self.obsidianButton.setVisible(True)
             self._filed.signature = None  # the rows' Open note buttons now have a repo to open notes in
             self._tags = sorted(set(self._tags) | set(self._tag_source()))
@@ -921,13 +946,19 @@ class MainWindow(QMainWindow):
             return
         self._stack.setCurrentIndex(0)
         self._stack.removeWidget(screen)
+        running = screen.running_switch() if hasattr(screen, "running_switch") else None
         screen.close()  # not only hidden: closing stops its timer and drops the checks it still has out
         screen.deleteLater()
-        if reply:
+        if running is not None:  # a switch the screen started goes on: the window says how it ends
+            self.adopt_switch(running)
+        elif reply:
             self.show_reply(Reply("plain", reply))
 
     def _backup_now(self) -> None:
-        """The backup's Try now (or Check again on a pause): the worker tries once the line is idle."""
+        """The backup's Try now (or Check again on a pause): the worker tries once the line is idle. A folder has no backup:
+        nothing is asked of the worker and nothing is said."""
+        if self._folder_mode:
+            return
         self._box.request_backup()
         busy = self._box.get() is not None or bool(self._line.snapshot().waiting)
         self.show_reply(Reply("plain", "The backup is tried once the line empties." if busy
@@ -1184,6 +1215,15 @@ class MainWindow(QMainWindow):
 
     def show_reply(self, reply: Reply) -> None:
         self._reply_note = reply.note
+        # What the reply's Open note will use: the folder as it is now and the note's name in it (None when the note is not
+        # in the transcripts folder at all). Only text is worked out here; no file is touched until the click.
+        self._reply_folder = self._repo_key
+        self._reply_rel = None
+        if reply.note is not None and self._repo is not None:
+            try:
+                self._reply_rel = reply.note.relative_to(self._repo).as_posix()
+            except ValueError:
+                pass
         self._reply_again = reply.again
         self._reply_again_file = reply.again_file
         ui.plain(self.replyLine, "› " + reply.text)
@@ -1302,8 +1342,15 @@ class MainWindow(QMainWindow):
             self.show_reply(Reply("bad", failure))
 
     def _open_note(self) -> None:
-        if self._reply_note is not None:
-            self._open(self._reply_note, "That note could not be opened.")
+        """The reply line's Open note. The reply may stay on screen long after the worker checked its path, and the folder
+        can change in between, so the click goes through the same checked opener as a Filed today row, with the folder and
+        the name the reply was shown for."""
+        if self._reply_note is None:
+            return
+        if self._reply_rel is None:  # not a note of the transcripts folder: nothing to open
+            self.show_reply(Reply("bad", NOT_IN_FOLDER))
+            return
+        self._open_filed_note(self._reply_rel, self._reply_folder)
 
     def _reply_action(self) -> None:
         """The reply line's button: File it anyway on a deleted video's refusal, else Open note."""
@@ -1340,15 +1387,72 @@ class MainWindow(QMainWindow):
     def _clear(self, id: int) -> None:
         self._act_on_row(id, progress.clear_reply)
 
+    # ---- the speech engine's device: Use the processor instead ----------------------------------------------------
+
+    def _offers_processor(self, item) -> bool:
+        """A failed row offers the processor when its own record says its last attempt failed because the engine could not be
+        used (never read from the words), that attempt ran on the graphics card, the engine runs on the graphics card now,
+        and there is a way to switch. The record is the row's, so a restart keeps it, a Retry clears it, and a failure of any
+        other kind replaces it."""
+        return (self._switcher is not None and self._device_of() == "gpu" and item.failure == ENGINE_FAILURE
+                and item.attempted_device == "gpu")
+
+    def _use_processor(self, id: int) -> None:
+        """Switch the engine to the processor and, once that has worked, put this one link back with its kept audio. A switch
+        that cannot begin (a link is running, or a switch is out) is said and nothing changes."""
+        if self._switcher is None:
+            return
+        run = self._switcher.start("cpu")
+        if run.done:  # refused at once, with its reason
+            self.show_reply(Reply("bad", run.result.message))
+            return
+        self.adopt_switch(run, id)
+
+    def adopt_switch(self, run: SwitchRun, retry_id: int | None = None) -> None:
+        """Follow ``run`` on the reply line until it ends. When it worked and ``retry_id`` is set, that link goes back into the
+        line once (its kept audio is reused: no new download)."""
+        self._switch_run, self._switch_retry, self._switch_text = run, retry_id, ""
+        self._poll_switch()
+
+    def _poll_switch(self) -> None:
+        run = self._switch_run
+        if run is None:
+            return
+        if not run.done:
+            text = run.text()
+            if text != self._switch_text:  # only a change is drawn
+                self._switch_text = text
+                self.show_reply(Reply("plain", text))
+            return
+        self._switch_run = None
+        retry_id, self._switch_retry = self._switch_retry, None
+        result = run.result
+        if not result.ok:
+            self.show_reply(Reply("bad", result.message))
+            return
+        words = result.message
+        if retry_id is not None:
+            words += " " + progress.retry_reply(self._line, retry_id).text  # (the requeue clears the record: used once)
+        self.show_reply(Reply("plain", words))
+        self._draw_lists()
+
     def _retry_all(self) -> None:
         self._answer(progress.retry_all_reply(self._line))
 
     def _clear_all(self) -> None:
         self._answer(progress.clear_all_reply(self._line))
 
-    def _open_filed_note(self, rel: str) -> None:
-        if self._repo is not None:
-            self._open(self._repo / rel, "That note could not be opened.")
+    def _open_filed_note(self, rel: str, folder: str | None = None) -> None:
+        """Open a stored note path. It reaches a file only through ``note_path`` (the shape, no link or junction, a real place
+        inside the folder); where that says no the person is told in plain words. A row filed in another transcripts folder
+        is not opened at all (its button is off; this is the same answer for any other way in)."""
+        if self._repo is None or (folder is not None and folder != self._repo_key):
+            return
+        path = note_path(self._repo, rel)
+        if path is None:
+            self.show_reply(Reply("bad", NOT_IN_FOLDER))
+            return
+        self._open(path, "That note could not be opened.")
 
     def _open_obsidian(self) -> None:
         if self._repo is not None:
@@ -1364,14 +1468,14 @@ class MainWindow(QMainWindow):
         """Show the notes a person deleted or changed by hand and the deleted list's state as notices, and take away the
         ones the worker's last good scan no longer finds. The other notices are not touched."""
         wanted: dict[str, Notice] = {}
-        found = self._box.hand_changes()
+        found = None if self._folder_mode else self._box.hand_changes()  # a folder has neither: nothing looks at git
         if found is not None:
             if found.deleted:
                 wanted["hand_deleted"] = notice_words.hand_deleted_notice(len(found.deleted))
             for rel, title in found.changed:
                 notice = notice_words.hand_changed_notice(rel, title)
                 wanted[notice.key] = notice
-        if self._box.deleted_list_problem():
+        if not self._folder_mode and self._box.deleted_list_problem():
             wanted["deleted_list"] = notice_words.deleted_list_notice()
         for key in self.notices.keys():
             if notice_words.is_hand_key(key) and key not in wanted:
@@ -1401,10 +1505,11 @@ class MainWindow(QMainWindow):
         replies = self._box.take_replies()
         if replies:  # the last one, but a refusal with its File it anyway is not lost to plain replies after it
             self.show_reply(next((r for r in reversed(replies) if r.again is not None), replies[-1]))
+        self._poll_switch()
         stuck = self._box.take_stuck()  # taken once: the board's notice and the tray both get it
         if stuck:
             self.notices.set("stuck", notice_words.stuck_notice())
-        backup = self._box.backup()
+        backup = self._backup_state()
         backup_notice = notice_words.backup_notice(backup, self._repo)
         if backup_notice is None:
             self.notices.clear("backup")
@@ -1415,6 +1520,10 @@ class MainWindow(QMainWindow):
         self._draw_lists()
         self._draw_since(backup)
         self._tray_poll(stuck)
+
+    def _backup_state(self) -> BackupState:
+        """What the worker last said of the backup; in a plain folder there is none, whatever the box holds."""
+        return _NO_BACKUP if self._folder_mode else self._box.backup()
 
     def _draw_since(self, backup) -> None:
         """The heading's counts (or, narrow, the counts line): filed since the last open, what needs you and what
@@ -1542,7 +1651,8 @@ class MainWindow(QMainWindow):
         shown = [(n, item.id, progress.row_title(item), progress.site_for(item),
                   progress.STEP_TAGS.get(item.step, ""), item.message,
                   item.step == "download" and item.file_path is None,  # Drop file… only on a link's download failure
-                  progress.file_note(item, now, snapshot.current)) for n, item in numbered]
+                  progress.file_note(item, now, snapshot.current),
+                  self._offers_processor(item)) for n, item in numbered]
         box.set_header(f"NEEDS YOU {len(shown)}", danger=bool(shown))
         _set_text(self._tabs["needs"], f"NEEDS YOU {len(shown)}")
         _set_property(self._tabs["needs"], "tone", "danger" if shown else "muted")
@@ -1559,7 +1669,7 @@ class MainWindow(QMainWindow):
         box.set_rows([self._needs_row(*each, slot) for each in shown], self._acted)
 
     def _needs_row(self, number: int, id: int, title_text: str, site_text: str, step_tag: str, reason_text: str,
-                   can_drop_file: bool, file_note_text: str, slot: int) -> QFrame:
+                   can_drop_file: bool, file_note_text: str, can_use_processor: bool, slot: int) -> QFrame:
         row = QFrame()
         row.setObjectName("needsRow")
         row.setProperty("rowKey", id)
@@ -1621,8 +1731,14 @@ class MainWindow(QMainWindow):
         clear = _outlined_button("clearButton", "Clear")
         clear.setAccessibleName(f"Clear number {number}")
         clear.clicked.connect(lambda _checked=False, id=id: self._clear(id))
-        for each in (retry, drop, clear):
-            buttons.addWidget(each)
+        use = None
+        if can_use_processor:  # made only for a row that offers it, so no other row gains a hidden button
+            use = _outlined_button("useProcessorButton", "Use the processor instead")
+            use.setAccessibleName(f"Use the processor instead for number {number}")
+            use.clicked.connect(lambda _checked=False, id=id: self._use_processor(id))
+        for each in (retry, use, drop, clear):
+            if each is not None:
+                buttons.addWidget(each)
         buttons.addStretch(1)
         right.addLayout(buttons)
         layout.addLayout(right, 1)
@@ -1639,8 +1755,8 @@ class MainWindow(QMainWindow):
             new = {tag for n in notes for tag in n.tags} - known
             if new:
                 self._tags = sorted(known | new)
-        shown = [(n.rel, n.title, progress.site_name(n.platform), tuple(n.tags), progress.age_text(now - n.filed_at))
-                 for n in notes]
+        shown = [(n.rel, n.title, progress.site_name(n.platform), tuple(n.tags), progress.age_text(now - n.filed_at),
+                  n.folder) for n in notes]
         box = self._filed
         box.set_header(f"FILED TODAY {len(shown)}")
         _set_text(self._tabs["filed"], f"FILED {len(shown)}")
@@ -1649,7 +1765,8 @@ class MainWindow(QMainWindow):
         box.signature = shown
         box.set_rows([self._filed_row(*each) for each in shown])
 
-    def _filed_row(self, rel: str, title_text: str, site: str, tags: tuple[str, ...], age: str) -> QFrame:
+    def _filed_row(self, rel: str, title_text: str, site: str, tags: tuple[str, ...], age: str,
+                   folder: str | None = None) -> QFrame:
         row = QFrame()
         row.setObjectName("filedRow")
         row.setProperty("rowKey", rel)
@@ -1676,7 +1793,10 @@ class MainWindow(QMainWindow):
         open_note.setAccessibleName(f"Open note: {title_text}")
         if self._repo is None:
             open_note.hide()  # nothing to open it in (and never ``setVisible(True)`` before it has a parent)
-        open_note.clicked.connect(lambda _checked=False, rel=rel: self._open_filed_note(rel))
+        elif folder is not None and folder != self._repo_key:
+            open_note.setEnabled(False)  # filed in a folder that is not the transcripts folder now: its path means nothing here
+            open_note.setToolTip(OTHER_FOLDER_TIP)
+        open_note.clicked.connect(lambda _checked=False, rel=rel, folder=folder: self._open_filed_note(rel, folder))
         layout.addWidget(open_note, 0, Qt.AlignmentFlag.AlignVCenter)
         return row
 
@@ -1713,7 +1833,7 @@ class MainWindow(QMainWindow):
         snapshot = self._line.snapshot()
         blocked = self._blocked
         tray.set_state(tray_state(snapshot, blocked), status_line(snapshot, self._box.get(), blocked))
-        events = self._watcher.update(snapshot, blocked, self._box.backup().state, self._clock(), self._wall(),
+        events = self._watcher.update(snapshot, blocked, self._backup_state().state, self._clock(), self._wall(),
                                       stuck)
         for event in events:
             if self._notifier.should_notify(event, self._window_active()):

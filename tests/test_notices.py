@@ -211,6 +211,19 @@ def test_a_run_that_could_not_be_stopped_is_recognised_by_its_own_words():
     assert not notices.is_unstoppable("No new data for 5 minutes, so the download was stopped.")
 
 
+def test_an_engine_for_the_other_device_is_a_notice_that_says_which_and_how_to_switch():
+    words = ("The speech engine is set up for the processor, but the settings use the graphics card. Switch it in "
+             "Settings, or run the engine setup again.")
+    [notice] = notices.startup_notices(None, [words], [], [])
+    assert notice.key == "check:engine:device" and notice.level == "ERROR"
+    assert (notice.title, notice.text) == ("The speech engine is for the other device", words)  # its own words, whole
+    assert any("Settings" in step and "switch" in step for step in notice.steps)
+    assert (notice.fix, notice.fix_label) == ("check_again", "Check again")
+    # every other speech engine problem keeps the setup notice
+    [plain] = notices.startup_notices(None, ["The speech engine is incomplete. Run the engine setup again."], [], [])
+    assert plain.key == "check:engine" and plain.title == "The speech engine needs setting up"
+
+
 def test_start_up_problems_have_titles_steps_and_check_again(tmp_path):
     found = notices.startup_notices(
         None, ["FFmpeg is not installed.", "FFprobe is not installed.", r"yt-dlp was not found at C:\tools\yt-dlp.exe.",
@@ -320,3 +333,20 @@ def test_the_hand_notice_keys_are_recognised_as_the_hand_ones():
     assert notices.is_hand_key("hand_deleted") and notices.is_hand_key("deleted_list")
     assert notices.is_hand_key("hand_changed:youtube/a.md")
     assert not any(notices.is_hand_key(k) for k in ("backup", "stuck", "info:0", "check:ffmpeg", "hand_changedx"))
+
+
+def test_a_drive_without_hard_links_is_a_titled_notice_with_a_fix():
+    from study_transcriber.repo import NO_HARD_LINKS
+
+    (found,) = notices.startup_notices(None, [NO_HARD_LINKS], [], [])
+    assert found.title == "The transcripts folder can't be used" and found.text == NO_HARD_LINKS
+    assert (found.fix, found.other) == ("check_again", "open_settings") and found.steps
+    assert any("main drive" in step for step in found.steps)
+
+
+def test_a_backup_count_that_could_not_be_read_is_a_notice_in_its_own_words():
+    """Task 22 fix round, finding 24: not "Can't reach GitHub", and not silence (the board must not say Backed up)."""
+    found = notices.backup_notice(BackupState("pending", 0, "count"), REPO)
+    assert found is not None and found.level == "WARN" and (found.fix_label, found.fix) == ("Try now", "backup_now")
+    assert "GitHub" not in found.text and "read" in found.text
+    assert notices.backup_chip(BackupState("pending", 0, "count")) == ("dot", "Backup pending", "Backup pending")

@@ -16,8 +16,8 @@ FAKE_ENGINE_MODE    ok (default)  prints a few progress lines and writes ``capti
                     badbytes      ``captions.srt`` is not UTF-8, exit 0
                     shapes        prints the lines of FAKE_ENGINE_LINES (JSON list of strings), then ``ok``
 FAKE_ENGINE_RECORD  a file; each call appends one JSON line: its arguments, working folder, the values of
-                    HF_HUB_OFFLINE, ORT_DISABLE_TELEMETRY and BUZZ_DISABLE_TELEMETRY (null when not set) and the
-                    first entry of PATH
+                    HF_HUB_OFFLINE, ORT_DISABLE_TELEMETRY, BUZZ_DISABLE_TELEMETRY and STUDY_TRANSCRIBER_DEVICE (null
+                    when not set) and the first entry of PATH
 FAKE_ENGINE_STARTED a file; created when the engine starts working (so a test knows it is running)
 FAKE_ENGINE_WAIT_FOR a file; the engine waits (up to 30 s) until it exists before it writes its captions
 """
@@ -42,7 +42,7 @@ def _record(argv: list[str]) -> None:
     if not log:
         return
     row = {"argv": argv, "cwd": os.getcwd(), "path_first": os.environ.get("PATH", "").split(os.pathsep)[0]}
-    for name in ("HF_HUB_OFFLINE", "ORT_DISABLE_TELEMETRY", "BUZZ_DISABLE_TELEMETRY"):
+    for name in ("HF_HUB_OFFLINE", "ORT_DISABLE_TELEMETRY", "BUZZ_DISABLE_TELEMETRY", "STUDY_TRANSCRIBER_DEVICE"):
         row[name] = os.environ.get(name)
     with open(log, "a", encoding="utf-8") as handle:
         handle.write(json.dumps(row) + "\n")

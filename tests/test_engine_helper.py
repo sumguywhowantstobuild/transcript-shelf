@@ -208,6 +208,7 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_ENGINE_ORDER_LOG", str(log))
     monkeypatch.setenv("HF_HUB_OFFLINE", "0")  # so the helper's own setting is what the test sees
     monkeypatch.setenv("ORT_DISABLE_TELEMETRY", "0")
+    monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", "gpu")  # the tool sets it on every run; a test changes it where it matters
     work = tmp_path / "engine-folder"
     work.mkdir()
     monkeypatch.chdir(work)
@@ -471,8 +472,11 @@ runpy.run_path(helper, run_name="__main__")
 """
 
 
-def run_helper(*args, fail=None):
+def run_helper(*args, fail=None, device="gpu"):
     env = {**os.environ}
+    env.pop("STUDY_TRANSCRIBER_DEVICE", None)
+    if device is not None:
+        env["STUDY_TRANSCRIBER_DEVICE"] = device
     if fail:
         env["FAKE_ENGINE_FAIL"] = fail
     return subprocess.run([sys.executable, "-I", "-c", LAUNCHER, str(MODULES), str(HELPER), *args],
@@ -491,3 +495,78 @@ def test_a_real_self_check_process_exits_30_on_an_engine_failure():
 def test_a_real_process_with_wrong_arguments_exits_2():
     result = run_helper("only-one")
     assert result.returncode == 2 and result.stderr.startswith("usage:")
+
+
+# -- the device (Task 22): the tool sets STUDY_TRANSCRIBER_DEVICE on every run ------------------------------------
+
+
+@pytest.mark.parametrize("value", [None, "", "GPU", "Cpu", "cuda", "tpu", "gpu ", " cpu", "gpu,cpu", "cpu\n", "0"])
+@pytest.mark.parametrize("argv", [None, ["--self-check"]], ids=["transcribe", "self-check"])
+def test_helper_device_from_environment_unset_exits_2(engine, monkeypatch, capsys, value, argv):
+    if value is None:
+        monkeypatch.delenv("STUDY_TRANSCRIBER_DEVICE")
+    else:
+        monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", value)
+    assert engine.run(argv) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.startswith("usage:") and captured.err.count("\n") == 1
+    assert engine.events() == []  # nothing of the engine was imported, no model loaded, no audio decoded
+    assert not (engine.out_dir / "captions.srt.part").exists() and not (engine.out_dir / "captions.srt").exists()
+
+
+@pytest.mark.parametrize("value", [None, "", "tpu", "GPU"])
+def test_a_real_process_without_a_valid_device_exits_2(value):
+    for args in (("--self-check",), ("talk.mp3", "out", "Claude Code.")):
+        result = run_helper(*args, device=value)
+        assert result.returncode == 2 and result.stderr.startswith("usage:"), args
+
+
+@pytest.mark.parametrize("cpus, threads", [(16, 8), (8, 4), (2, 1), (1, 1), (None, 1)])
+def test_helper_cpu_loads_int8_on_processor(engine, monkeypatch, cpus, threads):
+    """The processor's engine: ``device="cpu"``, ``compute_type="int8"``, half the processors, the same batched pipeline.
+    The engine is the fake one: only what the helper asks of it is looked at."""
+    monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", "cpu")
+    monkeypatch.setattr(os, "cpu_count", lambda: cpus)
+    assert engine.run() == 0
+    [model] = engine.calls("WhisperModel ")
+    assert Path(model.pop("path")) == Path.cwd() / "model"
+    assert model == {"device": "cpu", "compute_type": "int8", "cpu_threads": threads}
+    events = engine.events()
+    assert events.index("BatchedInferencePipeline") < events.index(next(e for e in events if e.startswith("transcribe ")))
+    [options] = engine.calls("transcribe ")
+    assert options == {"samples": 16000, "temperature": 0, "initial_prompt": "Claude Code.", "language": None,
+                       "no_speech_threshold": 0.4, "task": "transcribe", "word_timestamps": False}
+    assert (engine.out_dir / "captions.srt").is_file()
+
+
+def test_the_self_check_loads_the_model_on_the_device_the_tool_names(engine, monkeypatch):
+    monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", "cpu")
+    assert engine.run(["--self-check"]) == 0
+    assert engine.calls("WhisperModel ")[0]["device"] == "cpu" and engine.calls("WhisperModel ")[0]["compute_type"] == "int8"
+    assert "encode" in engine.events()  # the same real encode of one block, on the processor
+
+
+def test_the_graphics_card_loads_exactly_as_before(engine):
+    assert engine.run() == 0
+    [model] = engine.calls("WhisperModel ")
+    model.pop("path")
+    assert model["device"] == "cuda" and model["compute_type"] == "default" and set(model) == {
+        "device", "compute_type", "cpu_threads"}
+
+
+def test_a_failure_on_the_processor_is_still_exit_30_before_the_first_caption(engine, monkeypatch):
+    monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", "cpu")
+    monkeypatch.setenv("FAKE_ENGINE_FAIL", "model_load")
+    assert engine.run() == 30
+
+
+def test_dash_leading_word_list_still_accepted(engine, monkeypatch):
+    """The argument list is unchanged by the device variable: a word list that starts with a dash is words, not an option."""
+    for device in ("gpu", "cpu"):
+        monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", device)
+        assert parse_args(["a.mp3", "out", "-x"]).word_list == "-x"
+        assert engine.run(["talk.mp3", str(engine.out_dir), "--self-check"]) == 0
+        assert engine.calls("transcribe ")[-1]["initial_prompt"] == "--self-check"
+    assert parse_args(["--self-check"]).self_check is True
+    with pytest.raises(SystemExit):
+        parse_args(["a.mp3", "--out", "x"])  # the audio and the out folder are still never option-shaped

@@ -38,8 +38,8 @@ def tools_from(settings: Settings, which: Which = shutil.which) -> Tools:
 
 
 def check_tools(settings: Settings, which: Which = shutil.which) -> StartupReport:
-    """FFmpeg, FFprobe, yt-dlp and the speech engine must be found (the engine as its setup left it, by
-    ``engine_problem``); Deno only matters for YouTube."""
+    """FFmpeg, FFprobe, yt-dlp and the speech engine must be found (the engine as its setup left it and for the device
+    the settings name, by ``engine_problem``); Deno only matters for YouTube."""
     blocking: list[str] = []
     if not which("ffmpeg"):
         blocking.append("FFmpeg is not installed.")
@@ -47,7 +47,7 @@ def check_tools(settings: Settings, which: Which = shutil.which) -> StartupRepor
         blocking.append("FFprobe is not installed.")
     if not _found(settings.ytdlp, which):
         blocking.append(f"yt-dlp was not found at {settings.ytdlp}.")
-    problem = engine_problem(settings.engine)
+    problem = engine_problem(settings.engine, settings.engine_device)
     if problem is not None:
         blocking.append(problem)
     warnings = [] if which("deno") else ["YouTube links may fail: Deno is not installed"]
@@ -61,16 +61,22 @@ class Program:
     name: str
     where: str | None
     optional: bool = False
+    note: str = ""  # why it is only optional, in plain words, when there is a reason to say
+
+
+GIT_ONLY_FOR_A_LIBRARY = "needed for a study library"
 
 
 def programs_found(settings: Settings, which: Which = shutil.which) -> list[Program]:
     """Where each program the tool uses is, read the way the start checks read them (nothing is changed or created):
-    FFmpeg, FFprobe, yt-dlp, Git, Deno (only YouTube needs it) and the speech engine."""
+    FFmpeg, FFprobe, yt-dlp, Git, Deno (only YouTube needs it) and the speech engine. Git is a library's need only: with
+    the transcripts kept in a plain folder it is listed as optional, with the reason."""
     ytdlp = str(settings.ytdlp) if settings.ytdlp.is_file() else which(str(settings.ytdlp))
-    engine = str(settings.engine) if engine_problem(settings.engine) is None else None
-    return [Program("FFmpeg", which("ffmpeg")), Program("FFprobe", which("ffprobe")), Program("yt-dlp", ytdlp),
-            Program("Git", which("git")), Program("Deno", which("deno"), optional=True),
-            Program("Speech engine", engine)]
+    engine = str(settings.engine) if engine_problem(settings.engine, settings.engine_device) is None else None
+    folder = settings.keep_as == "folder"
+    git = Program("Git", which("git"), optional=folder, note=GIT_ONLY_FOR_A_LIBRARY if folder else "")
+    return [Program("FFmpeg", which("ffmpeg")), Program("FFprobe", which("ffprobe")), Program("yt-dlp", ytdlp), git,
+            Program("Deno", which("deno"), optional=True), Program("Speech engine", engine)]
 
 
 def _found(program: Path, which: Which) -> bool:

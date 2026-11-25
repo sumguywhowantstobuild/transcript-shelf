@@ -154,7 +154,7 @@ def test_commit_only_takes_outbox_notes(store, settings, repo):
     assert result == FlushResult([NOTE], [], None)
     assert last_commit_files(repo) == [NOTE]
     assert git(repo, "diff", "--cached", "--name-only").stdout.split() == ["session.md"]  # still staged, not committed
-    assert git(repo, "log", "-1", "--format=%s").stdout.strip() == "transcripts: file 1 videos"
+    assert git(repo, "log", "-1", "--format=%s").stdout.strip() == "transcripts: file 1 note"
     assert store.outbox_pending() == []
 
 
@@ -165,7 +165,7 @@ def test_one_commit_for_a_batch_and_the_message_counts_the_notes(store, settings
     assert result.committed == rels and result.refused is None and result.dropped == []
     assert commit_count(repo) == before + 1
     assert sorted(last_commit_files(repo)) == sorted(rels)
-    assert git(repo, "log", "-1", "--format=%s").stdout.strip() == "transcripts: file 3 videos"
+    assert git(repo, "log", "-1", "--format=%s").stdout.strip() == "transcripts: file 3 notes"
     assert store.outbox_pending() == []
 
 
@@ -179,7 +179,7 @@ def test_git_runs_as_argument_lists_with_the_notes_after_dashes(store, settings,
     (commit_call,) = spy.commands("commit")
     assert add[:3] == ["git", "-C", str(repo)] and add[3:] == ["add", "--", *rels]
     assert commit_call[:3] == ["git", "-C", str(repo)]
-    assert commit_call[3:] == ["commit", "--only", "-m", "transcripts: file 2 videos", "--", *rels]
+    assert commit_call[3:] == ["commit", "--only", "-m", "transcripts: file 2 notes", "--", *rels]
     for cmd, _ in spy.calls:
         assert not {"pull", "fetch", "push", "--force", "-f"} & set(cmd)
 
@@ -225,23 +225,100 @@ def test_rebase_in_progress_refused(store, settings, repo, marker, kind):
     assert flush_outbox(store, settings).committed == [NOTE]
 
 
-def test_a_refused_commit_keeps_the_rows(store, settings, repo):
+def test_the_commit_message_names_the_count_in_plain_words(store, settings, repo):
+    assert [commit_message(store, settings, repo, [NOTE]), commit_message(store, settings, repo, [OTHER, THIRD])] == [
+        "transcripts: file 1 note", "transcripts: file 2 notes"]
+
+
+def commit_message(store, settings, repo, rels) -> str:
+    for rel in rels:
+        file_note(store, repo, rel)
+    assert flush_outbox(store, settings).committed == rels
+    return git(repo, "log", "-1", "--format=%s").stdout.strip()
+
+
+def test_a_refused_commit_keeps_the_rows_and_shows_only_fixed_words(store, settings, repo):
     file_note(store, repo)
-    refuse = Spy(lambda cmd, kw: Result(1, "", "error: pre-commit hook said no\nsecond line") if "commit" in cmd else None)
+    hook_words = "error: pre-commit hook said no (C:\\Users\\someone\\secret-token-1234)"
+    refuse = Spy(lambda cmd, kw: Result(1, "", hook_words + "\nsecond line") if "commit" in cmd else None)
     result = flush_outbox(store, settings, git=refuse)
-    assert result.committed == [] and result.refused == "commit: commit failed: error: pre-commit hook said no"
+    assert result.committed == [] and result.refused == COMMIT_REFUSED
+    assert "hook" not in result.refused and "secret" not in result.refused and "second line" not in result.refused
     assert len(store.outbox_pending()) == 1
+
+
+COMMIT_REFUSED = "commit: git did not accept the commit, so the notes are kept and tried again after the next batch."
+
+
+def test_git_own_words_about_a_refused_commit_go_to_the_log_only(store, settings, repo):
+    file_note(store, repo)
+    refuse = Spy(lambda cmd, kw: Result(1, "out words", "error: pre-commit hook said no\nsecond line")
+                 if "commit" in cmd else None)
+    flush_outbox(store, settings, git=refuse)
+    log = settings.home / "commit-failure.log"
+    text = log.read_text(encoding="utf-8")
+    assert "pre-commit hook said no" in text and "second line" in text and "out words" in text
+    flush_outbox(store, settings, git=Spy(lambda cmd, kw: Result(1, "", "a newer refusal") if "commit" in cmd else None))
+    assert "a newer refusal" in log.read_text(encoding="utf-8") and "pre-commit" not in log.read_text(encoding="utf-8")
+
+
+def test_the_log_is_cut_short_and_a_log_that_cannot_be_written_never_stops_the_commit_step(store, settings, repo,
+                                                                                          monkeypatch):
+    file_note(store, repo)
+    huge = Spy(lambda cmd, kw: Result(1, "", "x" * 500_000) if "commit" in cmd else None)
+    flush_outbox(store, settings, git=huge)
+    assert 0 < (settings.home / "commit-failure.log").stat().st_size < 20_000
+    (settings.home / "commit-failure.log").unlink()
+    (settings.home / "commit-failure.log").mkdir()  # a folder in the way: the log cannot be written
+    result = flush_outbox(store, settings, git=huge)
+    assert result.refused == COMMIT_REFUSED and len(store.outbox_pending()) == 1
+
+
+def test_a_state_problem_shows_no_raw_git_words(store, settings, repo):
+    file_note(store, repo)
+    raw = Spy(lambda cmd, kw: Result(128, "", "fatal: not a git repository (secret-path-9)") if "rev-parse" in cmd else None)
+    result = flush_outbox(store, settings, git=raw)
+    assert result.refused == "commit: git could not read the transcripts repo. The notes are kept."
+    assert "secret-path" in (settings.home / "commit-failure.log").read_text(encoding="utf-8")
 
 
 def test_git_that_cannot_run_refuses_and_keeps_the_rows(store, settings, repo):
     file_note(store, repo)
 
     def broken(cmd, **kwargs):
-        raise FileNotFoundError("git")
+        raise FileNotFoundError("git (the system cannot find C:\\hidden\\path)")
 
     result = flush_outbox(store, settings, git=broken)
-    assert result.refused and result.refused.startswith("commit: ") and "git" in result.refused
+    assert result.refused == "commit: git could not be run. The notes are kept."
+    assert "hidden" not in result.refused
     assert len(store.outbox_pending()) == 1
+
+
+def test_an_outbox_row_reaches_a_file_only_through_note_path(store, settings, repo, tmp_path):
+    """A platform folder that is a link inside the repo is no place for a note the tool commits: the row is dropped
+    unread, not followed."""
+    from test_repo import make_dir_link
+
+    real = repo / "kept"
+    real.mkdir()
+    (real / "x.md").write_text("a note behind a link\n", encoding="utf-8")
+    make_dir_link(repo / "youtube", real)
+    store.outbox_add("youtube/x.md", hashlib.sha256((real / "x.md").read_bytes()).hexdigest())
+    spy = Spy()
+    result = flush_outbox(store, settings, git=spy)
+    assert result.committed == [] and result.dropped == [("youtube/x.md", "only notes and the deleted list are committed")]
+    assert spy.commands("add") == [] and store.outbox_pending() == []
+
+
+def test_hand_changes_never_look_at_a_note_behind_a_link(repo, tmp_path):
+    from test_repo import make_dir_link
+
+    real = repo / "kept"
+    real.mkdir()
+    (real / "x.md").write_text("---\ntitle: Behind a link\n---\n", encoding="utf-8")
+    make_dir_link(repo / "youtube", real)
+    fake = Spy(lambda cmd, kw: Result(0, "?? youtube/x.md\0", "") if "status" in cmd else None)
+    assert commit.hand_changes(repo, git=fake) == commit.HandChanges((), (), None)  # not reported, not opened
 
 
 def test_git_that_hangs_on_the_commit_refuses_and_keeps_the_rows(store, settings, repo):
@@ -382,7 +459,8 @@ def test_push_sends_exactly_origin_main_without_prompts_and_with_the_limit(pushi
     spy = Spy()
     push_backup(pushing, git=spy)
     (push,) = spy.commands("push")
-    assert push == ["git", "-C", str(repo), "push", "--", pushing.transcripts_remote, "main"]  # the address, not "origin"
+    sha = git(repo, "rev-parse", "refs/heads/main").stdout.strip()  # the commit itself, not the moving branch name
+    assert push == ["git", "-C", str(repo), "push", "--", pushing.transcripts_remote, f"{sha}:refs/heads/main"]
     kwargs = next(kw for cmd, kw in spy.calls if "push" in cmd)
     assert kwargs["timeout"] == 60 and kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
     assert kwargs["env"]["GCM_INTERACTIVE"] == "never"
@@ -590,3 +668,155 @@ def test_every_git_call_takes_no_optional_lock(tmp_path):
     commit._git(git, tmp_path, ["rev-parse", "HEAD"], 5, extra_env={"GIT_EDITOR": "true"})
     assert all(env["GIT_OPTIONAL_LOCKS"] == "0" for env in seen)
     assert seen[-1]["GIT_EDITOR"] == "true" and seen[-1]["GIT_TERMINAL_PROMPT"] == "0"
+
+
+# -- Task 22 (parked finding R2-2): backup status credited to the wrong commit or repository ------------------
+
+
+def test_a_replacement_backup_that_is_empty_gets_everything(pushing, remote, repo, tmp_path):
+    """``origin/main`` is the old backup's record: a new address must not inherit it and call the empty destination up
+    to date."""
+    from dataclasses import replace
+
+    assert push_backup(pushing).state == "pushed" and push_backup(pushing) == PushResult("nothing", 0, "")
+    fresh = make_bare(tmp_path / "replacement.git")
+    git(repo, "remote", "set-url", "origin", str(fresh))
+    result = push_backup(replace(pushing, transcripts_remote=str(fresh)))
+    assert result.state == "pushed"
+    assert git(fresh, "rev-parse", "main").stdout == git(repo, "rev-parse", "main").stdout  # it got the notes
+    assert push_backup(replace(pushing, transcripts_remote=str(fresh))) == PushResult("nothing", 0, "")
+
+
+def test_a_replacement_that_already_holds_the_history_is_established_without_a_push(pushing, remote, repo, tmp_path):
+    from dataclasses import replace
+
+    assert push_backup(pushing).state == "pushed"
+    has_it = make_bare(tmp_path / "already.git")
+    git(repo, "push", "-q", str(has_it), "main")
+    git(repo, "remote", "set-url", "origin", str(has_it))
+    spy = Spy()
+    assert push_backup(replace(pushing, transcripts_remote=str(has_it)), git=spy) == PushResult("nothing", 0, "")
+    assert spy.commands("push") == []  # what it holds was read (ls-remote), nothing was sent
+
+
+def test_a_replacement_that_is_behind_gets_only_what_it_lacks(store, pushing, remote, repo, tmp_path):
+    from dataclasses import replace
+
+    behind = make_bare(tmp_path / "behind.git")
+    git(repo, "push", "-q", str(behind), "main")  # has the first commit only
+    file_note(store, repo)
+    assert flush_outbox(store, pushing).committed == [NOTE]
+    git(repo, "remote", "set-url", "origin", str(behind))
+    spy = Spy()
+    result = push_backup(replace(pushing, transcripts_remote=str(behind)), git=spy)
+    assert result.state == "pushed"
+    assert git(behind, "rev-parse", "main").stdout == git(repo, "rev-parse", "main").stdout
+
+
+def test_a_commit_made_while_the_push_runs_is_not_credited_as_backed_up(pushing, remote, repo):
+    def during_the_push(cmd, kwargs):
+        if cmd[3:4] == ["push"]:
+            sent = run(cmd, **kwargs)  # the push has picked what it sends...
+            (repo / "session.md").write_text("another session's commit\n", encoding="utf-8")
+            git(repo, "add", "--", "session.md")
+            git(repo, "commit", "-q", "-m", "made during the push")  # ...and a session commits right after
+            return sent
+        return None
+
+    before = git(repo, "rev-parse", "main").stdout
+    first = push_backup(pushing, git=Spy(during_the_push))
+    assert first.state == "pushed" and first.ahead == 1  # one commit is still not on the backup
+    assert git(remote, "rev-parse", "main").stdout == before
+    second = push_backup(pushing)
+    assert second.state == "pushed" and second.ahead == 0
+    assert git(remote, "rev-parse", "main").stdout == git(repo, "rev-parse", "main").stdout  # it goes at the next push
+
+
+def test_the_record_of_what_was_sent_is_kept_per_address(pushing, remote, repo):
+    assert push_backup(pushing).state == "pushed"
+    ref = commit.pushed_ref(pushing.transcripts_remote)
+    assert git(repo, "rev-parse", ref).stdout == git(repo, "rev-parse", "main").stdout
+    assert commit.pushed_ref("https://github.com/someone/other.git") != ref
+    assert git(repo, "rev-parse", "refs/remotes/origin/main").stdout == git(repo, "rev-parse", "main").stdout
+
+
+# -- Task 22 fix round: findings 10, 23 and 24 ------------------------------------------------------------------------
+
+
+def test_the_push_sends_the_commit_it_captured_even_if_main_moves_before_git_reads_it(store, pushing, remote, repo):
+    """Finding 23: the push names the captured commit, so what is sent, the private ref and ``origin/main`` all describe the
+    same commit, whenever the branch moves."""
+    file_note(store, repo)
+    assert flush_outbox(store, pushing).committed == [NOTE]
+    captured = git(repo, "rev-parse", "main").stdout.strip()
+
+    def main_moves_first(cmd, kwargs):
+        if cmd[3:4] == ["push"]:  # a session commits after the commit was captured and before git resolves anything
+            (repo / "session.md").write_text("another session's commit\n", encoding="utf-8")
+            git(repo, "add", "--", "session.md")
+            git(repo, "commit", "-q", "-m", "made just before the push")
+        return None
+
+    spy = Spy(main_moves_first)
+    result = push_backup(pushing, git=spy)
+    (push,) = spy.commands("push")
+    assert push[-1] == f"{captured}:refs/heads/main"
+    assert git(remote, "rev-parse", "main").stdout.strip() == captured
+    assert git(repo, "rev-parse", commit.pushed_ref(pushing.transcripts_remote)).stdout.strip() == captured
+    assert git(repo, "rev-parse", "refs/remotes/origin/main").stdout.strip() == captured
+    assert result.state == "pushed" and result.ahead == 1  # the session's commit still waits, and is counted as waiting
+
+
+def test_a_failed_count_is_pending_never_backed_up(store, pushing, remote, repo):
+    """Finding 24: ``rev-list`` failing, timing out or answering nonsense is not "nothing to send"."""
+    file_note(store, repo)
+    assert flush_outbox(store, pushing).committed == [NOTE]
+    for answer in (Result(128, "", "fatal: bad object"), Result(-1, "", "", True), Result(0, "not a number\n", ""),
+                   Result(0, "", "")):
+        spy = Spy(lambda cmd, kw, answer=answer: answer if "rev-list" in cmd else None)
+        result = push_backup(pushing, git=spy)
+        assert (result.state, result.reason) == ("pending", "count"), answer
+        assert spy.commands("push") == []
+    assert git(remote, "rev-parse", "--verify", "--quiet", "main", check=False).returncode != 0  # nothing was sent
+
+
+def test_a_verified_empty_history_is_still_nothing_and_a_clean_count_of_zero_too(pushing, remote, repo):
+    assert push_backup(pushing).state == "pushed"
+    assert push_backup(pushing) == PushResult("nothing", 0, "")  # counted, and zero
+    unborn = repo.parent / "unborn"
+    unborn.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(unborn)], check=True, capture_output=True)
+    git(unborn, "remote", "add", "origin", str(remote))
+    from dataclasses import replace
+
+    assert push_backup(replace(pushing, transcripts=unborn)) == PushResult("nothing", 0, "")  # no main yet: verified empty
+
+
+def test_a_count_that_fails_after_a_push_is_not_called_backed_up(store, pushing, remote, repo):
+    file_note(store, repo)
+    assert flush_outbox(store, pushing).committed == [NOTE]
+    spy = Spy(lambda cmd, kw: Result(128, "", "fatal")
+              if "rev-list" in cmd and any("refs/study-transcriber/pushed" in part for part in cmd) else None)
+    first = push_backup(pushing, git=spy)  # counted by "main" before the push, by the record after it: that count fails
+    assert (first.state, first.reason) == ("pending", "count")  # what is left was not established
+    assert git(remote, "rev-parse", "main").stdout == git(repo, "rev-parse", "main").stdout  # (the push itself worked)
+
+
+def test_a_backup_cleared_while_the_remote_is_being_read_is_not_sent(store, pushing, remote, repo):
+    """Finding 10: the live address is looked at again right before the push, and an attempt that is no longer wanted is
+    abandoned."""
+    file_note(store, repo)
+    assert flush_outbox(store, pushing).committed == [NOTE]
+    wanted = {"yes": True}
+
+    def cleared_during_the_lookup(cmd, kwargs):
+        if "ls-remote" in cmd:
+            wanted["yes"] = False  # Save with the address emptied, while the first-time lookup is out
+        return None
+
+    spy = Spy(cleared_during_the_lookup)
+    result = push_backup(pushing, git=spy, still_wanted=lambda: wanted["yes"])
+    assert spy.commands("push") == [] and result.state == "pending"
+    assert git(remote, "rev-parse", "--verify", "--quiet", "main", check=False).returncode != 0
+    wanted["yes"] = True
+    assert push_backup(pushing, still_wanted=lambda: wanted["yes"]).state == "pushed"  # a wanted attempt still goes

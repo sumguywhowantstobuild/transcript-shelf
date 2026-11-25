@@ -310,6 +310,68 @@ def test_transcribe_view_fraction_stops_at_one():
     assert view.percent == "99%"  # floor, never rounded up to a finished-looking 100%
 
 
+def test_progress_line_names_the_device():
+    """The step's name carries the device for the whole step (design 2026-11-20, section 4): before the first caption and
+    after it; ``at … of …`` is kept. Without a device the words are the old ones."""
+    info = ("A talk", "YouTube")
+    on_cpu = now_view(Progress("transcribe", 0.0, 886, None, 563.4, 886.9, device="cpu"), info, 43.0, False)
+    assert on_cpu == NowView(1, "transcribe on the processor · 0:43", "YouTube", "A talk", "at 9:23 of 14:46", on_cpu.fraction,
+                             "63%", CHIPS)
+    on_gpu = now_view(Progress("transcribe", 0.0, 886, None, 563.4, 886.9, device="gpu"), info, 43.0, False)
+    assert on_gpu.elapsed == "transcribe on the graphics card · 0:43" and on_gpu.detail == "at 9:23 of 14:46"
+    ready = now_view(Progress("transcribe", 0.0, 886, device="cpu"), info, 43.0, False)
+    assert ready.elapsed == "transcribe on the processor · 0:43" and ready.detail == "getting ready"
+    assert now_view(Progress("transcribe", 0.0, 886), info, 43.0, False).elapsed == "transcribe · 0:43"
+
+
+@pytest.mark.parametrize("step", ["download", "check", "write", "details"])
+def test_only_the_transcribe_step_names_a_device(step):
+    view = now_view(Progress(step, 0.0, 100, device="cpu"), ("T", "X"), 5.0, False)
+    assert "processor" not in view.elapsed and "graphics" not in view.elapsed
+
+
+def test_file_route_names_the_device_on_its_transcribe_step_only():
+    on_cpu = now_view(Progress("transcribe", 10.0, 100, None, 25.0, 100.0, route="file", device="cpu"), ("T", "X"), 13.0,
+                      False)
+    assert on_cpu.elapsed == "transcribe on the processor · 0:03" and on_cpu.detail == "at 0:25 of 1:40"
+    details = now_view(Progress("details", 10.0, None, route="file", device="cpu"), ("", ""), 12.0, False)
+    assert details.elapsed == "transcribe · 0:02"  # the link's details are not the engine
+
+
+def test_the_step_reporter_puts_the_links_device_on_its_transcribe_step():
+    box = ProgressBox()
+    assert box.device() is None
+    report = step_reporter(box, FakeClock(5.0))
+    report("download", 84)
+    assert box.get().device is None
+    box.set_device("cpu")  # the worker says it as the link starts, before its first step
+    report("download", 84)
+    assert box.get().device is None  # only the engine step names it
+    report("transcribe", 84)
+    assert box.get() == Progress("transcribe", 5.0, 84, device="cpu")
+    box.set_device("gpu")
+    report("transcribe", 84)
+    assert box.get().device == "gpu"
+    report("check", 84)
+    assert box.get().device is None
+
+
+def test_a_file_links_transcribe_step_carries_the_device_too():
+    box = ProgressBox()
+    box.set_device("cpu")
+    report = step_reporter(box, FakeClock(1.0))
+    report("file", None)
+    assert box.get().device == "cpu" and box.get().route == "file"  # shown as TRANSCRIBE from the first moment
+    report("transcribe", 100)
+    assert box.get().device == "cpu"
+
+
+def test_the_box_keeps_no_memory_of_which_rows_failed_on_the_engine():
+    """Finding 14: that is the row's own record now (it survives a restart); a set of ids in the box could not."""
+    box = ProgressBox()
+    assert not hasattr(box, "mark_engine_failure") and not hasattr(box, "engine_failures")
+
+
 @pytest.mark.parametrize("step", ["check", "write", "something-else"])
 def test_file_chip_view(step):
     view = now_view(Progress(step, 5.0, None), ("T", "X"), 70.0, False)

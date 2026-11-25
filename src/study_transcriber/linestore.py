@@ -13,7 +13,9 @@ back in the line (retry) gets a new one, which sends it to the back.
 The file's version is ``PRAGMA user_version`` (``SCHEMA_VERSION``). A file made before the version existed (0) is
 migrated in one ``BEGIN IMMEDIATE`` transaction, so a step that fails changes nothing; a file from a newer tool
 raises ``NewerFile`` before anything is written and is never moved. The tables beside the line are not part of it:
-``outbox`` (notes written and not yet committed), ``filed`` (notes filed, kept 30 days for the Filed today list),
+``outbox`` (notes written and not yet committed), ``filed`` (notes filed, kept 30 days for the Filed today list, each with
+the transcripts folder it was filed in: version 3, stamped once at the upgrade; a failed link also keeps what failed and on which
+device: version 4, a step of its own so a file already at version 3 gets the columns),
 ``inbox_receipts`` (Task 14) and ``meta`` (text values by key). ``recover`` and ``remove_done`` never touch them.
 
 A file SQLite cannot read (not a database, or corrupt pages) is moved aside by
@@ -31,14 +33,14 @@ from datetime import datetime
 from pathlib import Path
 
 from study_transcriber.cleanup import remove_run
-from study_transcriber.line import FAILED, IN_PROGRESS, WAITING, FiledNote, Item, Snapshot, day_bounds
+from study_transcriber.line import FAILED, IN_PROGRESS, WAITING, FiledNote, Item, Snapshot, day_bounds, folder_key
 
 DONE = "done"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 FILED_KEPT_SECONDS = 30 * 24 * 60 * 60
 _TIMEOUT_SECONDS = 10.0
 _COLUMNS = ("id, url, topic, state, step, message, run_dir, audio, attempts, interrupted, "
-            "source, file_path, file_id, again, title, platform")
+            "source, file_path, file_id, again, title, platform, failure, attempted_device")
 _DAMAGE_CODES = (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
 
 # The line as it was at version 1 (every file before Task 7) and the columns version 2 adds, in the order a migrated
@@ -66,6 +68,12 @@ _NEW_LINK_COLUMNS = (
     ("title", "TEXT NOT NULL DEFAULT ''"),
     ("platform", "TEXT NOT NULL DEFAULT ''"),
 )
+# Version 4: what the last failure was, and the device it ran on. A separate step, because files at version 3 already exist
+# (the build before these columns left them), and ``_prepare`` returns early at a version it knows.
+_V4_LINK_COLUMNS = (
+    ("failure", "TEXT NOT NULL DEFAULT ''"),
+    ("attempted_device", "TEXT NOT NULL DEFAULT ''"),
+)
 
 # Notes written and not yet committed: the path inside the transcripts repo and the SHA-256 of the bytes written.
 # Not part of the line: ``recover`` and ``remove_done`` never touch it, so rows survive a restart.
@@ -90,9 +98,13 @@ CREATE TABLE IF NOT EXISTS filed (
     title    TEXT NOT NULL,
     platform TEXT NOT NULL,
     tags     TEXT NOT NULL,
-    filed_at REAL NOT NULL
+    filed_at REAL NOT NULL,
+    folder   TEXT
 )
 """
+# Version 3 adds the folder a note was filed in (``line.folder_key``). A file at version 2 gets the column, and its rows are
+# stamped once, in the same transaction, with the transcripts folder in force at that start.
+_NEW_FILED_COLUMNS = (("folder", "TEXT"),)
 _META_SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -115,9 +127,12 @@ def _is_damage(exc: sqlite3.DatabaseError) -> bool:
 
 
 class LineStore:
-    def __init__(self, path: Path, timeout: float = _TIMEOUT_SECONDS) -> None:
+    def __init__(self, path: Path, timeout: float = _TIMEOUT_SECONDS, folder: Path | None = None) -> None:
+        """``folder`` is the transcripts folder now in force: the upgrade from a file older than version 3 stamps the notes it
+        already holds with it (None when the settings could not be read: those rows then stay without a folder)."""
         self._path = Path(path)
         self._timeout = timeout
+        self._folder = folder
         self._local = threading.local()
         self._lock = threading.Lock()
         self._conns: list[sqlite3.Connection] = []
@@ -198,11 +213,17 @@ class LineStore:
                 if has_links.fetchone() is None:
                     conn.execute(_LINKS_SCHEMA)
                 have = {row[1] for row in conn.execute("PRAGMA table_info(links)")}
-                for name, definition in _NEW_LINK_COLUMNS:
+                for name, definition in (*_NEW_LINK_COLUMNS, *_V4_LINK_COLUMNS):  # (each only if it is not there yet)
                     if name not in have:
                         conn.execute(f"ALTER TABLE links ADD COLUMN {name} {definition}")
                 for schema in (_OUTBOX_SCHEMA, _RECEIPTS_SCHEMA, _FILED_SCHEMA, _META_SCHEMA):
                     conn.execute(schema)
+                have = {row[1] for row in conn.execute("PRAGMA table_info(filed)")}
+                for name, definition in _NEW_FILED_COLUMNS:
+                    if name not in have:
+                        conn.execute(f"ALTER TABLE filed ADD COLUMN {name} {definition}")
+                if version < 3 and self._folder is not None:  # once: the version is raised in this same transaction
+                    conn.execute("UPDATE filed SET folder = ? WHERE folder IS NULL", (folder_key(self._folder),))
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         except BaseException:
             if conn.in_transaction:
@@ -271,12 +292,15 @@ class LineStore:
         with self._write() as c:
             c.execute("UPDATE links SET state = ? WHERE id = ?", (DONE, id))
             if filed is not None:
-                c.execute("INSERT INTO filed (rel, title, platform, tags, filed_at) VALUES (?, ?, ?, ?, ?)",
-                          (filed.rel, filed.title, filed.platform, json.dumps(list(filed.tags)), filed.filed_at))
+                c.execute("INSERT INTO filed (rel, title, platform, tags, filed_at, folder) VALUES (?, ?, ?, ?, ?, ?)",
+                          (filed.rel, filed.title, filed.platform, json.dumps(list(filed.tags)), filed.filed_at,
+                           filed.folder))
 
-    def fail(self, id: int, step: str, message: str) -> None:
+    def fail(self, id: int, step: str, message: str, failure: str = "", device: str = "") -> None:
+        """The failure is stored with its kind and the device it ran on, in the same statement; each new one replaces them."""
         with self._write() as c:
-            c.execute("UPDATE links SET state = ?, step = ?, message = ? WHERE id = ?", (FAILED, step, message, id))
+            c.execute("UPDATE links SET state = ?, step = ?, message = ?, failure = ?, attempted_device = ? WHERE id = ?",
+                      (FAILED, step, message, failure, device, id))
 
     def set_run_dir(self, id: int, path: str) -> None:
         with self._write() as c:
@@ -361,11 +385,11 @@ class LineStore:
     def filed_today(self, now: float | None = None) -> list[FiledNote]:
         """The notes filed on the local calendar day of ``now`` (default: the present), newest first."""
         start, end = day_bounds(now)
-        rows = self._conn().execute("SELECT rel, title, platform, tags, filed_at FROM filed "
+        rows = self._conn().execute("SELECT rel, title, platform, tags, filed_at, folder FROM filed "
                                     "WHERE filed_at >= ? AND filed_at < ? ORDER BY filed_at DESC, rowid DESC",
                                     (start, end)).fetchall()
-        return [FiledNote(rel, title, platform, tuple(json.loads(tags)), filed_at)
-                for rel, title, platform, tags, filed_at in rows]
+        return [FiledNote(rel, title, platform, tuple(json.loads(tags)), filed_at, folder)
+                for rel, title, platform, tags, filed_at, folder in rows]
 
     def filed_since(self, at: float) -> int:
         return self._conn().execute("SELECT count(*) FROM filed WHERE filed_at >= ?", (at,)).fetchone()[0]
@@ -413,8 +437,8 @@ class LineStore:
             for id, interrupted in c.execute("SELECT id, interrupted FROM links WHERE state = ? ORDER BY id",
                                              (IN_PROGRESS,)).fetchall():
                 if interrupted >= 1:
-                    c.execute("UPDATE links SET state = ?, message = ? WHERE id = ?",
-                              (FAILED, "stopped twice while working on it", id))
+                    c.execute("UPDATE links SET state = ?, message = ?, failure = '', attempted_device = '' "
+                              "WHERE id = ?", (FAILED, "stopped twice while working on it", id))
                     gave_up += 1
                 else:
                     c.execute("UPDATE links SET state = ?, step = '', interrupted = interrupted + 1 WHERE id = ?",
@@ -438,21 +462,23 @@ class LineStore:
     def _requeue(self, c: sqlite3.Connection, ids: list[int]) -> None:
         """Put failed links at the back of the line, in order; they keep their audio and attempts."""
         for id in ids:
-            c.execute("UPDATE links SET state = ?, step = '', message = '', interrupted = 0, added_at = ? "
-                      "WHERE id = ?", (WAITING, self._stamp(c), id))
+            c.execute("UPDATE links SET state = ?, step = '', message = '', interrupted = 0, failure = '', "
+                      "attempted_device = '', added_at = ? WHERE id = ?", (WAITING, self._stamp(c), id))
 
 
-def open_line(path: Path, timeout: float = _TIMEOUT_SECONDS) -> tuple[LineStore, str | None]:
+def open_line(path: Path, timeout: float = _TIMEOUT_SECONDS,
+              folder: Path | None = None) -> tuple[LineStore, str | None]:
     """Open the stored line for a new start. A damaged file is moved aside (with its -wal and
     -shm files) and a new empty line is started; the message says so. Finished links from the
-    last run are cleared, so ``Snapshot.done`` counts from this start."""
+    last run are cleared, so ``Snapshot.done`` counts from this start. ``folder`` is the transcripts folder in force,
+    for the upgrade of an older file (see ``LineStore``)."""
     path = Path(path)
     message = None
     try:
-        store = LineStore(path, timeout)
+        store = LineStore(path, timeout, folder)
     except DamagedFile:
         aside = _move_aside(path)
-        store = LineStore(path, timeout)
+        store = LineStore(path, timeout, folder)
         message = (f"The saved line could not be read, so it was moved to {aside.name} "
                    "and a new empty line was started.")
     store.remove_done()

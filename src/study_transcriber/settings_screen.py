@@ -16,11 +16,24 @@ The theme is applied at Save without a restart. So are the words and the backup 
 it sends anything to it (a cleared one stops the backup at once). The transcripts folder, the inbox and the expiry date
 are used the next time Transcriber opens.
 
-The laptop key is kept for the inbox the settings already name, and only if that name is still the one on screen when the
-check ends: a key checked for another name can never replace the working one. The check needs a private inbox and a key
-that can read its issues.
+The laptop key is kept for the inbox the settings already name, and only if that name is still the saved one and still the
+one on screen when the check ends: a key checked for another name can never replace the working one. The saved name lives in
+one ``_InboxGuard`` that the window owns and every Settings screen it opens shares (a Save in any screen changes it), and a
+screen that closes drops its own check, so a check left running when Settings was closed cannot store a key after another
+screen has saved a different inbox. The check needs a private inbox and a key that can read its issues.
+
+With the transcripts kept in a plain folder (``KEEP_AS=folder``) the whole backup group is hidden (nothing is ever pushed) and
+Git is listed as optional. The backup's Test is made in the folder the running app files into, looked at on the background
+thread, and says it could not tell when that folder is not there.
+
+The programs group ends with the speech engine's device: a choice (graphics card or processor) and a Switch button. The
+switch is the window's (``switcher.DeviceSwitcher``: its own thread, under the window's reservation of the worker, refused
+while a link runs), and this row only starts it and shows its progress in plain words. The choice is not a setting to Save:
+only a finished switch writes ``ENGINE_DEVICE``, and the screen then takes the new file as the one it knows, so its own Save
+is not asked about a hand edit it did not make.
 """
 
+import dataclasses
 import re
 import shutil
 import threading
@@ -37,11 +50,13 @@ from PySide6.QtWidgets import (
 
 from study_transcriber import _version, background, credential, net, theme, ui
 from study_transcriber.commit import backup_privacy, parse_github_remote
+from study_transcriber.engine_setup import engine_problem
 from study_transcriber.proc import run
 from study_transcriber.settings import (
     THEMES, FileChanged, Settings, SettingsError, file_stamp, is_inbox_name, parse_date, write_values,
 )
 from study_transcriber.startup import programs_found
+from study_transcriber.switcher import DeviceSwitcher, SwitchRun
 from study_transcriber.window import (
     NARROW_BELOW, _draw_tick, _label, _outlined_button, _set_property, _set_text,
 )
@@ -64,6 +79,10 @@ _STAYS_CURRENT = ("yt-dlp updates itself at each start.\n"
                   "The speech engine is fixed and checked by its fingerprint; a new Transcriber says when it needs a "
                   "newer one and the setup fetches it.\n"
                   "FFmpeg, Git and Deno update through their own installers and are checked at each start.")
+_DEVICE_ITEMS = {"Graphics card": "gpu", "Processor": "cpu"}  # what the choice shows, and the device each stands for
+_DEVICE_WORDS = {"gpu": "the graphics card", "cpu": "the processor"}
+_DEVICE_NOTE = ("A new engine is set up and checked first, and takes the place of the working one only when it passes. "
+                "Transcribing on the processor is slower: a 10-minute video takes about 1 to 4 minutes on a recent laptop.")
 _SECTIONS = (("transcripts", "TRANSCRIPTS"), ("backup", "BACKUP"), ("phone", "PHONE INBOX"), ("words", "WORDS"),
              ("programs", "PROGRAMS"), ("look", "LOOK"), ("updates", "UPDATES"))
 
@@ -195,12 +214,28 @@ class _Choice(QFrame):
 
 
 class _InboxGuard:
-    """The inbox name on the screen, readable from the key check's job: the job keeps a key only while the name on screen
-    is still the name it was checked for (the window writes it under the lock; the job reads it under the same lock)."""
+    """The inbox name the settings file holds now, shared by every Settings screen of one window. A key check's job keeps its
+    key only while this is still the inbox it checked it for: it reads the name, and writes the credential, under the lock,
+    and a screen changes the name (when it opens, from the file, and when it saves) under the same lock, so a save and a
+    credential write never overlap. Only those two moments wait on the lock; typing in a field never does."""
 
     def __init__(self, inbox: str) -> None:
         self.lock = threading.Lock()
         self.inbox = inbox
+
+    def set(self, inbox: str) -> None:
+        with self.lock:
+            self.inbox = inbox
+
+
+class _CheckState:
+    """What one screen's key check needs to know from outside it, kept apart from the screen (the job must not hold the
+    screen): the inbox name typed in the field now, and whether the screen has been closed. Plain attributes, no lock: the
+    window thread sets them and the job reads them, and a stale read is only ever a refusal the person sees."""
+
+    def __init__(self, typed: str) -> None:
+        self.typed = typed
+        self.closed = threading.Event()
 
 
 def _field(name: str, accessible: str, placeholder: str = "") -> QLineEdit:
@@ -255,7 +290,11 @@ def _show(label: QLabel, text: str, kind: str = "") -> None:
 class SettingsScreen(QWidget):
     """``leave`` carries the words for the reply line (empty when nothing was saved): the window then shows the board.
     Everything outside the screen is passed in: ``submit`` (the background thread's), ``github``, ``git``, ``which``,
-    ``today``, the two questions and the folder picker, so a test replaces each and no box ever opens."""
+    ``today``, the two questions and the folder picker, so a test replaces each and no box ever opens. ``inbox_guard`` is
+    the window's, shared by its screens (a screen made alone makes its own); ``active_folder`` is the transcripts folder the
+    running worker files into, which the backup's Test probes (the saved one takes over at the next start).
+    ``device_switcher`` is the window's: with it the programs group has the speech engine's device row, without it that
+    row is not there."""
 
     leave = Signal(str)
 
@@ -263,10 +302,19 @@ class SettingsScreen(QWidget):
                  github: Callable = net.github, git: Callable = run, which: Callable = shutil.which,
                  today: Callable[[], date] = date.today, ask_unsaved: Callable = ask_unsaved,
                  ask_replace: Callable = ask_replace, choose_folder: Callable = choose_folder,
-                 poll_ms: int = 100, on_saved: Callable[[dict[str, str]], None] | None = None) -> None:
+                 poll_ms: int = 100, on_saved: Callable[[dict[str, str]], None] | None = None,
+                 inbox_guard: _InboxGuard | None = None, active_folder: Path | None = None,
+                 device_switcher: DeviceSwitcher | None = None) -> None:
         super().__init__()
+        self._switcher = device_switcher
+        self._switch_run: SwitchRun | None = None  # the switch this screen started, until its end has been shown
+        self._shown_switch_text = ""
         self._on_saved = on_saved  # told what a Save wrote (setting name to new text), so the worker can follow it
-        self._inbox_guard = _InboxGuard(settings.inbox_repo)
+        self._inbox_guard = inbox_guard if inbox_guard is not None else _InboxGuard(settings.inbox_repo)
+        self._inbox_guard.set(settings.inbox_repo)  # the file as it was read just now is what is saved
+        self._check_state = _CheckState(settings.inbox_repo)
+        self._active_folder = active_folder if active_folder is not None else settings.transcripts
+        self._folder_mode = settings.keep_as == "folder"
         self._home = home
         self._settings = settings
         self._submit = submit
@@ -347,6 +395,8 @@ class SettingsScreen(QWidget):
             self.sections[key] = group
             build(group.body)
             self._groups.addWidget(group)
+        if self._folder_mode:
+            self.sections["backup"].setVisible(False)  # nothing is pushed from a folder: no address, no Test, no notes
         self._groups.addStretch(1)
         scroll.setWidget(content)
         return scroll
@@ -382,7 +432,8 @@ class SettingsScreen(QWidget):
         self.transcriptsChoose.clicked.connect(self._choose)
         body.addLayout(_row(self.transcriptsEdit, self.transcriptsChoose))
         note = _text("transcriptsNote", muted=True)
-        ui.plain(note, "Notes are written here, in a folder that is a git repository of its own.")
+        ui.plain(note, "Notes are written here, as plain files in a folder." if self._folder_mode
+                 else "Notes are written here, in a folder that is a git repository of its own.")
         body.addWidget(note)
 
     def _build_backup(self, body: QVBoxLayout) -> None:
@@ -462,7 +513,8 @@ class SettingsScreen(QWidget):
         self.program_rows: dict[str, tuple[QLabel, QLabel]] = {}
         for name in ("FFmpeg", "FFprobe", "yt-dlp", "Git", "Deno", "Speech engine"):
             name_label = _text(f"programName{re.sub(r'[^A-Za-z]', '', name)}", wrap=False)
-            ui.plain(name_label, name + (" (optional)" if name == "Deno" else ""))
+            optional = name == "Deno" or (name == "Git" and self._folder_mode)  # Git: only a library needs it
+            ui.plain(name_label, name + (" (optional)" if optional else ""))
             name_label.setFixedWidth(130)
             where = _text(f"programWhere{re.sub(r'[^A-Za-z]', '', name)}")
             ui.plain(where, _CHECKING)
@@ -471,6 +523,26 @@ class SettingsScreen(QWidget):
         self.programsCheck = _button("programsCheck", "Check again")
         self.programsCheck.clicked.connect(self._check_programs)
         body.addLayout(_row(self.programsCheck, stretch=None))
+        if self._switcher is not None:
+            self._build_device(body)
+
+    def _build_device(self, body: QVBoxLayout) -> None:
+        """The speech engine's device: the label, the choice with Switch beside it, what it is doing or did, and the note."""
+        self.deviceLabel = _text("deviceLabel", wrap=False)
+        ui.plain(self.deviceLabel, "Speech engine:")
+        body.addWidget(self.deviceLabel)
+        self.deviceChoice = _Choice("deviceChoice", tuple(_DEVICE_ITEMS))
+        self.deviceChoice.setCurrentText(self._device_item(self._settings.engine_device))
+        self.deviceSwitch = _button("deviceSwitch", "Switch")
+        self.deviceSwitch.setAccessibleName("Switch the speech engine to the chosen device")
+        self.deviceSwitch.clicked.connect(self._switch_device)
+        body.addLayout(_row(self.deviceChoice, self.deviceSwitch, stretch=None))
+        self.deviceStatus = _text("deviceStatus")
+        _show(self.deviceStatus, "")
+        body.addWidget(self.deviceStatus)
+        note = _text("deviceNote", muted=True)
+        ui.plain(note, _DEVICE_NOTE)
+        body.addWidget(note)
 
     def _build_look(self, body: QVBoxLayout) -> None:
         self.themeChoice = _Choice("themeChoice", THEMES)
@@ -567,6 +639,8 @@ class SettingsScreen(QWidget):
         except SettingsError as error:  # its words are our own fixed ones
             self._say(f"{error}.", bad=True)
             return False
+        if "INBOX_REPO" in changes:  # the saved inbox is another one now: a key check out for the old one must not store
+            self._inbox_guard.set(changes["INBOX_REPO"])
         if self._on_saved is not None:  # the running worker follows the words and the backup address from here on
             self._on_saved(dict(changes))
         if "THEME" in changes:
@@ -619,11 +693,14 @@ class SettingsScreen(QWidget):
             if ticket.done:
                 del self._pending[key]
                 getattr(self, done)(ticket, *args)
+        self._poll_switch()
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt's name)
-        """The screen is going (the window closes it on leaving): it stops polling, and answers still out are dropped."""
+        """The screen is going (the window closes it on leaving): it stops polling, and answers still out are dropped. A key
+        check still out is dropped too, not only its answer: its job will not store the key when it ends."""
         self._timer.stop()
         self._pending.clear()
+        self._check_state.closed.set()
         super().closeEvent(event)
 
     # ---- the backup address -----------------------------------------------------------------------------------------
@@ -645,9 +722,14 @@ class SettingsScreen(QWidget):
         self._show_backup(_CHECKING, "")
         self.backupTest.setEnabled(False)
         github, git = self._github, self._git
-        folder = self._settings.transcripts  # the probe runs in the transcripts repo, with its git configuration
-        cwd = folder if folder.is_dir() else None
-        self._start("backup", lambda: backup_privacy(address, github, git, cwd), "_backup_tested", address)
+        folder = self._active_folder  # the repo the worker pushes from: the probe uses its git configuration
+
+        def job() -> str:  # runs on the background thread: the folder is looked at here, never on the window's thread
+            if not folder.is_dir():
+                return "unknown"  # never some other folder's git configuration: the repo that matters is not there
+            return backup_privacy(address, github, git, folder)
+
+        self._start("backup", job, "_backup_tested", address)
 
     def _backup_tested(self, ticket: background.Ticket, address: str) -> None:
         self.backupTest.setEnabled(True)
@@ -661,8 +743,7 @@ class SettingsScreen(QWidget):
     # ---- the laptop key ---------------------------------------------------------------------------------------------
 
     def _inbox_edited(self, text: str) -> None:
-        with self._inbox_guard.lock:
-            self._inbox_guard.inbox = text.strip()
+        self._check_state.typed = text.strip()  # no lock: typing never waits for a credential write
 
     def _refresh_key_status(self) -> None:
         try:
@@ -702,7 +783,7 @@ class SettingsScreen(QWidget):
             return
         self._show_key(_CHECKING, "")
         self.keyCheck.setEnabled(False)
-        github, guard = self._github, self._inbox_guard
+        github, guard, state = self._github, self._inbox_guard, self._check_state
 
         def job() -> tuple:  # runs on the background thread; the key is kept nowhere but here and in the store
             # Step 1: the inbox must be a private repository the key can see. Step 2: the key must be able to read its
@@ -718,8 +799,10 @@ class SettingsScreen(QWidget):
                 return "net", error.status, 0
             if issues.status != 200:
                 return "status", issues.status, 2
-            with guard.lock:  # the key replaces the stored one only if the inbox on screen is still the one checked
-                if guard.inbox != inbox:
+            # The key replaces the stored one only if the screen is still open, the name on it is still the one checked, and
+            # the inbox the settings now hold (any screen may have saved another since) is still that one.
+            with guard.lock:
+                if state.closed.is_set() or state.typed != inbox or guard.inbox != inbox:
                     return "changed", None, 0
                 try:
                     credential.save(key)
@@ -821,9 +904,66 @@ class SettingsScreen(QWidget):
         found = {} if ticket.error is not None else {program.name: program for program in ticket.result}
         for name, (_, where) in self.program_rows.items():
             program = found.get(name)
-            ui.plain(where, program.where if program is not None and program.where else "Not found")
+            missing_words = "Not found" + (f": {program.note}" if program is not None and program.note else "")
+            ui.plain(where, program.where if program is not None and program.where else missing_words)
             missing = program is None or program.where is None
             _tone(where, "bad" if missing and not (program is not None and program.optional) else "")
+
+    # ---- the speech engine's device ---------------------------------------------------------------------------------
+
+    @staticmethod
+    def _device_item(device: str) -> str:
+        return next(item for item, value in _DEVICE_ITEMS.items() if value == device)
+
+    def _switch_device(self) -> None:
+        """Switch: start the switch the choice names, on the switcher's own thread. Nothing here waits for it."""
+        if self._switch_run is not None:
+            return  # one is out already
+        chosen = _DEVICE_ITEMS[self.deviceChoice.currentText()]
+        # Nothing to do only when the setting names this device AND the engine on disk is whole for it. When the settings say
+        # the graphics card and the engine is the processor's (the mismatch notice's case, a by-hand --device build), choosing
+        # the graphics card is the repair, not a no-op.
+        if chosen == self._settings.engine_device and engine_problem(self._settings.engine, chosen) is None:
+            _show(self.deviceStatus, f"The speech engine already runs on {_DEVICE_WORDS[chosen]}.")
+            return
+        run = self._switcher.start(chosen)  # one that cannot begin comes back over, with its reason, shown by the poll
+        self._switch_run = run
+        self._shown_switch_text = run.text()
+        self.deviceSwitch.setEnabled(False)
+        self.deviceChoice.setEnabled(False)
+        _show(self.deviceStatus, self._shown_switch_text)
+
+    def _poll_switch(self) -> None:
+        run = self._switch_run
+        if run is None:
+            return
+        if not run.done:
+            text = run.text()
+            if text != self._shown_switch_text:  # only a change is drawn
+                self._shown_switch_text = text
+                _show(self.deviceStatus, text)
+            return
+        self._switch_run = None
+        self.deviceSwitch.setEnabled(True)
+        self.deviceChoice.setEnabled(True)
+        result = run.result
+        if not result.ok:
+            self.deviceChoice.setCurrentText(self._device_item(self._settings.engine_device))  # the engine did not change
+            _show(self.deviceStatus, result.message, "bad")
+            return
+        self._settings = dataclasses.replace(self._settings, engine_device=run.device)
+        try:
+            self._stamp = file_stamp(self._home)  # the switch wrote ENGINE_DEVICE: that is not a hand edit to ask about
+        except SettingsError:
+            pass
+        _show(self.deviceStatus, result.message, "ok")
+        self._check_programs()  # the engine is found (or not) for the device it now has
+
+    def running_switch(self) -> SwitchRun | None:
+        """The switch this screen started, while it is still running: the window takes it over when the screen is closed, so
+        its end is still said."""
+        run = self._switch_run
+        return run if run is not None and not run.done else None
 
     # ---- the version ------------------------------------------------------------------------------------------------
 

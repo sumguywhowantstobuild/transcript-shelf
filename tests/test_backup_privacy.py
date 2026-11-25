@@ -218,8 +218,8 @@ def pushing_git(repo, bare, events=None, ls_remote=LS_OK):
             return Result(0, HTTPS + "\n", "")
         if "ls-remote" in cmd:
             return ls_remote
-        if cmd[-4:] == ["push", "--", HTTPS, "main"]:  # the push names the verified address; it goes to the stand-in
-            return run([*cmd[:-2], str(bare), "main"], **kwargs)
+        if cmd[3:4] == ["push"] and cmd[-2] == HTTPS:  # the push names the verified address; it goes to the stand-in
+            return run([*cmd[:-2], str(bare), cmd[-1]], **kwargs)
         return None
 
     return Spy(handler)
@@ -285,14 +285,14 @@ def test_unknown_at_start_rechecked_before_next_push(settings, repo, bare, store
 
 def test_nothing_to_push_and_not_known_to_be_private_is_just_nothing(settings, repo, bare):
     git(repo, "push", "-q", str(bare), "main")
-    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "update-ref", commit.pushed_ref(HTTPS), "main")  # what a push to this address records
     offline = FakeGitHub({("GET", REPO_PATH): net.NetError("The connection to the server failed.")})
     assert push_backup(settings, pushing_git(repo, bare), privacy=gate_for(offline)) == PushResult("nothing", 0, "")
 
 
 def test_a_public_repository_is_found_at_start_even_with_nothing_to_push(settings, repo, bare):
     git(repo, "push", "-q", str(bare), "main")
-    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "update-ref", commit.pushed_ref(HTTPS), "main")
     result = push_backup(settings, pushing_git(repo, bare), privacy=gate_for(FakeGitHub({("GET", REPO_PATH): PUBLIC})))
     assert (result.state, result.reason) == ("needs_you", "public")
 
@@ -483,7 +483,7 @@ def test_a_check_still_out_is_checking_not_unknown_and_sends_nothing(settings, r
     assert (result.state, result.reason, result.ahead) == ("pending", "checking", 1)
     assert "checking" in result.message and spy.commands("push") == []
     git(repo, "push", "-q", str(bare), "main")
-    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "update-ref", commit.pushed_ref(HTTPS), "main")
     assert push_backup(settings, spy, privacy=lambda remote: None) == PushResult("nothing", 0, "")
 
 
@@ -548,7 +548,8 @@ def test_the_push_goes_to_the_verified_address_itself_never_to_origin_by_name(se
     result = push_backup(settings, spy, privacy=lambda remote: "private")
     assert result.state == "pushed"
     (push,) = spy.commands("push")
-    assert push[-4:] == ["push", "--", HTTPS, "main"] and "origin" not in push
+    sha = git(repo, "rev-parse", "refs/heads/main").stdout.strip()
+    assert push[-4:] == ["push", "--", HTTPS, f"{sha}:refs/heads/main"] and "origin" not in push
     assert git(bare, "rev-parse", "main").stdout == git(repo, "rev-parse", "main").stdout
     assert git(stranger, "rev-parse", "--verify", "--quiet", "main", check=False).returncode != 0
     # what a push by name records is recorded too, so the next call knows GitHub has it
@@ -584,3 +585,49 @@ def test_ls_remote_failure_text_is_never_shown(settings, repo, bare):
     github = FakeGitHub({("GET", REPO_PATH): MISSING})
     result = push_backup(settings, pushing_git(repo, bare), privacy=gate_for(github, Result(128, "", secret)))
     assert "SECRET-TOKEN-TEXT" not in result.message and result.state == "pending"
+
+
+# ---- Task 22 fix round, finding 9: a verdict is only as old as the address it was asked about ---------------------------
+
+def test_starting_a_check_for_another_address_drops_the_first_ones_cached_answer():
+    import threading
+
+    from study_transcriber.background import Background
+
+    bg = Background()
+    try:
+        github = FakeGitHub({("GET", REPO_PATH): MISSING, ("GET", "/repos/someone/second"): MISSING})
+        gate = PrivacyGate(github, fake_git(LS_OK), bg.submit)
+        assert gate(HTTPS) is None
+        wait_until(gate.ready)
+        assert gate(HTTPS) == "private"  # cached for the first address
+        github.block = threading.Event()
+        assert gate("https://github.com/someone/second.git") is None  # a check for another address starts, and is out
+        github.routes[("GET", REPO_PATH)] = PUBLIC  # meanwhile the first repository was made public
+        github.block.set()
+        wait_until(lambda: len(github.calls) >= 2)
+        assert gate(HTTPS) != "private"  # back to the first address: the old verdict is not offered again
+    finally:
+        github.block = None
+        bg.stop()
+
+
+def test_forget_drops_the_cached_answer_and_the_pending_check():
+    from study_transcriber.background import Background
+
+    bg = Background()
+    try:
+        github = FakeGitHub({("GET", REPO_PATH): MISSING})
+        gate = PrivacyGate(github, fake_git(LS_OK), bg.submit)
+        assert gate(HTTPS) is None
+        wait_until(gate.ready)
+        assert gate(HTTPS) == "private"
+        gate.forget()
+        github.routes[("GET", REPO_PATH)] = PUBLIC
+        assert gate(HTTPS) is None  # asked afresh, not answered from memory
+        wait_until(gate.ready)
+        assert gate(HTTPS) == "public"
+        gate.forget()
+        assert gate.ready() is False and gate.finished() is None  # a finished check nobody read is dropped too
+    finally:
+        bg.stop()

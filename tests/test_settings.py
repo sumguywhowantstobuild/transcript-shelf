@@ -323,3 +323,251 @@ def test_the_stamp_changes_with_the_bytes_and_not_with_a_touch(tmp_path):
     assert file_stamp(tmp_path) == first
     write_settings(tmp_path, "WORD_LIST=b.\n")
     assert file_stamp(tmp_path) != first
+
+
+# ---- KEEP_AS and ENGINE_DEVICE (Task 22, half 1: folder mode) ---------------------------------------------------------
+
+def test_missing_or_empty_mode_and_device_read_as_library_gpu(tmp_path):
+    from study_transcriber.settings import DEVICES, KEEP_AS_VALUES
+
+    assert KEEP_AS_VALUES == ("folder", "library") and DEVICES == ("gpu", "cpu")
+    assert {"KEEP_AS", "ENGINE_DEVICE"} <= set(NAMES)
+    s = load_settings(tmp_path, LAPTOP)  # no file at all: the legacy install
+    assert (s.keep_as, s.engine_device) == ("library", "gpu")
+    for text in ("", "KEEP_AS=\nENGINE_DEVICE=\n", "# only a comment\nWORD_LIST=Python.\n"):
+        write_settings(tmp_path, text)
+        s = load_settings(tmp_path, LAPTOP)
+        assert (s.keep_as, s.engine_device) == ("library", "gpu")
+    write_settings(tmp_path, "KEEP_AS=folder\nENGINE_DEVICE=cpu\n")
+    s = load_settings(tmp_path, LAPTOP)
+    assert (s.keep_as, s.engine_device) == ("folder", "cpu")
+
+
+@pytest.mark.parametrize("line, why", [
+    ("KEEP_AS=Folder", "KEEP_AS"), ("KEEP_AS=LIBRARY", "KEEP_AS"), ("KEEP_AS=cloud", "KEEP_AS"),
+    ("KEEP_AS=folder library", "KEEP_AS"), ("ENGINE_DEVICE=GPU", "ENGINE_DEVICE"), ("ENGINE_DEVICE=Cpu", "ENGINE_DEVICE"),
+    ("ENGINE_DEVICE=npu", "ENGINE_DEVICE"),
+])
+def test_bad_mode_or_device_value_names_its_line(tmp_path, line, why):
+    write_settings(tmp_path, f"# a comment\nWORD_LIST=Python.\n{line}\n")
+    with pytest.raises(SettingsError) as raised:
+        load_settings(tmp_path, LAPTOP)
+    message = str(raised.value)
+    assert message.startswith("settings.env line 3 ") and why in message
+    assert "unknown name" not in message and "that is not" in message  # the name is known; it is the value that is wrong
+    assert line.partition("=")[2] not in message  # the value is not repeated
+
+
+@pytest.mark.parametrize("line, words", [
+    ("KEEP_AS=cloud", "settings.env line 1 has a KEEP_AS that is not folder or library"),
+    ("ENGINE_DEVICE=npu", "settings.env line 1 has an ENGINE_DEVICE that is not gpu or cpu"),
+])
+def test_the_words_for_a_bad_mode_or_device(tmp_path, line, words):
+    write_settings(tmp_path, line + "\n")
+    with pytest.raises(SettingsError) as raised:
+        load_settings(tmp_path, LAPTOP)
+    assert str(raised.value) == words
+
+
+def test_partial_settings_reopened(tmp_path):
+    """Setup closed halfway: a file with one of the two lines, or only the folder, reads with the other defaults."""
+    write_settings(tmp_path, "KEEP_AS=folder\n")
+    s = load_settings(tmp_path, LAPTOP)
+    assert (s.keep_as, s.engine_device) == ("folder", "gpu")
+    assert s.transcripts == Path(r"C:\Users\Ariel\projects\transcripts")  # no TRANSCRIPTS_PATH line: the built-in default
+    write_settings(tmp_path, "ENGINE_DEVICE=cpu\nTRANSCRIPTS_PATH=D:\\Documents\\Transcripts\n")
+    s = load_settings(tmp_path, LAPTOP)
+    assert (s.keep_as, s.engine_device, s.transcripts) == ("library", "cpu", Path(r"D:\Documents\Transcripts"))
+
+
+def test_relative_paths_resolve_against_the_working_folder(tmp_path):
+    write_settings(tmp_path, "TRANSCRIPTS_PATH=notes\nENGINE_PATH=eng\\here\nYTDLP_PATH=bin\\yt-dlp.exe\n")
+    s = load_settings(tmp_path, LAPTOP)
+    assert (s.transcripts, s.engine, s.ytdlp) == (tmp_path / "notes", tmp_path / "eng" / "here",
+                                                  tmp_path / "bin" / "yt-dlp.exe")
+    assert s.transcripts.is_absolute() and s.engine.is_absolute() and s.ytdlp.is_absolute()
+    absolute = tmp_path.parent / "elsewhere"
+    write_settings(tmp_path, f"TRANSCRIPTS_PATH={absolute}\n")
+    assert load_settings(tmp_path, LAPTOP).transcripts == absolute  # an absolute path is left as it is
+
+
+def test_write_values_can_write_the_two_new_names(tmp_path):
+    write_settings(tmp_path, "WORD_LIST=a.\n")
+    write_values(tmp_path, {"KEEP_AS": "folder", "ENGINE_DEVICE": "cpu"}, file_stamp(tmp_path))
+    assert (tmp_path / "settings.env").read_text(encoding="utf-8") == "WORD_LIST=a.\nKEEP_AS=folder\nENGINE_DEVICE=cpu\n"
+
+
+# ---- fix round: ENGINE_PATH with no name; one write at a time ---------------------------------------------------------------
+
+@pytest.mark.parametrize("value", ["C:\\", "C:/", "C:", "\\", "/", ".", "..", "eng\\.."])
+def test_an_engine_path_with_no_folder_name_is_a_settings_problem_naming_its_line(tmp_path, value):
+    """Finding 21: a drive root has no name, so the folders ``.new`` and ``.old`` have no place beside it."""
+    write_settings(tmp_path, f"# first\nENGINE_PATH={value}\n")
+    with pytest.raises(SettingsError) as raised:
+        load_settings(tmp_path, LAPTOP)
+    assert str(raised.value) == "settings.env line 2 has an ENGINE_PATH that is not a folder with a name of its own"
+    assert len(value) < 2 or value not in str(raised.value)  # (the value is not repeated; a one-character one is in any text)
+
+
+@pytest.mark.parametrize("value", ["engine", "eng\\here", "D:\\engines\\speech", "D:/engines/speech", "..\\sibling"])
+def test_an_engine_path_with_a_name_is_still_read(tmp_path, value):
+    write_settings(tmp_path, f"ENGINE_PATH={value}\n")
+    assert load_settings(tmp_path, LAPTOP).engine == tmp_path / value.replace("/", "\\")
+
+
+def test_overlapping_writes_never_lose_an_edit_when_each_reads_the_file_as_it_is_now(tmp_path, monkeypatch):
+    """Finding 5: a Save and the device switch write from different threads. The whole read, stamp check, merge and replace is
+    one step: the second writer reads what the first wrote, so both edits are in the file."""
+    import threading
+
+    from study_transcriber import settings as settings_module
+
+    write_settings(tmp_path, "THEME=Dark\nWORD_LIST=a.\n")
+    inside, release = threading.Event(), threading.Event()
+    real = settings_module._replace_file
+    calls = []
+
+    def slow(home, path, data):
+        calls.append(1)
+        if len(calls) == 1:  # the first writer stops after its merge, before it replaces the file
+            inside.set()
+            assert release.wait(10)
+        return real(home, path, data)
+
+    monkeypatch.setattr(settings_module, "_replace_file", slow)
+    first = threading.Thread(target=write_values, args=(tmp_path, {"THEME": "Light"}, file_stamp(tmp_path)))
+    first.start()
+    assert inside.wait(10)
+    second = threading.Thread(target=write_values, args=(tmp_path, {"ENGINE_DEVICE": "cpu"}, None, True))
+    second.start()
+    second.join(0.3)  # it must wait for the first, not read the old file beside it
+    assert second.is_alive()
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert not first.is_alive() and not second.is_alive()
+    text = (tmp_path / "settings.env").read_text(encoding="utf-8")
+    assert "THEME=Light" in text and "ENGINE_DEVICE=cpu" in text and "WORD_LIST=a." in text
+
+
+def test_two_writers_with_the_same_stamp_cannot_both_win(tmp_path, monkeypatch):
+    import threading
+
+    from study_transcriber import settings as settings_module
+
+    write_settings(tmp_path, "THEME=Dark\n")
+    stamp = file_stamp(tmp_path)
+    inside, release = threading.Event(), threading.Event()
+    real = settings_module._replace_file
+    calls = []
+
+    def slow(home, path, data):
+        calls.append(1)
+        if len(calls) == 1:
+            inside.set()
+            assert release.wait(10)
+        return real(home, path, data)
+
+    monkeypatch.setattr(settings_module, "_replace_file", slow)
+    outcome = {}
+
+    def writer(name, changes):
+        try:
+            write_values(tmp_path, changes, stamp)
+            outcome[name] = "written"
+        except FileChanged:
+            outcome[name] = "file changed"
+
+    first = threading.Thread(target=writer, args=("first", {"THEME": "Light"}))
+    first.start()
+    assert inside.wait(10)
+    second = threading.Thread(target=writer, args=("second", {"WORD_LIST": "b."}))
+    second.start()
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert outcome == {"first": "written", "second": "file changed"}  # the second one saw the first one's file
+    assert (tmp_path / "settings.env").read_text(encoding="utf-8") == "THEME=Light\n"
+
+
+def test_every_write_has_a_temporary_name_of_its_own(tmp_path, monkeypatch):
+    """Not one per process: two writes in one process must never share a temporary file."""
+    from study_transcriber import settings as settings_module
+
+    write_settings(tmp_path, "THEME=Dark\n")
+    names = []
+    real = settings_module.os.replace
+    monkeypatch.setattr(settings_module.os, "replace", lambda source, target: names.append(Path(source).name) or real(source, target))
+    for number in range(6):
+        write_values(tmp_path, {"WORD_LIST": f"w{number}."}, file_stamp(tmp_path))
+    assert len(names) == 6 and len(set(names)) == 6
+    assert all(name.startswith(".settings.env.") and name.endswith(".tmp") for name in names)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["settings.env"]  # none left behind
+
+
+# ---- the device a running worker follows (Task 22, half 2) -----------------------------------------------------------
+
+def test_live_settings_hold_the_device_and_keep_the_two_value_get():
+    from study_transcriber.settings import LiveSettings
+
+    live = LiveSettings("Claude Code.", "https://github.com/o/n.git")
+    assert live.device() == "gpu"  # the first install's, and the default of the two-argument form
+    assert live.get() == ("Claude Code.", "https://github.com/o/n.git")  # its two-value shape is kept
+    live.set(engine_device="cpu")
+    assert live.device() == "cpu" and live.get() == ("Claude Code.", "https://github.com/o/n.git")
+    live.set(word_list="A.")
+    assert live.device() == "cpu" and live.get()[0] == "A."  # setting the words leaves the device alone
+    live.set(engine_device="gpu")
+    assert live.device() == "gpu"
+    assert LiveSettings("x.", "", "cpu").device() == "cpu"
+
+
+@pytest.mark.parametrize("device", ["tpu", "GPU", "", "cuda"])
+def test_live_settings_refuse_an_unknown_device(device):
+    from study_transcriber.settings import LiveSettings
+
+    live = LiveSettings("x.", "", "cpu")
+    with pytest.raises(ValueError):
+        live.set(engine_device=device)
+    with pytest.raises(ValueError):
+        LiveSettings("x.", "", device)
+    assert live.device() == "cpu"  # a refused value changes nothing
+
+
+def test_live_settings_device_is_safe_to_read_while_it_changes():
+    import threading
+
+    from study_transcriber.settings import LiveSettings
+
+    live = LiveSettings("x.", "")
+    seen, stop = set(), threading.Event()
+
+    def reader():
+        while not stop.is_set():
+            seen.add(live.device())
+
+    thread = threading.Thread(target=reader)
+    thread.start()
+    try:
+        for index in range(2000):
+            live.set(engine_device="cpu" if index % 2 else "gpu")
+    finally:
+        stop.set()
+        thread.join(10)
+    assert seen <= {"gpu", "cpu"}
+
+
+def test_the_backup_address_has_a_change_counter_that_counts_every_transition():
+    """Task 22 fix round (findings 9 and 10): a worker can tell that the address changed, and changed back, since it looked."""
+    from study_transcriber.settings import LiveSettings
+
+    live = LiveSettings("A.", "https://github.com/o/n.git")
+    start = live.address_changes()
+    live.set(word_list="B.")  # not the address
+    live.set(transcripts_remote="https://github.com/o/n.git")  # the same address saved again: no transition
+    assert live.address_changes() == start
+    live.set(transcripts_remote="")  # disabled
+    live.set(transcripts_remote="https://github.com/o/n.git")  # and back to the same address: two transitions
+    assert live.address_changes() == start + 2
+    live.set(engine_device="cpu")
+    assert live.address_changes() == start + 2

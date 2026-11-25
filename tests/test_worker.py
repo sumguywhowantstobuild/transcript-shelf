@@ -220,7 +220,8 @@ def test_engine_failure_keeps_audio(ctx, line, repo, monkeypatch):
 
 
 @pytest.mark.parametrize("mode, message", [
-    ("exit30", "The graphics card could not be used."), ("exit31", "That audio could not be read.")])
+    ("exit30", "The speech engine could not be used on the graphics card."),
+    ("exit31", "That audio could not be read.")])
 def test_the_helpers_own_failures_keep_audio_and_say_so(ctx, line, repo, monkeypatch, mode, message):
     monkeypatch.setenv("FAKE_ENGINE_MODE", mode)
     step, text = failure(process, start(line), ctx)
@@ -271,12 +272,15 @@ def test_a_platform_folder_that_leads_outside_the_repo_is_never_written_to(ctx, 
     assert Path(current(line).audio).is_file() and repo_files(repo) == []
 
 
-def test_a_platform_folder_inside_the_repo_by_a_link_is_still_written(ctx, line, repo):
+def test_a_platform_folder_inside_the_repo_by_a_link_is_refused_before_anything_is_written(ctx, line, repo):
+    """Review finding 12: the writer and the commit step agree. A link in the path is no place for a note in either mode
+    (every path into the transcripts folder goes through ``note_path``), so the link fails at write, not at "Filed"."""
     real = repo / "kept"
     real.mkdir()
     make_junction(repo / "youtube", real)
-    assert process(start(line), ctx).kind == "filed"
-    assert (real / Path(NOTE).name).is_file()
+    step, message = failure(process, start(line), ctx)
+    assert (step, message) == ("write", f"{NOTE} would be written outside the transcripts repo, so nothing was written.")
+    assert list(real.iterdir()) == [] and line.outbox_pending() == [] and line.filed_today() == []
 
 
 def test_taken_name_never_replaced(ctx, line, repo):
@@ -297,8 +301,17 @@ def test_repo_missing_fails_before_download(ctx, line, settings, ytdlp_calls, tm
     assert ytdlp_calls() == []
 
 
-def test_unwritable_repo_fails_before_download(ctx, line, repo, ytdlp_calls):
-    (repo / f".write-probe-{os.getpid()}").mkdir()  # the probe file cannot be created over a folder
+def test_unwritable_repo_fails_before_download(ctx, line, repo, ytdlp_calls, monkeypatch):
+    from study_transcriber import repo as repo_module
+
+    real_open = open
+
+    def read_only(file, mode="r", *args, **kwargs):  # a read-only folder: a file cannot be made in it
+        if "x" in mode or "w" in mode:
+            raise PermissionError("read-only")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(repo_module, "open", read_only, raising=False)
     step, message = failure(process, start(line), ctx)
     assert step == "download" and "transcripts folder" in message and "cannot be written to" in message
     assert ytdlp_calls() == []
@@ -707,6 +720,20 @@ def wait_for(condition, seconds=30):
         time.sleep(0.05)
 
 
+def quiet_count(calls: list, quiet: float, seconds: float = 30) -> int:
+    """How many calls there are once none has been added for ``quiet`` seconds; fails if they never stop."""
+    deadline = time.monotonic() + seconds
+    count, since = len(calls), time.monotonic()
+    while True:
+        time.sleep(0.05)
+        now = time.monotonic()
+        if len(calls) != count:
+            count, since = len(calls), now
+        elif now - since >= quiet:
+            return count
+        assert now < deadline, "git calls never stopped"
+
+
 def test_worker_updates_ytdlp_once_before_the_first_link(ctx, line, ytdlp_calls, monkeypatch):
     monkeypatch.setenv("FAKE_YTDLP_ID_FROM_URL", "1")
     line.add("https://example.com/v/one", "")
@@ -840,7 +867,7 @@ def test_one_commit_per_empty_line(ctx, line, repo, ids_from_urls):
     wait_for(lambda: line.snapshot().done == 3 and line.outbox_pending() == [])
     finish()
     assert len(subjects(repo)) == before + 1
-    assert subjects(repo)[0] == "transcripts: file 3 videos"
+    assert subjects(repo)[0] == "transcripts: file 3 notes"
     assert sorted(committed_in_head(repo)) == sorted(note_for(n) for n in ("one", "two", "three"))
     assert git(repo, "status", "--porcelain").stdout == ""
 
@@ -856,7 +883,7 @@ def test_retried_when_line_empties_after_only_failures(ctx, line, repo, ids_from
     line.add(link_for("bad"), "")  # the next batch is only a failure
     wait_for(lambda: line.outbox_pending() == [])
     finish()
-    assert committed_in_head(repo) == [note_for("one")] and subjects(repo)[0] == "transcripts: file 1 videos"
+    assert committed_in_head(repo) == [note_for("one")] and subjects(repo)[0] == "transcripts: file 1 note"
     assert line.snapshot().failed[0].url.endswith("/bad")
 
 
@@ -891,6 +918,8 @@ def test_a_pause_keeps_the_outbox_and_is_a_state_not_a_message(ctx, line, repo, 
 
 
 def test_refusal_keeps_outbox_and_message_once(ctx, line, repo, ids_from_urls, said, monkeypatch):
+    commit_refused = ("commit: git did not accept the commit, so the notes are kept and tried again after the next "
+                      "batch.")
     flushes = []
     real = worker.flush_outbox
     hook = {"says": "no"}
@@ -913,7 +942,7 @@ def test_refusal_keeps_outbox_and_message_once(ctx, line, repo, ids_from_urls, s
     wait_for(lambda: len(flushes) == 2 and line.snapshot().done == 2)
     time.sleep(0.3)  # the worker tells the window right after the flush returns
     assert len(line.outbox_pending()) == 2
-    assert len(said) == 1 and said[0].startswith("commit: ") and "said no" in said[0]  # told once, not per flush
+    assert len(said) == 1 and said[0] == commit_refused  # told once, not per flush, and in fixed words only
     hook["says"] = ""
     line.add(link_for("three"), "")
     wait_for(lambda: line.outbox_pending() == [])
@@ -921,7 +950,7 @@ def test_refusal_keeps_outbox_and_message_once(ctx, line, repo, ids_from_urls, s
     line.add(link_for("four"), "")
     wait_for(lambda: len(said) == 2)  # a flush that succeeded, then a refusal again: told again
     finish()
-    assert "not now" in said[1] and len(line.outbox_pending()) == 1
+    assert said[1] == commit_refused and "not now" not in said[1] and len(line.outbox_pending()) == 1
 
 
 def test_retried_at_start(ctx, line, repo):
@@ -932,7 +961,7 @@ def test_retried_at_start(ctx, line, repo):
     finish = run_worker(ctx)
     wait_for(lambda: line.outbox_pending() == [])
     finish()
-    assert committed_in_head(repo) == [NOTE] and subjects(repo)[0] == "transcripts: file 1 videos"
+    assert committed_in_head(repo) == [NOTE] and subjects(repo)[0] == "transcripts: file 1 note"
 
 
 def test_edited_note_not_sent_and_the_session_is_told(ctx, line, repo, said):
@@ -961,7 +990,7 @@ def test_push_after_flush(pushing, line, repo, bare, ids_from_urls, backup_count
     finish = run_worker(pushing)
     wait_for(lambda: line.snapshot().done == 1 and line.outbox_pending() == [] and in_sync(repo, bare))
     finish()
-    assert git(bare, "log", "-1", "--format=%s", "main").stdout.strip() == "transcripts: file 1 videos"
+    assert git(bare, "log", "-1", "--format=%s", "main").stdout.strip() == "transcripts: file 1 note"
     assert backup_counts[-1] == commit.BackupState("up_to_date")
 
 
@@ -1022,7 +1051,7 @@ def test_a_failing_push_never_stops_the_worker_or_loses_a_commit(pushing, line, 
     line.add(link_for("two"), "")
     wait_for(lambda: line.outbox_pending() == [] and offline.pushes() >= 2 and line.snapshot().done == 2)
     finish()
-    assert subjects(repo)[:2] == ["transcripts: file 1 videos"] * 2
+    assert subjects(repo)[:2] == ["transcripts: file 1 note"] * 2
     assert backup_counts[-1] == commit.BackupState("pending", notes=2)  # both batches' notes are not on GitHub yet
     assert said == []  # the window shows it as a notice, not on the reply line
 
@@ -1054,7 +1083,7 @@ def test_try_now_pushes_once_the_line_is_idle_and_says_how_it_went(pushing, line
 
 
 def test_a_push_that_blows_up_after_it_started_is_not_left_saying_backing_up(pushing, backup_counts, monkeypatch):
-    def broken(settings, git, on_sending=None, privacy=None):
+    def broken(settings, git, on_sending=None, privacy=None, still_wanted=None):
         on_sending(2)
         raise RuntimeError("git exploded")
 
@@ -1288,14 +1317,15 @@ def test_a_failed_link_adds_nothing_to_the_filed_list(ctx, line, monkeypatch):
     assert calls == [] and line.filed_today() == [] and len(line.snapshot().failed) == 1
 
 
-def test_a_note_filed_through_a_linked_platform_folder_keeps_its_path_in_the_repo(ctx, line, repo):
+def test_a_note_through_a_linked_platform_folder_is_never_shown_as_filed(ctx, line, repo):
     real = repo / "kept"
     real.mkdir()
     make_junction(repo / "youtube", real)
     line.add(LINK, "")
     work_one(ctx, lambda outcome: None)
-    [filed] = line.filed_today()
-    assert filed.rel == NOTE  # the path inside the repo, not where the junction leads
+    assert line.filed_today() == [] and len(line.snapshot().failed) == 1  # a failure to look at, never a "Filed" it cannot back up
+    assert line.outbox_pending() == [] and list(real.iterdir()) == []
+
 # -- written X posts -------------------------------------------------------------------------------------------
 
 SID = "1234567890123"
@@ -2272,3 +2302,441 @@ def test_a_dropped_file_marked_again_is_filed_and_comes_off_the_list(ctx, line, 
     assert outcome.kind == "filed" and outcome.note == repo / NOTE
     assert json.loads(path.read_text(encoding="utf-8")) == []
     assert [rel for rel, _ in line.outbox_pending()] == [NOTE, "deleted.json"]
+
+
+# ---- Task 22, half 1: folder mode makes no git call; the parked backup fixes ----------------------------------------
+
+BACKUP_ADDRESS = "https://github.com/someone/transcripts.git"
+
+
+@pytest.fixture
+def folder(tmp_path):
+    """A plain folder (not a git repository) with the marker file, as setup makes it."""
+    path = tmp_path / "Plain notes"  # (not "Transcripts": Windows reads that as the git repo's folder, "transcripts")
+    path.mkdir()
+    (path / MARKER).write_bytes(b"")
+    return path
+
+
+@pytest.fixture
+def folder_settings(settings, folder):
+    return replace(settings, transcripts=folder, keep_as="folder", transcripts_remote=BACKUP_ADDRESS)
+
+
+@pytest.fixture
+def git_processes(monkeypatch):
+    """Every start of a program called git, whoever starts it (the worker, the repo check, a helper)."""
+    started: list[list[str]] = []
+    real = subprocess.Popen
+
+    class Guard(real):
+        def __init__(self, args, *more, **named):
+            if args and Path(str(args[0] if not isinstance(args, str) else args)).stem.lower() == "git":
+                started.append(list(args))
+            super().__init__(args, *more, **named)
+
+    monkeypatch.setattr(subprocess, "Popen", Guard)
+    return started
+
+
+def test_the_git_guard_sees_a_git_start_whoever_makes_it(git_processes):
+    """The check "no git was started" is not blind: a git started through ``run`` or by hand is recorded."""
+    run(["git", "--version"], timeout=30)
+    subprocess.run(["git", "--version"], capture_output=True, check=True)
+    assert len(git_processes) == 2 and all(started[0] == "git" for started in git_processes)
+
+
+def test_folder_mode_makes_no_git_call(folder_settings, folder, tools, line, said, backup_counts, git_processes,
+                                       ids_from_urls):
+    """A populated outbox, a backup address that is set, a git that is told every call: none arrives, through the start,
+    a filing, a batch and a "Back up now" pressed while links run and again once the line is idle."""
+    rows = [("youtube/old-one.md", "aa" * 32), ("tiktok/old-two.md", "bb" * 32)]
+    for rel, sha in rows:
+        line.outbox_add(rel, sha)
+    spy = CountingGit()
+    pressed = threading.Event()
+    pressed.set()  # pressed before the worker even starts
+    hand, lists = [], []
+    ctx = Context(folder_settings, tools, line, lambda: TODAY, lambda step, seconds: None, say=said.append,
+                  backup=backup_counts.append, git=spy, wants_backup=lambda: pressed.is_set() and not pressed.clear(),
+                  on_hand_changes=hand.append, on_deleted_list=lists.append)
+    for name in ("one", "two"):
+        line.add(link_for(name), "")
+    finish = run_worker(ctx)
+    wait_for(lambda: line.snapshot().done == 2)
+    pressed.set()  # and again, now that the line is empty
+    wait_for(lambda: not pressed.is_set())
+    time.sleep(0.6)  # idle passes: a retry of the backup, the hand-change scan, the deleted list would all show here
+    finish()
+    assert spy.calls == [] and git_processes == []
+    assert backup_counts == [] and said == [] and hand == [] and lists == []
+    assert line.outbox_pending() == rows  # nothing added (the two notes have no row) and nothing taken away
+    assert sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*.md")) == [note_for("one"), note_for("two")]
+    assert len(line.filed_today()) == 2
+
+
+def test_folder_mode_start_checks_and_programs_run_no_git(folder_settings, git_processes, tmp_path):
+    from study_transcriber.repo import repo_problem
+    from study_transcriber.startup import check_tools, programs_found
+
+    assert repo_problem(folder_settings) is None
+    check_tools(folder_settings, lambda name: None)
+    programs_found(folder_settings, lambda name: None)
+    assert git_processes == []
+
+
+def test_folder_mode_never_reads_or_changes_the_deleted_list(folder_settings, folder, line, tools, monkeypatch):
+    path = _write_deleted(folder, [_DELETED_ENTRY])
+    before = path.read_bytes()
+    asked = []
+    for name in ("find_deleted", "take_off", "read_deleted"):
+        monkeypatch.setattr(worker, name, lambda *a, _n=name: asked.append(_n))
+    ctx = Context(folder_settings, tools, line, lambda: TODAY, lambda step, seconds: None)
+    assert process(start(line), ctx).kind == "filed"
+    assert asked == [] and path.read_bytes() == before and line.outbox_pending() == []
+
+
+def test_deleted_folder_note_files_again(folder_settings, folder, line, tools):
+    """In a folder a deleted note is simply gone: its link files again, whatever a deleted.json beside it says (the
+    deleted list is a library's)."""
+    path = _write_deleted(folder, [{**_DELETED_ENTRY, "video_id": "abc123"}])
+    ctx = Context(folder_settings, tools, line, lambda: TODAY, lambda step, seconds: None)
+    assert process(start(line), ctx).kind == "filed"
+    (folder / NOTE).unlink()  # the person deletes the note in Explorer
+    again = process(start(line, "https://youtu.be/abc123"), ctx)
+    assert again.kind == "filed" and again.note == folder / NOTE and (folder / NOTE).is_file()
+    assert json.loads(path.read_text(encoding="utf-8")) == [{**_DELETED_ENTRY, "video_id": "abc123"}]  # untouched
+
+
+def test_in_a_library_the_same_deleted_list_still_refuses(ctx, repo, line):
+    _write_deleted(repo, [_DELETED_ENTRY])
+    assert process(start(line), ctx).kind == "deleted"
+
+
+def test_folder_mode_writes_through_note_path(folder_settings, folder, line, tools, tmp_path):
+    """A platform folder that is a link is refused in folder mode even when it leads somewhere inside the folder."""
+    from test_repo import make_dir_link
+
+    real = folder / "kept"
+    real.mkdir()
+    make_dir_link(folder / "youtube", real)
+    ctx = Context(folder_settings, tools, line, lambda: TODAY, lambda step, seconds: None)
+    step, message = failure(process, start(line), ctx)
+    assert step == "write" and message == f"{NOTE} would be written outside the transcripts folder, so nothing was written."
+    assert list(real.iterdir()) == []
+
+
+def test_a_filed_row_records_the_folder_it_was_filed_in(ctx, line, repo):
+    from study_transcriber.line import folder_key
+
+    line.add(LINK, "")
+    work_one(ctx, lambda outcome: None)
+    [filed] = line.filed_today()
+    assert filed.folder == folder_key(repo) and filed.folder == os.path.normcase(os.path.realpath(repo))
+
+
+def test_a_finished_privacy_ticket_does_not_repeat_git_calls_while_idle(pushing, line, repo, bare, ids_from_urls,
+                                                                         monkeypatch, backup_counts, tmp_path):
+    """Review finding R2-3: ``origin`` changes while the check is out and stays different. The check's answer comes in,
+    the push cannot go, and the idle worker must not run git again and again for the same finished check."""
+    from study_transcriber.background import Background
+
+    release = threading.Event()
+    monkeypatch.setattr(commit, "backup_privacy",
+                        lambda remote, github=None, git=None, cwd=None: (release.wait(30), "private")[1])
+    bg = Background()
+    spy = CountingGit()
+    line.add(link_for("one"), "")
+    finish = run_worker(replace(pushing, git=spy, submit=bg.submit))
+    try:
+        wait_for(lambda: line.snapshot().done == 1 and line.outbox_pending() == [] and backup_counts
+                 and backup_counts[-1].reason == "checking")
+        git(repo, "remote", "set-url", "origin", str(tmp_path / "somewhere-else.git"))  # changed while the check is out
+        release.set()
+        wait_for(lambda: backup_counts[-1].reason == "address")
+        # The settle that said so still has its last git call to make, which can land seconds later on a loaded laptop
+        # (a full run saw it after 0.6 s): wait until git has been quiet for longer than many idle passes of 0.2 s. A
+        # worker that repeats the check calls git on every idle pass, so it is never quiet and fails here.
+        settled = quiet_count(spy.calls, quiet=1.5)
+        time.sleep(1.2)  # six more idle passes of 0.2 s
+        assert len(spy.calls) == settled
+        assert not in_sync(repo, bare)
+    finally:
+        release.set()
+        finish()
+        bg.stop()
+
+
+def test_try_now_still_pushes_after_the_mismatch_is_fixed(pushing, line, repo, bare, ids_from_urls, monkeypatch,
+                                                           backup_counts, tmp_path):
+    from study_transcriber.background import Background
+
+    release = threading.Event()
+    monkeypatch.setattr(commit, "backup_privacy",
+                        lambda remote, github=None, git=None, cwd=None: (release.wait(30), "private")[1])
+    bg = Background()
+    asked = threading.Event()
+    line.add(link_for("one"), "")
+    ctx = replace(pushing, submit=bg.submit, wants_backup=lambda: asked.is_set() and not asked.clear())
+    finish = run_worker(ctx)
+    try:
+        wait_for(lambda: backup_counts and backup_counts[-1].reason == "checking")
+        git(repo, "remote", "set-url", "origin", str(tmp_path / "somewhere-else.git"))
+        release.set()
+        wait_for(lambda: backup_counts[-1].reason == "address")
+        git(repo, "remote", "set-url", "origin", str(bare))  # fixed by hand
+        asked.set()  # "Try now"
+        wait_for(lambda: in_sync(repo, bare))
+    finally:
+        release.set()
+        finish()
+        bg.stop()
+
+
+# ---- Task 22, half 2: the device, the gate, and the retry with kept audio ------------------------------------------------
+
+def devices_run(engine_calls) -> list:
+    return [row["STUDY_TRANSCRIBER_DEVICE"] for row in engine_calls()]
+
+
+def test_the_engine_runs_on_the_device_the_settings_name(ctx, line, repo, engine_calls, ids_from_urls):
+    process(start(line), ctx)
+    process(start(line, "https://www.youtube.com/watch?v=other1"), replace(ctx, settings=replace(ctx.settings, engine_device="cpu")))
+    assert devices_run(engine_calls) == ["gpu", "cpu"]
+
+
+def test_the_worker_follows_the_live_device_for_each_link_it_starts(ctx, line, engine_calls, ids_from_urls):
+    from study_transcriber.settings import LiveSettings
+
+    live = LiveSettings(ctx.settings.word_list, "", "cpu")
+    live_ctx = replace(ctx, live=live)
+    process(start(line), live_ctx)
+    live.set(engine_device="gpu")  # a switch finished between the two links
+    process(start(line, "https://www.youtube.com/watch?v=other1"), live_ctx)
+    assert devices_run(engine_calls) == ["cpu", "gpu"]
+
+
+def test_a_link_already_running_keeps_the_device_it_started_with(ctx, line, engine_calls):
+    from study_transcriber.settings import LiveSettings
+
+    live = LiveSettings(ctx.settings.word_list, "", "cpu")
+
+    def switch_when_the_engine_step_starts(step, seconds):
+        if step == "transcribe":
+            live.set(engine_device="gpu")  # the setting changes under the running link
+
+    process(start(line), replace(ctx, live=live, on_step=switch_when_the_engine_step_starts))
+    assert devices_run(engine_calls) == ["cpu"] and live.device() == "gpu"
+
+
+def test_the_worker_says_the_device_before_the_links_first_step(ctx, line):
+    from study_transcriber.settings import LiveSettings
+
+    order: list = []
+    live = LiveSettings(ctx.settings.word_list, "", "cpu")
+    process(start(line), replace(ctx, live=live, on_device=lambda device: order.append(("device", device)),
+                                 on_step=lambda step, seconds: order.append(("step", step))))
+    assert order[0] == ("device", "cpu") and order[1][0] == "step"
+    assert order.count(("device", "cpu")) == 1
+
+
+@pytest.mark.parametrize("device", ["gpu", "cpu"])
+@pytest.mark.parametrize("mode, kind", [("exit30", "engine"), ("exit31", ""), ("exit7", ""), ("nocaptions", "")])
+def test_a_failed_row_records_what_failed_and_the_device_it_ran_on(ctx, line, monkeypatch, mode, kind, device):
+    """Finding 14: the row itself says the engine could not be used, and on which device, in the same write as the failure."""
+    monkeypatch.setenv("FAKE_ENGINE_MODE", mode)
+    line.add(LINK, "")
+    work_one(replace(ctx, settings=replace(ctx.settings, engine_device=device)), lambda outcome: None)
+    [failed] = line.snapshot().failed
+    assert (failed.failure, failed.attempted_device) == ((kind, device) if kind else ("", ""))
+
+
+def test_a_later_attempt_that_fails_another_way_replaces_the_engine_failure(ctx, line, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit30")
+    line.add(LINK, "")
+    work_one(ctx, lambda outcome: None)
+    [failed] = line.snapshot().failed
+    assert failed.failure == "engine"
+    line.retry(failed.id)
+    assert line.snapshot().waiting[0].failure == ""  # put back in the line: cleared at once
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")
+    work_one(ctx, lambda outcome: None)
+    [failed] = line.snapshot().failed
+    assert (failed.failure, failed.attempted_device) == ("", "") and "exit code 7" in failed.message
+
+
+def test_a_paused_gate_takes_no_link_and_a_resumed_one_does(ctx, line):
+    from study_transcriber.gate import WorkerGate
+
+    gate = WorkerGate()
+    line.add(LINK, "")
+    paused = replace(ctx, gate=gate)
+    assert gate.pause() is None
+    assert work_one(paused, lambda outcome: None) is False
+    assert [i.url for i in line.snapshot().waiting] == [LINK] and line.snapshot().current is None
+    gate.resume()
+    assert work_one(paused, lambda outcome: None) is True
+    assert line.snapshot().waiting == [] and not gate.running
+
+
+def test_the_gate_says_a_link_runs_from_its_take_to_its_end(ctx, line, monkeypatch):
+    from study_transcriber.gate import WorkerGate
+
+    gate = WorkerGate()
+    seen: list = []
+    line.add(LINK, "")
+    work_one(replace(ctx, gate=gate, on_step=lambda step, seconds: seen.append((step, gate.running))),
+             lambda outcome: seen.append(("finished", gate.running)))
+    assert seen and all(running for step, running in seen if step != "finished")  # held on every step
+    assert not gate.running  # and let go when the link is over
+
+
+@pytest.mark.parametrize("ending", ["failure", "quit"])
+def test_the_gate_is_let_go_however_the_link_ends(ctx, line, monkeypatch, ending):
+    from study_transcriber.gate import WorkerGate
+
+    gate = WorkerGate()
+    line.add(LINK, "")
+    quitting = threading.Event()
+    arguments = {"gate": gate, "quitting": quitting}
+    if ending == "failure":
+        monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    else:
+        arguments["on_step"] = lambda step, seconds: quitting.set()
+    work_one(replace(ctx, **arguments), lambda outcome: None)
+    assert not gate.running
+
+
+def test_a_quit_between_the_check_and_the_take_lets_the_gate_go(ctx, line):
+    from study_transcriber.gate import WorkerGate
+
+    gate = WorkerGate()
+    line.add(LINK, "")
+    quitting = threading.Event()
+    real_next = line.next
+
+    def next_then_quit():
+        item = real_next()
+        quitting.set()  # the quit lands right after the take
+        return item
+
+    class QuitLine:
+        def __getattr__(self, name):
+            return next_then_quit if name == "next" else getattr(line, name)
+
+    assert work_one(replace(ctx, line=QuitLine(), gate=gate, quitting=quitting), lambda outcome: None) is False
+    assert not gate.running and [i.url for i in line.snapshot().waiting] == [LINK]  # the link went straight back
+
+
+def test_use_processor_instead_retries_that_link_once_with_its_audio(ctx, line, repo, ytdlp_calls, engine_calls,
+                                                                      monkeypatch):
+    """The worker's side of "Use the processor instead": the link failed on the graphics card with its audio kept; the
+    switch is done; the window puts that one link back. It is not downloaded again: the same audio goes to the engine, now
+    on the processor, and the note is filed once."""
+    from study_transcriber.settings import LiveSettings
+
+    live = LiveSettings(ctx.settings.word_list, "", "gpu")
+    live_ctx = replace(ctx, live=live)
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit30")
+    line.add(LINK, "")
+    work_one(live_ctx, lambda outcome: None)
+    [failed] = line.snapshot().failed
+    assert (failed.failure, failed.attempted_device) == ("engine", "gpu")
+    assert failed.step == "transcribe" and failed.audio and Path(failed.audio).is_file()
+    assert "on the graphics card" in failed.message and len(downloads(ytdlp_calls())) == 1
+    kept_audio = failed.audio
+    # the switch (done by the window under its reservation) ends by telling the worker, and the link goes back once
+    live.set(engine_device="cpu")
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
+    assert line.retry(failed.id) is True
+    assert work_one(live_ctx, lambda outcome: None) is True
+    assert len(downloads(ytdlp_calls())) == 1  # no new download
+    rows = engine_calls()
+    assert [row["argv"][0] for row in rows] == [kept_audio, kept_audio]  # the same audio went to the engine again
+    assert devices_run(engine_calls) == ["gpu", "cpu"]
+    assert repo_files(repo) == [NOTE] and line.snapshot().failed == []
+
+
+def test_a_second_engine_failure_on_the_processor_is_an_ordinary_failure(ctx, line, monkeypatch):
+    from study_transcriber.settings import LiveSettings
+
+    live = LiveSettings(ctx.settings.word_list, "", "cpu")
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit30")
+    line.add(LINK, "")
+    work_one(replace(ctx, live=live), lambda outcome: None)
+    [failed] = line.snapshot().failed
+    assert failed.message.startswith("The speech engine could not be used on the processor. The audio is kept at: ")
+
+
+# ---- Task 22 fix round: findings 9 and 10, through the worker's own backup ------------------------------------------------
+
+def _backup_ctx(pushing, bare, live, states):
+    return replace(pushing, live=live, backup=states.append, submit=None,
+                   settings=replace(pushing.settings, transcripts_remote=str(bare)))
+
+
+def test_a_backup_address_never_regains_an_old_private_verdict(pushing, line, repo, bare, monkeypatch):
+    """Finding 9: private, then disabled, then public at the same address: the second time it is asked about afresh."""
+    from study_transcriber.settings import LiveSettings
+
+    verdict = {"now": "private"}
+    monkeypatch.setattr(commit, "backup_privacy", lambda remote, github=None, git=None, cwd=None: verdict["now"])
+    live = LiveSettings(pushing.settings.word_list, str(bare))
+    states = []
+    backup = worker._Backup(_backup_ctx(pushing, bare, live, states))
+    backup.settle(at_start=True)
+    assert in_sync(repo, bare) and states[-1].state == "up_to_date"
+    live.set(transcripts_remote="")  # disabled
+    backup.settle(asked=True)
+    assert states[-1].state == "off"
+    verdict["now"] = "public"  # the repository was made public while it was off
+    live.set(transcripts_remote=str(bare))  # and the very same address is put back
+    (repo / "later.md").write_text("later\n", encoding="utf-8")
+    git(repo, "add", "--", "later.md")
+    git(repo, "commit", "-q", "-m", "later")
+    backup.settle(asked=True)
+    assert (states[-1].state, states[-1].reason) == ("needs_you", "public")
+    assert not in_sync(repo, bare)  # the new commit was not sent
+
+
+def test_an_address_changed_and_changed_back_between_two_settles_is_asked_about_afresh(pushing, line, repo, bare,
+                                                                                       monkeypatch):
+    from study_transcriber.settings import LiveSettings
+
+    verdict = {"now": "private"}
+    monkeypatch.setattr(commit, "backup_privacy", lambda remote, github=None, git=None, cwd=None: verdict["now"])
+    live = LiveSettings(pushing.settings.word_list, str(bare))
+    states = []
+    backup = worker._Backup(_backup_ctx(pushing, bare, live, states))
+    backup.settle(at_start=True)
+    assert in_sync(repo, bare)
+    live.set(transcripts_remote="")
+    live.set(transcripts_remote=str(bare))  # no settle saw the empty address
+    verdict["now"] = "public"
+    (repo / "later.md").write_text("later\n", encoding="utf-8")
+    git(repo, "add", "--", "later.md")
+    git(repo, "commit", "-q", "-m", "later")
+    backup.settle(asked=True)
+    assert (states[-1].state, states[-1].reason) == ("needs_you", "public")
+
+
+def test_clearing_the_backup_while_the_remote_history_is_read_stops_the_send(pushing, line, repo, bare, monkeypatch):
+    """Finding 10: Save clears the address during the first-time lookup; nothing is sent when the lookup returns."""
+    from study_transcriber.settings import LiveSettings
+
+    monkeypatch.setattr(commit, "backup_privacy", lambda remote, github=None, git=None, cwd=None: "private")
+    live = LiveSettings(pushing.settings.word_list, str(bare))
+
+    def save_during_the_lookup(cmd, kwargs):
+        if "ls-remote" in cmd and "--" in cmd and str(bare) in cmd:
+            live.set(transcripts_remote="")
+        return None
+
+    spy = CountingGit(save_during_the_lookup)
+    states = []
+    ctx = replace(_backup_ctx(pushing, bare, live, states), git=spy)
+    worker._Backup(ctx).settle(at_start=True)
+    assert spy.pushes() == 0 and not in_sync(repo, bare)
+    assert states[-1].state != "up_to_date"
+    worker._Backup(ctx).settle(asked=True)  # with the address still cleared nothing is sent either
+    assert spy.pushes() == 0 and states[-1].state == "off"

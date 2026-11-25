@@ -13,6 +13,7 @@ one step (a temporary file, then ``os.replace``). ``file_stamp`` lets the screen
 import hashlib
 import os
 import re
+import secrets
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -21,8 +22,13 @@ from pathlib import Path
 
 DEFAULT_WORD_LIST = "Claude Code, Claude, Anthropic, n8n, Make, Zapier, GitHub, Python."
 NAMES = ("TRANSCRIPTS_PATH", "TRANSCRIPTS_REMOTE", "ENGINE_PATH", "YTDLP_PATH", "WORD_LIST", "INBOX_REPO",
-         "KEYS_EXPIRE_ON", "THEME")
+         "KEYS_EXPIRE_ON", "THEME", "KEEP_AS", "ENGINE_DEVICE")
 THEMES = ("Dark", "Light", "System")
+# How the transcripts are kept (a plain folder, or a git library with its backup) and which part of the computer the speech
+# engine runs on. Read exactly as written, in lower case. A line that is missing or empty means ``library`` and ``gpu``,
+# because every install made before these names existed (the first one) is a library on the graphics card.
+KEEP_AS_VALUES = ("folder", "library")
+DEVICES = ("gpu", "cpu")
 # GitHub's own shapes for an owner and a repository name (the same ones the backup address is read with).
 GITHUB_OWNER = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})"
 GITHUB_NAME = r"[A-Za-z0-9._-]{1,100}"
@@ -57,29 +63,59 @@ class Settings:
     theme: str = "Dark"  # "Dark", "Light" or "System"
     inbox_repo: str = ""  # the phone inbox, ``owner/name``; empty means no phone route
     keys_expire_on: date | None = None  # when the laptop key and the phone's key stop working
+    keep_as: str = "library"  # "folder" (a plain folder, no git at all) or "library" (a git repository with a backup)
+    engine_device: str = "gpu"  # "gpu" or "cpu": where the speech engine runs
 
 
 class LiveSettings:
-    """The two settings a running worker follows as the Settings screen saves them: the words that come out wrong (used by
-    the next link it starts) and the backup address (checked in the background before anything is sent to it; empty
-    stops the backup at once). Everything else the worker was started with, the transcripts folder included, is used
-    from the next start. Thread-safe: the window writes, the worker reads."""
+    """The settings a running worker follows as the window changes them: the words that come out wrong (used by the next
+    link it starts), the backup address (checked in the background before anything is sent to it; empty stops the backup at
+    once) and the device the speech engine runs on (a switch tells the worker once the new engine is in place; a link
+    already running keeps the one it started with). Everything else the worker was started with, the transcripts folder
+    included, is used from the next start. Thread-safe: the window writes, the worker reads. ``get`` keeps its two-value
+    shape; the device is read with ``device``."""
 
-    def __init__(self, word_list: str, transcripts_remote: str) -> None:
+    def __init__(self, word_list: str, transcripts_remote: str, engine_device: str = "gpu") -> None:
+        _check_device(engine_device)
         self._lock = threading.Lock()
         self._word_list = word_list
         self._remote = transcripts_remote
+        self._device = engine_device
+        self._remote_changes = 0
 
     def get(self) -> tuple[str, str]:
         with self._lock:
             return self._word_list, self._remote
 
-    def set(self, word_list: str | None = None, transcripts_remote: str | None = None) -> None:
+    def address_changes(self) -> int:
+        """How many times the backup address has changed (cleared, set, switched) since this started. A worker that read the
+        address earlier compares this to know that what it read is out of date, also when the address came back to the
+        same text in between."""
+        with self._lock:
+            return self._remote_changes
+
+    def device(self) -> str:
+        with self._lock:
+            return self._device
+
+    def set(self, word_list: str | None = None, transcripts_remote: str | None = None,
+            engine_device: str | None = None) -> None:
+        if engine_device is not None:
+            _check_device(engine_device)
         with self._lock:
             if word_list is not None:
                 self._word_list = word_list or DEFAULT_WORD_LIST  # an empty value keeps the default, as in the file
             if transcripts_remote is not None:
+                if transcripts_remote != self._remote:
+                    self._remote_changes += 1
                 self._remote = transcripts_remote
+            if engine_device is not None:
+                self._device = engine_device
+
+
+def _check_device(device: str) -> None:
+    if device not in DEVICES:
+        raise ValueError("the device is gpu or cpu")
 
 
 def home_dir(env: Mapping[str, str]) -> Path:
@@ -108,16 +144,24 @@ def load_settings(home: Path, env: Mapping[str, str]) -> Settings:
     values = _read(home / "settings.env")
     profile = Path(env.get("USERPROFILE") or Path.home())
     return Settings(
-        transcripts=Path(values.get("TRANSCRIPTS_PATH") or profile / "projects" / "transcripts"),
+        transcripts=_resolved(home, values.get("TRANSCRIPTS_PATH")) or profile / "projects" / "transcripts",
         transcripts_remote=values.get("TRANSCRIPTS_REMOTE", ""),
-        engine=Path(values.get("ENGINE_PATH") or home / "engine"),
-        ytdlp=Path(values.get("YTDLP_PATH") or home / "yt-dlp.exe"),
+        engine=_resolved(home, values.get("ENGINE_PATH")) or home / "engine",
+        ytdlp=_resolved(home, values.get("YTDLP_PATH")) or home / "yt-dlp.exe",
         word_list=values.get("WORD_LIST") or DEFAULT_WORD_LIST,
         home=home,
         theme=values.get("THEME", "Dark"),
         inbox_repo=values.get("INBOX_REPO", ""),
         keys_expire_on=parse_date(values["KEYS_EXPIRE_ON"]) if "KEYS_EXPIRE_ON" in values else None,
+        keep_as=values.get("KEEP_AS", "library"),
+        engine_device=values.get("ENGINE_DEVICE", "gpu"),
     )
+
+
+def _resolved(home: Path, value: str | None) -> Path | None:
+    """A path setting as a full path: one that is not full is read from the working folder, whatever the program's own
+    current folder is (that depends on how it was started). None when the setting is not there."""
+    return home / value if value else None
 
 
 def _read(path: Path) -> dict[str, str]:
@@ -160,6 +204,13 @@ def _checked(name: str, value: str, number: int) -> str:
                 return theme
         raise SettingsError(f"settings.env line {number} has a THEME that is not {', '.join(THEMES[:-1])} or "
                             f"{THEMES[-1]}")
+    if name == "KEEP_AS" and value not in KEEP_AS_VALUES:
+        raise SettingsError(f"settings.env line {number} has a KEEP_AS that is not {' or '.join(KEEP_AS_VALUES)}")
+    if name == "ENGINE_DEVICE" and value not in DEVICES:
+        raise SettingsError(f"settings.env line {number} has an ENGINE_DEVICE that is not {' or '.join(DEVICES)}")
+    if name == "ENGINE_PATH" and Path(value).name in ("", ".", ".."):
+        # The engine's ``.new`` and ``.old`` sit beside it, named from its last part: a drive, a root or a bare dot has none.
+        raise SettingsError(f"settings.env line {number} has an ENGINE_PATH that is not a folder with a name of its own")
     if name == "INBOX_REPO" and not is_inbox_name(value):
         raise SettingsError(f"settings.env line {number} has an INBOX_REPO that is not owner/name")
     if name == "KEYS_EXPIRE_ON" and parse_date(value) is None:
@@ -180,15 +231,26 @@ def file_stamp(home: Path) -> str | None:
         raise SettingsError("settings.env could not be read; save it as a UTF-8 text file") from None
 
 
+_WRITE_LOCK = threading.Lock()  # one write at a time, whoever asks: a Save in Settings and the device switch's own write
+
+
 def write_values(home: Path, changes: Mapping[str, str], expected: str | None, replace_changed: bool = False) -> None:
     """Write ``changes`` (name to value; an empty value keeps the default) into ``settings.env``, leaving every other
     line, the comments and the order as they are. ``expected`` is the stamp the file had when it was read: a file that
     is different now raises ``FileChanged`` and is left alone unless ``replace_changed`` says to go on. ValueError for
     a name the tool does not read or a value that would add a line; SettingsError when the file cannot be read or
-    written (the old file is then still there, and no temporary file is left)."""
+    written (the old file is then still there, and no temporary file is left). The whole read, stamp check, merge and
+    replacement is one step under a lock shared by every caller, so two writers on different threads never both start
+    from the same version of the file: the second reads what the first wrote (or, with a stale stamp, gets
+    ``FileChanged``)."""
     for name, value in changes.items():
         if name not in NAMES or not isinstance(value, str) or re.search(r"[\r\n\x00]", value):
             raise ValueError("not a setting the tool writes")
+    with _WRITE_LOCK:
+        _write_locked(home, changes, expected, replace_changed)
+
+
+def _write_locked(home: Path, changes: Mapping[str, str], expected: str | None, replace_changed: bool) -> None:
     path = home / "settings.env"
     try:
         raw = path.read_bytes()
@@ -252,7 +314,7 @@ def _encode(value: str) -> str:
 
 
 def _replace_file(home: Path, path: Path, data: bytes) -> None:
-    temporary = home / f".settings.env.{os.getpid()}.tmp"
+    temporary = home / f".settings.env.{os.getpid()}.{secrets.token_hex(6)}.tmp"  # its own for every call, not for the process
     try:
         home.mkdir(parents=True, exist_ok=True)
         with open(temporary, "wb") as out:
