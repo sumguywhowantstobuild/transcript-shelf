@@ -108,7 +108,8 @@ CREATE TABLE IF NOT EXISTS filed (
 """
 # Version 3 adds the folder a note was filed in (``line.folder_key``). A file at version 2 gets the column, and its rows are
 # stamped once, in the same transaction, with the transcripts folder in force at that start. Version 5 adds the id of the link
-# row the note was filed under and the result of keeping its subtitles ("kept", "failed" or "none"); both nullable with no
+# row the note was filed under and the result of keeping its subtitles ("short", "kept", "failed" or "none"; "short" from
+# Task 24b, free text, so no version change); both nullable with no
 # default, so a row filed before them reads None (each is added only if it is not there yet, in the one migration).
 _NEW_FILED_COLUMNS = (("folder", "TEXT"), ("filing_id", "INTEGER"), ("captions", "TEXT"))
 _META_SCHEMA = """

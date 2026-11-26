@@ -16,6 +16,12 @@
   goes to the phone inbox, with a clear message when it can't be sent.
 - Phone setup and key renewal pages in Settings: the inbox name and laptop key checked and saved together, the six
   setup steps kept as you tick them, and a four-step renewal that checks one new share at the end.
+- Transcripts can be kept in a plain folder with no Git, and the speech engine can run on the processor when there is
+  no NVIDIA graphics card (a choice you make, never a silent fallback).
+- Read a filed transcript in the window, copy all of it, or save it as a text file or as subtitles.
+- Saved subtitles come in short lines timed to the speech (up to two lines of about 42 characters, shorter for Japanese
+  and Chinese), made from the engine's word timings; a single long word stays whole. If short lines are unavailable,
+  you can save the engine's long captions, under their own label, when the filing has a kept copy.
 
 ### Changed
 <!-- changes to existing behavior -->

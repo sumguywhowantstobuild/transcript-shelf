@@ -256,6 +256,320 @@ def test_a_source_inside_a_junction_is_refused(home, tmp_path):
     assert caption_file(home, 1) is None
 
 
+# -- keeping with a check (Task 24b): the bytes are read back through the handle that wrote them, then checked ---------------
+
+
+class Spy:
+    """A check that records the bytes it was given and what the store's folder looked like at that moment."""
+
+    def __init__(self, folder: Path, answer=True):
+        self.folder, self.answer = folder, answer
+        self.calls: list[bytes] = []
+        self.seen: list[list[str]] = []
+
+    def __call__(self, data: bytes):
+        self.calls.append(data)
+        self.seen.append(names(self.folder))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def temp_names(folder: Path) -> list[str]:
+    return [name for name in names(folder) if ".tmp-" in name]
+
+
+def test_a_check_sees_exactly_the_bytes_that_are_then_filed_before_the_final_name_exists(home, srt):
+    folder = home / CAPTIONS_DIR
+    spy = Spy(folder)
+    assert keep_captions(home, 7, srt, check=spy) == "kept"
+    assert spy.calls == [SRT.encode("utf-8")]  # once, and the whole file
+    assert "7.srt" not in spy.seen[0]  # the check ran before the move
+    assert any(".tmp-" in name for name in spy.seen[0])  # on the temporary file, which was there
+    assert names(folder) == [OWNED_MARKER, "7.srt"]
+    assert (folder / "7.srt").read_bytes() == spy.calls[0] == srt.read_bytes()
+
+
+def test_the_bytes_are_read_back_through_the_handle_that_wrote_them_never_by_name(home, srt, monkeypatch):
+    opened: list[tuple[str, str]] = []
+    real_open = open
+
+    def recording_open(path, mode="r", *args, **kwargs):
+        opened.append((Path(path).name, mode))
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(captions_store, "open", recording_open, raising=False)
+    spy = Spy(home / CAPTIONS_DIR)
+    assert keep_captions(home, 7, srt, check=spy) == "kept"
+    on_the_temporary = [mode for name, mode in opened if ".tmp-" in name]
+    assert on_the_temporary == ["x+b"]  # created new for reading and writing, and never opened again by name
+    assert [mode for name, mode in opened if name == "captions.srt"] == ["rb"]  # the source, read once
+    assert spy.calls == [SRT.encode("utf-8")]
+
+
+class Watching:
+    """The temporary file's handle, recording what is done to it. At the rewind it first changes the first written byte for
+    another one of the same length (as damage during copying would), so only a check given what is read back from this handle
+    can see the change; a check given the source's bytes, or a buffer kept from the copy, cannot."""
+
+    def __init__(self, real):
+        self._real = real
+        self.ops: list[str] = []
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def write(self, data):
+        self.ops.append("write")
+        return self._real.write(data)
+
+    def seek(self, offset, *args):
+        self.ops.append(f"seek({offset})")
+        if offset == 0 and "damaged" not in self.ops:
+            self.ops.append("damaged")
+            self._real.seek(0)
+            self._real.write(b"#")  # the same length: the file is no shorter or longer for it
+            self._real.flush()
+        return self._real.seek(offset, *args)
+
+    def read(self, *args):
+        self.ops.append("read")
+        return self._real.read(*args)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._real.close()
+
+
+def test_the_check_is_given_what_is_read_back_from_the_handle_that_wrote_the_file(home, srt, monkeypatch):
+    handles: list[Watching] = []
+    real_open = open
+
+    def open_watching(path, mode="r", *args, **kwargs):
+        handle = real_open(path, mode, *args, **kwargs)
+        if mode != "x+b":
+            return handle
+        handles.append(Watching(handle))
+        return handles[-1]
+
+    monkeypatch.setattr(captions_store, "open", open_watching, raising=False)
+    spy = Spy(home / CAPTIONS_DIR)
+    assert keep_captions(home, 7, srt, check=spy) == "kept"
+    damaged = b"#" + SRT.encode("utf-8")[1:]
+    assert damaged != SRT.encode("utf-8") and len(damaged) == len(SRT.encode("utf-8"))
+    assert spy.calls == [damaged]  # the bytes in the file now, read back, not the source's and not a copy kept from writing
+    assert (home / CAPTIONS_DIR / "7.srt").read_bytes() == damaged  # and those are the bytes filed
+    [handle] = handles
+    ops = handle.ops
+    assert "write" in ops and ops.index("seek(0)") > ops.index("write")  # rewound after the writing
+    assert ops.index("read") > ops.index("seek(0)")  # and read after the rewind, through this handle
+    assert srt.read_bytes() == SRT.encode("utf-8")  # the source was never touched
+
+
+def test_the_watching_handle_is_what_makes_the_test_above_see_a_read_back(home, srt, monkeypatch):
+    """The check on that test: with no damage made, the same watching gives the source's own bytes, so it is the read-back of
+    the damaged file, not the proxy, that changed what the check was given."""
+    real_open = open
+
+    def open_watching(path, mode="r", *args, **kwargs):
+        handle = real_open(path, mode, *args, **kwargs)
+        if mode != "x+b":
+            return handle
+        watching = Watching(handle)
+        watching.ops.append("damaged")  # (already marked: no damage is made)
+        return watching
+
+    monkeypatch.setattr(captions_store, "open", open_watching, raising=False)
+    spy = Spy(home / CAPTIONS_DIR)
+    assert keep_captions(home, 7, srt, check=spy) == "kept"
+    assert spy.calls == [SRT.encode("utf-8")]
+
+
+def test_without_a_check_the_file_is_made_as_before(home, srt, monkeypatch):
+    opened: list[str] = []
+    real_open = open
+
+    def recording_open(path, mode="r", *args, **kwargs):
+        opened.append(mode)
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(captions_store, "open", recording_open, raising=False)
+    assert keep_captions(home, 7, srt) == "kept"
+    assert "xb" in opened and "x+b" not in opened
+    assert (home / CAPTIONS_DIR / "7.srt").read_bytes() == SRT.encode("utf-8")
+
+
+@pytest.mark.parametrize("answer", [False, None, 0, "yes", 1, RuntimeError("the check broke"), OSError("disk")])
+def test_a_check_that_does_not_say_exactly_true_gives_failed_and_no_final_name(home, srt, answer):
+    folder = home / CAPTIONS_DIR
+    spy = Spy(folder, answer)
+    assert keep_captions(home, 7, srt, check=spy) == "failed"
+    assert len(spy.calls) == 1  # it was asked
+    assert names(folder) == [OWNED_MARKER]  # no final name and the temporary file is gone
+    assert caption_file(home, 7) is None
+
+
+def test_the_check_is_never_asked_when_the_source_is_refused_first(home, tmp_path):
+    folder_source = tmp_path / "a-folder.srt"
+    folder_source.mkdir()
+    spy = Spy(home / CAPTIONS_DIR)
+    for source in (tmp_path / "missing.srt", folder_source):
+        assert keep_captions(home, 7, source, check=spy) == "failed"
+    assert spy.calls == []
+    assert caption_file(home, 7) is None
+
+
+def test_the_check_is_never_asked_for_an_id_that_cannot_name_a_file(home, srt):
+    spy = Spy(home / CAPTIONS_DIR)
+    assert keep_captions(home, 0, srt, check=spy) == "failed"
+    assert spy.calls == [] and not (home / CAPTIONS_DIR).exists()
+
+
+def test_a_name_that_is_taken_is_refused_with_a_check_too(home, srt, tmp_path):
+    assert keep_captions(home, 3, srt) == "kept"
+    other = tmp_path / "other.srt"
+    other.write_bytes(OTHER.encode("utf-8"))
+    folder = home / CAPTIONS_DIR
+    assert keep_captions(home, 3, other, check=Spy(folder)) == "failed"
+    assert (folder / "3.srt").read_bytes() == SRT.encode("utf-8")
+    assert names(folder) == [OWNED_MARKER, "3.srt"]
+
+
+def test_a_source_over_the_limit_takes_at_most_the_limit_and_one_byte_of_temporary_space(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(captions_store, "MAX_BYTES", 100)
+    big = tmp_path / "big.srt"
+    big.write_bytes(b"x" * 5000)
+    folder = home / CAPTIONS_DIR
+    sizes: list[int] = []
+    real_fsync = os.fsync
+
+    def measuring_fsync(fd):
+        sizes.append(os.fstat(fd).st_size)
+        return real_fsync(fd)
+
+    monkeypatch.setattr(captions_store.os, "fsync", measuring_fsync)
+    spy = Spy(folder)
+    assert keep_captions(home, 7, big, check=spy) == "failed"
+    assert sizes == [101]  # copied up to MAX_BYTES + 1 and no further: the first byte over stops it
+    assert spy.calls == []  # a file the store had to cut is never offered to the check, and never filed
+    assert names(folder) == [OWNED_MARKER]
+    assert caption_file(home, 7) is None
+
+
+def test_a_source_of_exactly_the_limit_is_checked_and_one_byte_more_is_not(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(captions_store, "MAX_BYTES", 100)
+    folder = home / CAPTIONS_DIR
+    exact, over = tmp_path / "exact.srt", tmp_path / "over.srt"
+    exact.write_bytes(b"y" * 100)
+    over.write_bytes(b"z" * 101)
+    spy = Spy(folder)
+    assert keep_captions(home, 1, exact, check=spy) == "kept"
+    assert spy.calls == [b"y" * 100] and (folder / "1.srt").read_bytes() == b"y" * 100
+    assert keep_captions(home, 2, over, check=spy) == "failed"
+    assert len(spy.calls) == 1 and caption_file(home, 2) is None  # not asked again
+
+
+class ClosingBadly:
+    """A stand-in for the temporary file's handle whose close really closes it and then says it failed."""
+
+    def __init__(self, real):
+        self._real = real
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def close(self):
+        self._real.close()
+        raise OSError("the close failed")
+
+
+def test_a_close_that_fails_never_gives_the_final_name_and_the_temporary_file_goes(home, srt, monkeypatch):
+    real_open = open
+
+    def open_with_bad_close(path, mode="r", *args, **kwargs):
+        handle = real_open(path, mode, *args, **kwargs)
+        return ClosingBadly(handle) if mode == "x+b" else handle
+
+    monkeypatch.setattr(captions_store, "open", open_with_bad_close, raising=False)
+    folder = home / CAPTIONS_DIR
+    assert keep_captions(home, 7, srt, check=Spy(folder)) == "failed"
+    assert names(folder) == [OWNED_MARKER]  # not the final name, and the temporary file was still removed
+    assert caption_file(home, 7) is None
+
+
+def test_a_removal_that_fails_still_never_gives_the_final_name(home, srt, monkeypatch):
+    def refuse(self, *args, **kwargs):
+        raise PermissionError("in use")
+
+    folder = home / CAPTIONS_DIR
+    spy = Spy(folder, answer=False)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "unlink", refuse)
+        assert keep_captions(home, 7, srt, check=spy) == "failed"  # never raises, whatever the removal does
+    assert caption_file(home, 7) is None and "7.srt" not in names(folder)
+    assert [name for name in names(folder) if name not in (OWNED_MARKER,)] == temp_names(folder)  # at most the .tmp- name
+
+
+def test_a_close_and_a_removal_that_both_fail_leave_only_a_temporary_name(home, srt, monkeypatch):
+    real_open = open
+
+    def open_with_bad_close(path, mode="r", *args, **kwargs):
+        handle = real_open(path, mode, *args, **kwargs)
+        return ClosingBadly(handle) if mode == "x+b" else handle
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError("in use")
+
+    folder = home / CAPTIONS_DIR
+    with monkeypatch.context() as scoped:
+        scoped.setattr(captions_store, "open", open_with_bad_close, raising=False)
+        scoped.setattr(Path, "unlink", refuse)
+        assert keep_captions(home, 7, srt, check=Spy(folder)) == "failed"
+    assert caption_file(home, 7) is None
+    leftovers = [name for name in names(folder) if name != OWNED_MARKER]
+    assert len(leftovers) == 1 and leftovers[0].startswith("7.srt.tmp-")  # which nothing reads and uninstall never matches
+
+
+def test_a_write_that_fails_with_a_check_leaves_nothing(home, srt, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(captions_store.os, "fsync", refuse)
+    spy = Spy(home / CAPTIONS_DIR)
+    assert keep_captions(home, 7, srt, check=spy) == "failed"
+    assert spy.calls == [] and names(home / CAPTIONS_DIR) == [OWNED_MARKER]
+
+
+def test_a_file_that_appears_before_the_move_is_never_replaced_with_a_check(home, srt, monkeypatch):
+    folder = home / CAPTIONS_DIR
+    real = os.rename
+
+    def rename_after_a_file_appears(source, target, *args, **kwargs):
+        Path(target).write_bytes(b"somebody else's file")
+        return real(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(captions_store.os, "rename", rename_after_a_file_appears)
+    assert keep_captions(home, 5, srt, check=Spy(folder)) == "failed"
+    assert (folder / "5.srt").read_bytes() == b"somebody else's file"
+    assert names(folder) == [OWNED_MARKER, "5.srt"]
+
+
+def test_a_source_that_is_a_link_is_refused_before_the_check_is_asked(home, srt, tmp_path, monkeypatch):
+    link = tmp_path / "linked.srt"
+    make_file_link(link, srt, monkeypatch)
+    spy = Spy(home / CAPTIONS_DIR)
+    assert keep_captions(home, 1, link, check=spy) == "failed"
+    assert spy.calls == [] and not (home / CAPTIONS_DIR).exists()
+
+
 # -- reading it back: caption_file ----------------------------------------------------------------------------------------
 
 

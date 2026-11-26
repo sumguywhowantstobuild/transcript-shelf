@@ -48,7 +48,7 @@ class Reply:
     again_file: str | None = None  # with ``again``, for a refused dropped file: File it anyway adds this file again
     # With ``note``: what the row says about the subtitles kept for this filing (the ``Outcome``'s own), for the reply's Read.
     filing_id: int | None = None  # the ``links`` row id; names the kept captions file
-    captions: str | None = None  # "kept", "failed" or "none"; None when the outcome does not say
+    captions: str | None = None  # "short", "kept", "failed" or "none"; None when the outcome does not say
 
 
 @dataclass(frozen=True)

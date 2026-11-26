@@ -2106,11 +2106,12 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def open_at(self, target: str) -> None:
-        """A click on a notification: the window, at the part that needs you when ``target`` is ``"needs"``
+        """A click on a notification: the window, with the board in front (a note being read is closed first, for any target:
+        what the notice promised is on the board, not behind it), at the part that needs you when ``target`` is ``"needs"``
         (the NEEDS YOU tab when narrow; the Needs you list scrolled to its top when wide)."""
         self._surface()
+        self._close_read()
         if target == "needs":
-            self._close_read()  # the failure the notification promised is on the board, not behind a note being read
             if self._narrow:
                 self._select_tab("needs")
             else:

@@ -2938,3 +2938,321 @@ def test_a_duplicate_keeps_no_captions(ctx, line, repo, home):
     outcome = process(start(line), ctx)
     assert (outcome.kind, outcome.filing_id, outcome.captions) == ("duplicate", None, "none")
     assert kept_names(home) == before == ["1.srt"]  # the second link added nothing
+
+
+# ---- Task 24b, half 2: the short lines kept as ``short`` when they hold the long captions' speech ------------------------
+
+from study_transcriber.notetext import MAX_BYTES  # noqa: E402  (this section's own imports stay with it)
+
+# The same speech as DEFAULT_SRT (what the fake engine's long captions say), cut into short lines and timed differently.
+SHORT_TEXT = (
+    "1\n00:00:00,000 --> 00:00:02,000\nHello and welcome.\n\n"
+    "2\n00:00:04,000 --> 00:00:06,000\nToday we use Claude Code\nto build\n\n"
+    "3\n00:00:06,000 --> 00:00:09,500\na small tool.\n"
+)
+SHORT_SRT = SHORT_TEXT.encode("utf-8")
+SMALL_LIMIT = 400  # a small ``MAX_BYTES`` for the cases that need a file over it, in the worker and in the store alike
+SAVE_LONG_TITLE = "Save long captions (about 30 seconds each)"
+
+
+@pytest.fixture
+def short_file(tmp_path, monkeypatch):
+    """Make the fake engine write ``subtitles.srt`` with the given bytes, as the real helper does beside ``captions.srt``."""
+
+    def make(data: bytes) -> Path:
+        path = tmp_path / "short-made-by-the-test.srt"
+        path.write_bytes(data)
+        monkeypatch.setenv("FAKE_ENGINE_SHORT_FILE", str(path))
+        return path
+
+    return make
+
+
+def test_the_frozen_names_of_the_helpers_files():
+    assert worker.SUBTITLES_NAME == "subtitles.srt"
+    assert worker.CAPTIONS_NAME == "captions.srt"
+
+
+def test_a_valid_short_file_is_kept_as_the_filings_subtitles_and_the_row_says_short(ctx, line, repo, home, short_file):
+    short_file(SHORT_SRT)
+    line.add(LINK, "")
+    outcomes = []
+    assert work_one(ctx, outcomes.append) is True
+    assert (outcomes[0].filing_id, outcomes[0].captions) == (1, "short")
+    assert (home / CAPTIONS_DIR / "1.srt").read_bytes() == SHORT_SRT  # the short lines, not the long captions
+    assert kept_names(home) == ["1.srt"]  # one file, no temporary file
+    [row] = line.filed_today()
+    assert (row.rel, row.filing_id, row.captions) == (NOTE, 1, "short")
+    [run_dir] = list((home / "runs").iterdir())
+    assert (run_dir / "engine-1" / "captions.srt").read_bytes() == DEFAULT_SRT  # the long file is untouched in the run
+
+
+def test_the_short_file_is_tried_first_with_the_check_and_the_long_one_only_when_it_is_not_kept(ctx, line, repo, home,
+                                                                                               short_file, monkeypatch):
+    calls = []
+    real = captions_store.keep_captions
+
+    def spy(home_, filing_id, srt, check=None):
+        calls.append((srt.name, check is not None))
+        return real(home_, filing_id, srt, check)
+
+    monkeypatch.setattr(worker, "keep_captions", spy)
+    short_file(SHORT_SRT)
+    process(start(line), ctx)
+    assert calls == [("subtitles.srt", True)]  # kept: the long file is not tried
+    calls.clear()
+    short_file(b"not subtitles at all")
+    line.done(current(line).id)
+    (repo / NOTE).unlink()
+    process(start(line), ctx)
+    assert calls == [("subtitles.srt", True), ("captions.srt", False)]  # refused: then the long one, with no check
+
+
+def test_a_run_without_a_short_file_keeps_the_long_captions_as_before(ctx, line, repo, home, monkeypatch):
+    calls = []
+    real = captions_store.keep_captions
+
+    def spy(home_, filing_id, srt, check=None):
+        calls.append(srt.name)
+        return real(home_, filing_id, srt, check)
+
+    monkeypatch.setattr(worker, "keep_captions", spy)
+    outcome = process(start(line), ctx)
+    assert (outcome.captions, calls) == ("kept", ["captions.srt"])  # a missing file is not even asked about
+    assert (home / CAPTIONS_DIR / "1.srt").read_bytes() == DEFAULT_SRT
+
+
+def padded(text: str, size: int) -> bytes:
+    """``text`` made exactly ``size`` bytes long with spaces at the end of its last line (white space the reader strips)."""
+    data = text.encode("utf-8")
+    assert len(data) <= size
+    return data[:-1] + b" " * (size - len(data)) + data[-1:]
+
+
+BAD_SHORT_FILES = {
+    "over the limit": padded(SHORT_TEXT, SMALL_LIMIT + 1),
+    "not UTF-8": SHORT_SRT.replace(b"small", b"sm\xffll"),
+    "no cue at all": b"just some words\n",
+    "empty": b"",
+    "a block that is not a cue": SHORT_SRT + b"\nthis block is no cue\nnor is this one\n",
+    "the last cue missing": SHORT_TEXT.split("\n\n3\n")[0].encode("utf-8") + b"\n",
+    "a cue's words missing": SHORT_SRT.replace(b"a small tool.", b"a small"),
+    "a word of a cue changed": SHORT_SRT.replace(b"Hello and welcome.", b"Hello and welcom."),
+    "a cue too many": SHORT_SRT + b"\n4\n00:00:09,500 --> 00:00:10,000\nand more.\n",
+}
+GOOD_SHORT_FILES = {
+    "exactly the limit": padded(SHORT_TEXT, SMALL_LIMIT),
+    "other line breaks and spaces": SHORT_TEXT.replace("Hello and welcome.", "Hello\nand   welcome.").encode("utf-8"),
+    "a byte order mark and Windows line ends": b"\xef\xbb\xbf" + SHORT_TEXT.replace("\n", "\r\n").encode("utf-8"),
+}
+
+
+@pytest.mark.parametrize("why", sorted(BAD_SHORT_FILES))
+def test_a_short_file_that_fails_the_check_falls_back_to_the_long_captions_as_kept(ctx, line, repo, home, short_file,
+                                                                                    monkeypatch, why):
+    monkeypatch.setattr(worker, "MAX_BYTES", SMALL_LIMIT)
+    monkeypatch.setattr(captions_store, "MAX_BYTES", SMALL_LIMIT)
+    short_file(BAD_SHORT_FILES[why])
+    outcome = process(start(line), ctx)
+    assert outcome.captions == "kept", why
+    assert (home / CAPTIONS_DIR / "1.srt").read_bytes() == DEFAULT_SRT  # the long file, exactly
+    assert kept_names(home) == ["1.srt"]  # no temporary file of the refused short one
+    assert (repo / NOTE).is_file() and line.snapshot().failed == []  # the note is filed whatever happened to the subtitles
+
+
+@pytest.mark.parametrize("why", sorted(GOOD_SHORT_FILES))
+def test_a_short_file_with_the_same_speech_is_kept_whatever_its_spacing(ctx, line, repo, home, short_file, monkeypatch,
+                                                                         why):
+    monkeypatch.setattr(worker, "MAX_BYTES", SMALL_LIMIT)
+    monkeypatch.setattr(captions_store, "MAX_BYTES", SMALL_LIMIT)
+    short_file(GOOD_SHORT_FILES[why])
+    outcome = process(start(line), ctx)
+    assert outcome.captions == "short", why
+    assert (home / CAPTIONS_DIR / "1.srt").read_bytes() == GOOD_SHORT_FILES[why]
+
+
+def test_the_check_by_itself_says_true_only_for_the_same_speech_within_the_limit(monkeypatch):
+    """The worker's check on its own, apart from the store's bounded copy: each rule refuses by itself."""
+    monkeypatch.setattr(worker, "MAX_BYTES", SMALL_LIMIT)
+    check = worker._same_speech(long_cues())
+    assert check(SHORT_SRT) is True
+    assert check(GOOD_SHORT_FILES["exactly the limit"]) is True
+    assert check(BAD_SHORT_FILES["over the limit"]) is False  # one byte over, though it is otherwise good
+    for why in sorted(BAD_SHORT_FILES):
+        assert check(BAD_SHORT_FILES[why]) is False, why
+    assert check(SHORT_TEXT.encode("utf-16")) is False  # not UTF-8
+    assert check("1\n00:00:00,000 --> 00:00:01,000\nHello and welcome.\n".encode("utf-8")) is False  # a cue missing
+
+
+def test_the_cases_differ_from_a_good_file_by_one_thing_each():
+    """The check on the two tables above: the over-limit file is the exactly-at-limit one plus a byte, and every bad case
+    is a real change to the good file (so none of them could be passing for another reason)."""
+    assert len(BAD_SHORT_FILES["over the limit"]) == len(GOOD_SHORT_FILES["exactly the limit"]) + 1 == SMALL_LIMIT + 1
+    assert len(BAD_SHORT_FILES) == 9
+    for why, data in BAD_SHORT_FILES.items():
+        assert data != SHORT_SRT, why
+
+
+def test_a_dropped_file_keeps_its_short_lines_and_checks_them_against_its_own_long_captions(ctx, line, repo, home,
+                                                                                          video_file, short_file):
+    short_file(SHORT_SRT)
+    item = add_file(line, video_file)
+    outcome = process(item, ctx)
+    assert (outcome.kind, outcome.filing_id, outcome.captions) == ("filed", item.id, "short")
+    assert (home / CAPTIONS_DIR / f"{item.id}.srt").read_bytes() == SHORT_SRT
+
+
+def test_a_dropped_files_short_lines_with_other_words_are_refused_too(ctx, line, repo, home, video_file, short_file):
+    short_file(SHORT_SRT.replace(b"a small tool.", b"a big tool."))
+    item = add_file(line, video_file)
+    outcome = process(item, ctx)
+    assert outcome.captions == "kept"  # both places that keep captions pass the long cues to the check
+    assert (home / CAPTIONS_DIR / f"{item.id}.srt").read_bytes() == DEFAULT_SRT
+
+
+def test_a_store_that_raises_for_the_short_file_still_keeps_the_long_one(ctx, line, repo, home, short_file, monkeypatch):
+    real = captions_store.keep_captions
+
+    def explode_for_the_short_file(home_, filing_id, srt, check=None):
+        if check is not None:
+            raise RuntimeError("the store is broken")
+        return real(home_, filing_id, srt)
+
+    monkeypatch.setattr(worker, "keep_captions", explode_for_the_short_file)
+    short_file(SHORT_SRT)
+    outcome = process(start(line), ctx)
+    assert outcome.captions == "kept" and (repo / NOTE).is_file()
+
+
+def test_a_store_that_fails_for_both_files_records_failed(ctx, line, repo, home, short_file, monkeypatch):
+    monkeypatch.setattr(worker, "keep_captions", lambda *args, **kwargs: "failed")
+    short_file(SHORT_SRT)
+    assert process(start(line), ctx).captions == "failed"
+
+
+def prepared_engine_dir(home: Path, short: bytes | None) -> Path:
+    """An engine folder as a run leaves it, with the long captions and (when given) a plain ``subtitles.srt``."""
+    engine_dir = home / "runs" / "1-run" / "engine-1"
+    engine_dir.mkdir(parents=True)
+    (engine_dir / "captions.srt").write_bytes(DEFAULT_SRT)
+    if short is not None:
+        (engine_dir / "subtitles.srt").write_bytes(short)
+    return engine_dir
+
+
+def long_cues():
+    from study_transcriber.captions import parse_srt
+
+    return parse_srt(DEFAULT_SRT.decode("utf-8"))
+
+
+class FakeItem:
+    id = 5
+
+
+def test_a_short_file_that_is_a_link_is_never_followed_and_the_long_captions_are_kept(ctx, home, tmp_path, monkeypatch):
+    engine_dir = prepared_engine_dir(home, None)
+    real_short = tmp_path / "elsewhere.srt"
+    real_short.write_bytes(SHORT_SRT)
+    link = engine_dir / "subtitles.srt"
+    try:
+        os.symlink(real_short, link)
+    except OSError:  # no right to make one here: a plain copy that is reported as a link, which the same refusal handles
+        link.write_bytes(SHORT_SRT)
+        real_islink = os.path.islink
+        monkeypatch.setattr(captions_store.os.path, "islink", lambda path: Path(path) == link or real_islink(path))
+    assert worker._keep_captions(ctx, FakeItem(), engine_dir, long_cues()) == "kept"
+    assert (home / CAPTIONS_DIR / "5.srt").read_bytes() == DEFAULT_SRT
+    assert kept_names(home) == ["5.srt"]
+
+
+def test_the_same_short_file_as_a_plain_file_is_kept_so_the_link_was_the_reason(ctx, home):
+    engine_dir = prepared_engine_dir(home, SHORT_SRT)
+    assert worker._keep_captions(ctx, FakeItem(), engine_dir, long_cues()) == "short"
+    assert (home / CAPTIONS_DIR / "5.srt").read_bytes() == SHORT_SRT
+
+
+def test_a_run_folder_behind_a_junction_is_not_kept_from_at_all(ctx, home, tmp_path):
+    real = tmp_path / "real-run"
+    (real / "engine-1").mkdir(parents=True)
+    (real / "engine-1" / "captions.srt").write_bytes(DEFAULT_SRT)
+    (real / "engine-1" / "subtitles.srt").write_bytes(SHORT_SRT)
+    runs = home / "runs"
+    runs.mkdir()
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(runs / "1-run"), str(real)], capture_output=True)
+    if made.returncode != 0:
+        pytest.skip("a junction could not be made here")
+    assert worker._keep_captions(ctx, FakeItem(), runs / "1-run" / "engine-1", long_cues()) == "failed"
+    assert not (home / CAPTIONS_DIR).exists() or kept_names(home) == []  # neither file was taken from behind the junction
+
+
+# -- the two tests across the process boundary --------------------------------------------------------------------------
+
+
+def test_a_run_stopped_between_the_two_renames_files_nothing(ctx, line, repo, home, short_file, monkeypatch):
+    """The engine leaves ``subtitles.srt`` and ``captions.srt.part`` and exits non-zero: no note, no captions."""
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "between")
+    short_file(SHORT_SRT)
+    step, message = failure(process, start(line), ctx)
+    assert step == "transcribe" and "exit code 1" in message
+    assert repo_files(repo) == []  # no note
+    assert not (home / CAPTIONS_DIR).exists()  # and no captions of either kind
+    [run_dir] = list((home / "runs").iterdir())
+    assert sorted(p.name for p in (run_dir / "engine-1").iterdir() if p.name != "engine.err") == [
+        "captions.srt.part", "subtitles.srt"]  # the failed run's folder is kept, as today
+    assert line.filed_today() == []
+
+
+def write_big_short_file(path: Path, extra: int) -> None:
+    """A valid short file of ``MAX_BYTES + extra`` bytes with the long captions' speech: its last line ends in spaces. It is
+    written once, here."""
+    path.write_bytes(padded(SHORT_TEXT, MAX_BYTES + extra))
+
+
+@pytest.mark.parametrize("extra, recorded", [(1, "kept"), (0, "short")])
+def test_end_to_end_a_short_file_one_byte_over_the_limit_files_as_kept_and_read_saves_the_long_file(
+        ctx, line, repo, home, tmp_path, monkeypatch, qapp, extra, recorded):
+    from study_transcriber import theme
+    from study_transcriber.read_screen import ReadScreen
+
+    theme.apply(qapp, "dark")
+    big = tmp_path / "big-short.srt"
+    write_big_short_file(big, extra)
+    assert big.stat().st_size == MAX_BYTES + extra
+    monkeypatch.setenv("FAKE_ENGINE_SHORT_FILE", str(big))
+    line.add(LINK, "")
+    outcomes = []
+    assert work_one(ctx, outcomes.append) is True
+    assert outcomes[0].captions == recorded
+    [row] = line.filed_today()
+    assert (row.rel, row.captions) == (NOTE, recorded)
+    from study_transcriber import savefile
+
+    chosen = tmp_path / "chosen"
+    chosen.mkdir()
+    asked = []
+
+    def save(parent, stem, extension, data, forbidden, *, title="", forbidden_dirs=frozenset()):
+        """The real save, answered for at the file picker only: the person picks ``chosen\\mine``."""
+        return savefile.save_as(parent, stem, extension, data, forbidden, title=title, forbidden_dirs=forbidden_dirs,
+                                ask=lambda parent_, title_, name, ext: asked.append((title_, name, ext)) or str(chosen / "mine"),
+                                confirm=lambda *a: False)
+
+    screen = ReadScreen(repo, row.rel, home=home, filing_id=row.filing_id, captions=row.captions,
+                        open_outside=lambda target: None, save=save)
+    try:
+        screen.saveSubsButton.click()
+    finally:
+        screen.close()
+        screen.deleteLater()
+    written = chosen / "mine.srt"
+    assert [entry.name for entry in chosen.iterdir()] == ["mine.srt"]  # the destination is really there, and alone
+    assert len(asked) == 1 and asked[0][2] == ".srt"
+    if recorded == "kept":
+        assert asked[0][0] == SAVE_LONG_TITLE
+        assert written.read_bytes() == DEFAULT_SRT  # exactly the long file on disk, and not a byte of the big one
+        assert (home / CAPTIONS_DIR / "1.srt").read_bytes() == DEFAULT_SRT
+    else:
+        assert asked[0][0] == "Save subtitles"  # the same file one byte smaller is the short one
+        assert written.stat().st_size == MAX_BYTES and written.read_bytes() == (home / CAPTIONS_DIR / "1.srt").read_bytes()
+    assert kept_names(home) == ["1.srt"]  # no temporary file of the big one

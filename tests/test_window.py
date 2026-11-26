@@ -4230,11 +4230,37 @@ def test_a_needs_you_notification_closes_the_read_panel_first(make_fake, qtbot, 
     window.open_at("needs")
     assert window._read_page is None and window._stack.currentIndex() == 0 and window._stack.count() == 1
     assert window.isVisible() and needs_rows(window)[0].isVisibleTo(window)
+
+
+@pytest.mark.parametrize("narrow", [False, True])
+def test_a_board_notification_closes_the_read_panel_first_too(make_fake, qtbot, fake, repo, narrow):
+    """A filed or failed link's notice (target ``board``) is on the board, not behind the note being read; unlike a Needs you
+    notice it leaves the list and tab as they are."""
+    fake.filed_rows.append(filed("A title", rel=put_note(repo)))
+    window = make_fake()
+    window.resize(480 if narrow else 1040, 760)
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
     if narrow:
         window._select_tab("filed")
     qtbot.mouseClick(read_button(rows(window)[0]), Qt.MouseButton.LeftButton)
-    window.open_at("board")  # any other target leaves what is on screen as it is
-    assert window._read_page is not None
+    assert window._read_page is not None and window._stack.currentWidget() is window._read_page
+    window.hide()  # as when it sits in the tray
+    window.open_at("board")
+    assert window._read_page is None and window._stack.currentIndex() == 0 and window._stack.count() == 1
+    assert window.isVisible() and rows(window)[0].isVisibleTo(window)  # the board is what is on screen now
+    if narrow:
+        assert window._tab == "filed"  # the tab the person was on is not changed by a board notice
+    window.open_at("board")  # and with no panel open there is nothing to close and nothing to break
+    assert window._read_page is None and window._stack.currentIndex() == 0
+
+
+def test_a_notification_with_no_read_panel_open_only_shows_the_window(make_fake, qtbot, fake, repo):
+    fake.filed_rows.append(filed("A title", rel=put_note(repo)))
+    window = make_fake()
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    window.hide()
+    window.open_at("board")
+    assert window.isVisible() and window._read_page is None
 
 
 def test_read_is_not_opened_over_the_settings_screen(make_fake, qtbot, fake, repo):

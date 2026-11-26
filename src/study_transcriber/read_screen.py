@@ -36,13 +36,15 @@ from study_transcriber.window import NOT_IN_FOLDER, _ElidedLabel, _label, _outli
 NOT_SHOWN = "This note doesn't match the transcript rules, so it can't be shown here."
 WARN_NOTE = "It may have been changed by hand. Open file shows it as it is."
 NOTHING_TO_SAVE = "Nothing to copy or save from this note."
-SUBS_ON = "Timed by the engine, line by line, for a video player."
+SUBS_SHORT = "Short lines timed to the speech, for a video player."  # the row says "short"
+SUBS_LONG = "Long captions, about 30 seconds each, timed by the engine."  # the row says "kept"
 SUBS_FAILED = "No subtitles were kept for this transcript"
 SUBS_OLD = "Subtitles are kept for transcripts made from version 0.2 on"
 SUBS_UNREADABLE = "The subtitles could not be read."
 OPEN_FAILED = "The file could not be opened."
 SAVE_TEXT_TITLE = "Save as text"
-SAVE_SUBS_TITLE = "Save the engine's original captions"  # always: the note may have changed since it was filed
+SAVE_SUBS_TITLE = "Save subtitles"  # the row says "short"
+SAVE_LONG_TITLE = "Save long captions (about 30 seconds each)"  # the row says "kept"
 RAIL_WIDTH = 280
 TEXT_WIDTH = 640  # the text column's widest line
 _NARROW_RAIL_HEIGHT = 300  # the rail below the text, scrolling inside this
@@ -51,14 +53,15 @@ _WIDGET_MAX = 16777215
 
 def subtitles_state(note: NoteText, captions: str | None, caption_there: bool) -> tuple[str, str]:
     """What Save subtitles… shows: ``("hidden", "")`` for a written X post (no timings) or a row that has no captions of
-    its own (``captions`` "none"); ``("on", words)`` when the copy was kept and its file is there; otherwise
-    ``("off", reason)``, the reason also written under the button."""
+    its own (``captions`` "none"); ``("on", words)`` when short lines (``"short"``) or the long captions (``"kept"``) were
+    kept and the filing's own file is there, with the words for that kind; otherwise ``("off", reason)``, the reason also
+    written under the button."""
     if (note.platform == "x" and not note.timed) or captions == "none":
         return "hidden", ""
     if captions is None:
         return "off", SUBS_OLD
-    if captions == "kept" and caption_there:
-        return "on", SUBS_ON
+    if caption_there and captions in ("short", "kept"):
+        return "on", SUBS_SHORT if captions == "short" else SUBS_LONG
     return "off", SUBS_FAILED  # "failed", a kept copy whose file is gone, or an answer this version does not know
 
 
@@ -190,8 +193,8 @@ class _Value(QTextEdit):
 
 class ReadScreen(QWidget):
     """``leave`` is sent by ``‹ Board``. ``rel`` is the note's name in ``repo`` (the transcripts folder); ``filing_id`` and
-    ``captions`` are what the row says about the subtitles kept for it (``captions``: "kept", "failed", "none", or None for
-    a row filed before they were kept); ``home`` is the working folder the caption lookup is given."""
+    ``captions`` are what the row says about the subtitles kept for it (``captions``: "short", "kept" (the long captions),
+    "failed", "none", or None for a row filed before they were kept); ``home`` is the working folder the caption lookup is given."""
 
     leave = Signal()
 
@@ -446,11 +449,17 @@ class ReadScreen(QWidget):
         self._values["Filed"].set_text(f"{note.filed.day} {note.filed:%b %Y}" if note.filed else "unknown")
         self._values["Source"].set_text(note.url or "No link")
         self._refresh_subtitles()
-        count = _words(note)
+        self._say_count()
+
+    def _say_count(self) -> None:
+        """The footer's resting line: the note's word count."""
+        if self._note is None:
+            return
+        count = _words(self._note)
         self._say(f"{count} word{'' if count == 1 else 's'} · the line keeps running while you are here.")
 
     def _caption(self) -> Path | None:
-        if self._captions != "kept" or self._filing_id is None:
+        if self._captions not in ("short", "kept") or self._filing_id is None:
             return None
         return self._caption_file(self._home, self._filing_id)
 
@@ -466,9 +475,7 @@ class ReadScreen(QWidget):
         if not shown:
             return
         self.saveSubsButton.setEnabled(state == "on")
-        self.saveSubsButton.setToolTip("")
-        if state == "off":
-            ui.tip(self.saveSubsButton, words)
+        ui.tip(self.saveSubsButton, words)  # on or off, the tooltip is the note's words
         ui.plain(self.subsNote, words)
         _set_property(self.subsNote, "tone", "muted" if state == "on" else "warn")
 
@@ -502,7 +509,9 @@ class ReadScreen(QWidget):
         except savefile.SaveError as error:
             self._say(str(error), "bad")
             return
-        if saved is not None:  # Cancel (or a No to replacing) says nothing and writes nothing
+        if saved is None:  # Cancel (or a No to replacing) writes nothing; the footer goes back to the note's word count
+            self._say_count()
+        else:
             self._say(f"Saved {saved.name}.", "done")
 
     def _save_text(self) -> None:
@@ -527,7 +536,7 @@ class ReadScreen(QWidget):
         if not data or len(data) > MAX_BYTES:
             self._say(SUBS_UNREADABLE, "bad")
             return
-        self._saved(path, ".srt", data, SAVE_SUBS_TITLE)
+        self._saved(path, ".srt", data, SAVE_SUBS_TITLE if self._captions == "short" else SAVE_LONG_TITLE)
 
     def _open(self, target: Path) -> None:
         try:

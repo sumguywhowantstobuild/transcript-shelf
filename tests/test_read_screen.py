@@ -366,26 +366,110 @@ def test_two_filings_cannot_overwrite_each_others_original_captions(make, tmp_pa
     assert (tmp_path / "mine.srt").read_bytes() == b"TWELVE" and footer.text() == "Saved mine.srt."
 
 
-def test_save_subtitles_on_when_the_copy_was_kept_and_is_there(make, tmp_path, outside, repo):
+SHORT_NOTE = "Short lines timed to the speech, for a video player."
+LONG_NOTE = "Long captions, about 30 seconds each, timed by the engine."
+SHORT_TITLE = "Save subtitles"
+LONG_TITLE = "Save long captions (about 30 seconds each)"
+
+
+@pytest.mark.parametrize("captions, note, title", [("short", SHORT_NOTE, SHORT_TITLE), ("kept", LONG_NOTE, LONG_TITLE)])
+def test_save_subtitles_on_when_the_copy_was_kept_and_is_there(make, tmp_path, outside, repo, captions, note, title):
     outside.caption = caption(tmp_path)
     rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
-    screen = make(rel=rel, filing_id=12, captions="kept")
+    screen = make(rel=rel, filing_id=12, captions=captions)
     button = child(screen, QPushButton, "saveSubs")
-    assert button.isEnabled() and button.toolTip() == ""
-    assert child(screen, QLabel, "readSubsNote").text() == "Timed by the engine, line by line, for a video player."
+    assert button.isEnabled() and shown(screen, QPushButton, "saveSubs")
+    assert child(screen, QLabel, "readSubsNote").text() == note
+    assert note in button.toolTip()  # an enabled button's tooltip is the note's words, never cleared
+    assert child(screen, QLabel, "readSubsNote").property("tone") == "muted"
     assert outside.caption_asked == [(tmp_path / "home", 12)]
     outside.save_answer = tmp_path / "out.srt"
     button.click()
-    stem, extension, data, forbidden, title = outside.saves[-1]
-    assert (stem, extension, data, title) == ("2026-11-20-three-n8n-tricks-7301", ".srt", SRT,
-                                              "Save the engine's original captions")  # the kept file's exact bytes
+    stem, extension, data, forbidden, saved_title = outside.saves[-1]
+    assert (stem, extension, data, saved_title) == ("2026-11-20-three-n8n-tricks-7301", ".srt", SRT, title)  # exact bytes
     assert forbidden == {repo / rel, outside.caption}  # neither the note nor the kept captions can be overwritten
     assert child(screen, QLabel, "readFooterText").text() == "Saved out.srt."
+
+
+def test_the_two_kinds_of_captions_have_their_own_words_and_the_old_title_is_gone(make, tmp_path, outside):
+    outside.caption = caption(tmp_path)
+    words = {}
+    for captions in ("short", "kept"):
+        screen = make(filing_id=12, captions=captions)
+        words[captions] = (child(screen, QLabel, "readSubsNote").text(), child(screen, QPushButton, "saveSubs").toolTip())
+    assert words["short"][0] != words["kept"][0] and words["short"][1] != words["kept"][1]
+    from study_transcriber import read_screen
+
+    assert not hasattr(read_screen, "SUBS_ON")  # Task 24's one wording for both is replaced
+    assert read_screen.SAVE_SUBS_TITLE != "Save the engine's original captions"
+
+
+@pytest.mark.parametrize("captions", ["short", "kept"])
+def test_short_and_kept_are_saveable_only_while_that_filings_own_file_is_there(make, tmp_path, outside, captions):
+    outside.caption = None
+    screen = make(filing_id=12, captions=captions)
+    button = child(screen, QPushButton, "saveSubs")
+    assert shown(screen, QPushButton, "saveSubs") and not button.isEnabled()
+    assert child(screen, QLabel, "readSubsNote").text() == FAILED_COPY  # a missing file keeps Task 24's words
+    assert FAILED_COPY in button.toolTip()
+    outside.caption = caption(tmp_path)
+    assert make(filing_id=12, captions=captions).findChild(QPushButton, "saveSubs").isEnabled()
+    assert outside.caption_asked[-1] == (tmp_path / "home", 12)  # asked for the filing's own id, nobody else's
+
+
+def test_a_short_row_with_no_filing_id_has_nothing_to_save(make, tmp_path, outside):
+    outside.caption = caption(tmp_path)
+    screen = make(filing_id=None, captions="short")
+    assert not child(screen, QPushButton, "saveSubs").isEnabled()
+    assert outside.caption_asked == []
+
+
+def test_the_footer_goes_back_to_the_word_count_after_cancel_and_after_a_no(make, repo, tmp_path, outside):
+    outside.caption = caption(tmp_path)
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
+    screen = make(rel=rel, filing_id=12, captions="short")
+    footer = child(screen, QLabel, "readFooterText")
+    count_line = "20 words · the line keeps running while you are here."
+    assert footer.text() == count_line
+    for button in ("saveText", "saveSubs"):
+        outside.save_answer = tmp_path / "out"
+        child(screen, QPushButton, button).click()
+        assert footer.text() == "Saved out." and footer.property("kind") == "done"
+        outside.save_answer = None  # Cancel
+        child(screen, QPushButton, button).click()
+        assert footer.text() == count_line and footer.property("kind") == "plain", button
+        assert count_line in footer.toolTip()
+    # A No to "Replace it?", through the real save: the file named is already there.
+    existing = tmp_path / "mine.srt"
+    existing.write_bytes(b"theirs")
+    asked = []
+
+    def real_save(parent, stem, ext, data, forbidden, *, title="", forbidden_dirs=frozenset()):
+        return savefile.save_as(parent, stem, ext, data, forbidden, title=title, forbidden_dirs=forbidden_dirs,
+                                ask=lambda *a: str(existing), confirm=lambda *a: asked.append(a) or False)
+
+    screen = make(rel=rel, filing_id=12, captions="short", save=real_save)
+    footer = child(screen, QLabel, "readFooterText")
+    child(screen, QPushButton, "copyAll").click()
+    assert footer.text().startswith("Copied")  # something other than the count line is showing
+    child(screen, QPushButton, "saveSubs").click()
+    assert len(asked) == 1 and existing.read_bytes() == b"theirs"  # asked, answered No, nothing replaced
+    assert footer.text() == count_line and footer.property("kind") == "plain"
+
+
+def test_a_refusal_still_shows_its_own_words_not_the_count_line(make, outside, tmp_path):
+    outside.caption = caption(tmp_path)
+    screen = make(filing_id=12, captions="short")
+    outside.save_error = savefile.SaveError(savefile.NAME_REFUSED)
+    child(screen, QPushButton, "saveSubs").click()
+    footer = child(screen, QLabel, "readFooterText")
+    assert footer.text() == savefile.NAME_REFUSED and footer.property("kind") == "bad"
 
 
 @pytest.mark.parametrize("captions, file_there, reason", [
     ("failed", False, FAILED_COPY),
     ("kept", False, FAILED_COPY),       # the copy was kept but its file is not there now
+    ("short", False, FAILED_COPY),
     (None, False, OLD_ROW),             # a note filed before this version
 ])
 def test_save_subtitles_disabled_with_reason(make, tmp_path, outside, captions, file_there, reason):
@@ -431,8 +515,11 @@ def test_a_captions_file_that_cannot_be_read_is_told(make, tmp_path, outside):
 def test_the_subtitles_decision_by_itself():
     video = note_text_for("tiktok", True)
     post = note_text_for("x", False)
-    assert subtitles_state(video, "kept", True) == ("on", "Timed by the engine, line by line, for a video player.")
+    assert subtitles_state(video, "kept", True) == ("on", LONG_NOTE)
+    assert subtitles_state(video, "short", True) == ("on", SHORT_NOTE)
     assert subtitles_state(video, "kept", False) == ("off", FAILED_COPY)
+    assert subtitles_state(video, "short", False) == ("off", FAILED_COPY)
+    assert subtitles_state(post, "short", True) == ("hidden", "")
     assert subtitles_state(video, "failed", True) == ("off", FAILED_COPY)
     assert subtitles_state(video, None, False) == ("off", OLD_ROW)
     assert subtitles_state(video, "none", False) == ("hidden", "")

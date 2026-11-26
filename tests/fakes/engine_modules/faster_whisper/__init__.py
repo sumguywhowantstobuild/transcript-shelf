@@ -12,15 +12,46 @@ fake_record.note("import faster_whisper")
 
 
 @dataclass
+class Word:
+    """The real engine's ``Word`` (start, end, word, probability): the text is called ``word``."""
+
+    start: float
+    end: float
+    word: str
+    probability: float = 1.0
+
+
+@dataclass
 class Segment:
     start: float
     end: float
     text: str
+    words: list | None = None
+
+
+class _SegmentWithBrokenWords(Segment):
+    """A segment whose ``words`` cannot be read (the engine failing while a caption's words are looked at)."""
+
+    @property
+    def words(self):
+        raise RuntimeError("fake: the words of this segment cannot be read")
+
+    @words.setter
+    def words(self, value) -> None:
+        pass
 
 
 @dataclass
 class Info:
     duration: float
+    language: str = "en"
+
+
+def _even_words(start: float, end: float, text: str) -> list[Word]:
+    tokens = text.split()
+    count = max(1, len(tokens))
+    edges = [round(start + (end - start) * number / count, 3) for number in range(count)] + [end]
+    return [Word(edges[number], edges[number + 1], " " + token) for number, token in enumerate(tokens)]
 
 
 class _Extractor:
@@ -48,12 +79,19 @@ class BatchedInferencePipeline:
 
     def transcribe(self, audio, **options):
         fake_record.note("transcribe " + json.dumps({"samples": len(audio), **options}, sort_keys=True))
-        return self._segments(), Info(fake_record.duration())
+        return self._segments(options.get("word_timestamps") is True), Info(fake_record.duration(), fake_record.language())
 
-    def _segments(self):
+    def _segments(self, with_words: bool):
         if fake_record.fails("before_first"):
             raise RuntimeError("fake: CUDA failed before the first segment")
-        for number, (start, end, text) in enumerate(fake_record.segments(), start=1):
-            yield Segment(start, end, text)
+        for number, (start, end, text, *rest) in enumerate(fake_record.segments(), start=1):
+            if not with_words:
+                words = None
+            elif rest:
+                words = None if rest[0] is None else [Word(a, b, word) for a, b, word in rest[0]]
+            else:
+                words = _even_words(start, end, text)
+            kind = _SegmentWithBrokenWords if fake_record.words_fail() == number else Segment
+            yield kind(start, end, text, words)
             if number == 1 and fake_record.fails("after_first"):
                 raise RuntimeError("fake: CUDA failed after the first segment")

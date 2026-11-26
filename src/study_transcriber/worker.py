@@ -17,9 +17,10 @@ filing a note takes its video off the list, and the changed list goes on the out
 each batch the worker also looks for notes a person deleted or changed by hand and tells the window; it never stages,
 commits or restores them.
 
-A video or a dropped file also keeps the engine's own ``captions.srt`` for its filing right after the note is written
-(``captions_store``, named by the link row's id); the outcome and the filed row record whether it was ``kept`` or ``failed``,
-and a copy that fails never fails the link. A written X post and a duplicate have none.
+A video or a dropped file also keeps captions for its filing right after the note is written (``captions_store``, named by
+the link row's id): the helper's short lines (``subtitles.srt``) when the store's check accepts them, which records
+``short``, else the engine's own long ``captions.srt``, which records ``kept`` or ``failed``. A copy that fails never fails
+the link. A written X post and a duplicate have none.
 
 In folder mode (``settings.keep_as``) none of the git parts exist: no outbox row is made, nothing is committed or pushed,
 there is no privacy check, no hand-change scan and no deleted-list lookup, and a deleted note's link simply files again.
@@ -28,6 +29,7 @@ The worker makes no git call at all, and a note is written only through ``note_p
 
 import hashlib
 import math
+import os
 import re
 import shutil
 import threading
@@ -38,7 +40,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from study_transcriber import background, net
-from study_transcriber.captions import CAPTIONS_NAME, EngineUnusable, transcribe
+from study_transcriber.captions import CAPTIONS_NAME, Cue, EngineUnusable, parse_srt, transcribe
 from study_transcriber.captions_store import keep_captions
 from study_transcriber.checker import check_note
 from study_transcriber.commit import (
@@ -56,6 +58,7 @@ from study_transcriber.engine_helper import FORMAT_WHITELIST
 from study_transcriber.linkline import NETWORK_REFUSED, is_network_path, tags_from_text, valid_file_path
 from study_transcriber.links import clean_page_url, platform_for_host
 from study_transcriber.note import note_rel, render_note, render_post_note
+from study_transcriber.notetext import MAX_BYTES
 from study_transcriber.paragraphs import group
 from study_transcriber.proc import Result, run
 from study_transcriber.repo import find_by_url, find_existing, note_path, repo_problem, write_new
@@ -64,6 +67,7 @@ from study_transcriber.startup import Tools
 from study_transcriber.xpost import XPostError, fetch_post, post_title, status_id
 
 _IDLE_SECONDS = 0.2
+SUBTITLES_NAME = "subtitles.srt"  # the helper's short lines, beside ``captions.srt`` (the tool never imports the helper)
 
 
 def _ignore(*args) -> None:
@@ -118,7 +122,7 @@ class Outcome:
     deleted_on: date | None = None  # "deleted" only: the day the list says it was deleted
     file_path: str | None = None  # "deleted" only, for a dropped file: the file File it anyway adds again
     # "filed" only, for a video or a dropped file: the link row's id (its caption file is ``captions\<id>.srt``) and what
-    # became of the copy, "kept" or "failed". A written X post and a duplicate keep the defaults: no id, "none".
+    # became of the copy: "short" (the helper's short lines), "kept" (the long captions) or "failed". A written X post and a duplicate keep the defaults: no id, "none".
     filing_id: int | None = None
     captions: str = "none"
 
@@ -194,18 +198,49 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     text = render_note(info, tags, paragraphs, today, item.url, words)
 
     _check_and_write(ctx, step, rel, text)
-    captions = _keep_captions(ctx, item, engine_dir)
+    captions = _keep_captions(ctx, item, engine_dir, cues)
     _take_off_the_list(ctx, info.platform, info.video_id, info.title)
     return Outcome("filed", repo / rel, f"Filed {rel}", info.title, info.platform, tuple(tags), filing_id=item.id,
                    captions=captions)
 
 
-def _keep_captions(ctx: Context, item: Item, engine_dir: Path) -> str:
-    """Keep the engine's ``captions.srt`` for this filing, right after its note is written (the row records the result with
-    the note, before the run folder can be removed). ``"kept"`` or ``"failed"``; whatever goes wrong here never fails the
+def _same_speech(cues: list[Cue]) -> Callable[[bytes], bool]:
+    """The check the caption store runs on the helper's ``subtitles.srt`` before it is filed (Task 24b, design 2026-11-26
+    section 3): no more than ``MAX_BYTES``, strict UTF-8, accepted by ``parse_srt``, and holding the same speech as the long
+    captions the run already read (``cues``): all the cues' texts joined, with every run of white space removed, are equal.
+    So a short file missing a cue or a cue's words is refused. Anything that goes wrong is a refusal."""
+    wanted = _squeezed(cues)
+
+    def check(data: bytes) -> bool:
+        try:
+            if len(data) > MAX_BYTES:
+                return False
+            return _squeezed(parse_srt(data.decode("utf-8"))) == wanted
+        except Exception:  # not UTF-8, not captions, or a cue-less file: all one answer
+            return False
+
+    return check
+
+
+def _squeezed(cues: list[Cue]) -> str:
+    return "".join("".join(cue.text.split()) for cue in cues)
+
+
+def _keep_captions(ctx: Context, item: Item, engine_dir: Path, cues: list[Cue]) -> str:
+    """Keep this filing's captions, right after its note is written (the row records the result with the note, before the
+    run folder can be removed). The helper's ``subtitles.srt`` is tried first, through the store's check against ``cues``
+    (the long captions this run read): kept, it is ``"short"``. When it is missing, or is refused, or cannot be kept, the
+    engine's own ``captions.srt`` is kept as before: ``"kept"`` or ``"failed"``. Whatever goes wrong here never fails the
     link: the note is already written and safe."""
+    home = ctx.settings.home
     try:
-        return keep_captions(ctx.settings.home, item.id, engine_dir / CAPTIONS_NAME)
+        if os.path.lexists(engine_dir / SUBTITLES_NAME):  # (a link is asked about too: the store refuses it itself)
+            if keep_captions(home, item.id, engine_dir / SUBTITLES_NAME, check=_same_speech(cues)) == "kept":
+                return "short"
+    except Exception:
+        pass
+    try:
+        return keep_captions(home, item.id, engine_dir / CAPTIONS_NAME)
     except Exception:
         return "failed"
 
@@ -348,7 +383,7 @@ def _file_from_disk(item: Item, ctx: Context, step: Callable[..., None]) -> Outc
     text = render_note(made, tags, paragraphs, today, item.url, source_file=None if item.url else source.name,
                        stamp_links=info is not None)
     _check_and_write(ctx, step, rel, text)
-    captions = _keep_captions(ctx, item, engine_dir)
+    captions = _keep_captions(ctx, item, engine_dir, cues)
     if info is not None:
         _take_off_the_list(ctx, info.platform, info.video_id, title)
     if item.url:
