@@ -1,0 +1,1 @@
+This folder is a Study Transcriber transcripts repo. The tool files notes here only when this file is present.
