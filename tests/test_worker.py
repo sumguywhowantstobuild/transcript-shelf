@@ -170,7 +170,8 @@ def front_matter(path: Path) -> dict:
 def test_success_writes_one_note(ctx, line, repo, home):
     item = start(line, topic="Python, n8n")
     outcome = process(item, ctx)
-    assert outcome == Outcome("filed", repo / NOTE, f"Filed {NOTE}", "A talk", "youtube", ("python", "n8n"))
+    assert outcome == Outcome("filed", repo / NOTE, f"Filed {NOTE}", "A talk", "youtube", ("python", "n8n"),
+                              filing_id=item.id, captions="kept")
     assert repo_files(repo) == [NOTE]
     meta = front_matter(repo / NOTE)
     assert rules.check(meta) == []
@@ -642,7 +643,8 @@ def test_work_one_files_the_link_and_marks_it_done(ctx, line, repo):
     assert work_one(ctx, finished.append) is True
     snap = line.snapshot()
     assert snap.done == 1 and snap.current is None and snap.failed == []
-    assert finished == [Outcome("filed", repo / NOTE, f"Filed {NOTE}", "A talk", "youtube", ())]
+    assert finished == [Outcome("filed", repo / NOTE, f"Filed {NOTE}", "A talk", "youtube", (), filing_id=1,
+                                captions="kept")]
 
 
 def test_the_outcome_fields_the_window_needs_have_defaults():
@@ -1518,7 +1520,8 @@ def test_facebook_with_no_video_stays_a_site_changed_failure(ctx, line, repo, mo
 def test_video_post_words_above_transcript(ctx, line, repo, x_video, steps, engine_calls):
     ctx, embed = x_ctx(ctx)
     outcome = process(start(line, X_LINK), ctx)
-    assert outcome == Outcome("filed", repo / X_VIDEO_NOTE, f"Filed {X_VIDEO_NOTE}", "pennyfield - " + X_WORDS, "x", ())
+    assert outcome == Outcome("filed", repo / X_VIDEO_NOTE, f"Filed {X_VIDEO_NOTE}", "pennyfield - " + X_WORDS, "x", (),
+                              filing_id=1, captions="kept")  # an X video has captions; only a written post has none
     assert embed.asked == [oembed_url(X_LINK)]
     text = (repo / X_VIDEO_NOTE).read_text(encoding="utf-8")
     body = text.partition("\n---\n")[2]
@@ -1905,7 +1908,7 @@ def test_the_real_ffprobe_accepts_each_kind_of_file_the_tool_takes(real_tools, t
 def test_file_without_link_files_under_other_titled_from_name(ctx, line, repo, video_file, ytdlp_calls, steps):
     outcome = process(add_file(line, video_file, topic="Python, n8n"), ctx)
     assert outcome == Outcome("filed", repo / FILE_NOTE, f"Filed {FILE_NOTE}", "Course week 3", "other",
-                              ("python", "n8n"))
+                              ("python", "n8n"), filing_id=1, captions="kept")
     assert repo_files(repo) == [FILE_NOTE]
     text = (repo / FILE_NOTE).read_text(encoding="utf-8")
     meta = front_matter(repo / FILE_NOTE)
@@ -1937,7 +1940,8 @@ def test_a_file_name_from_a_stranger_cannot_break_the_note(ctx, line, repo, tmp_
 
 def test_file_with_link_files_under_site_and_dedups(ctx, line, repo, home, video_file, ytdlp_calls, engine_calls, steps):
     outcome = process(add_file(line, video_file, LINK, "ai"), ctx)
-    assert outcome == Outcome("filed", repo / NOTE, f"Filed {NOTE}", "A talk", "youtube", ("ai",))
+    assert outcome == Outcome("filed", repo / NOTE, f"Filed {NOTE}", "A talk", "youtube", ("ai",), filing_id=1,
+                              captions="kept")
     meta = front_matter(repo / NOTE)
     assert rules.check(meta) == []
     assert (meta["video_id"], meta["creator"], meta["url"], meta["duration_seconds"]) == (
@@ -1975,7 +1979,8 @@ def test_file_with_link_whose_details_fail_is_still_filed(ctx, line, repo, video
     monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
     monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [facebook] 777: The video is not available, Facebook said")
     outcome = process(add_file(line, video_file, DEAD_LINK, "ai"), ctx)
-    assert outcome == Outcome("filed", repo / DEAD_NOTE, f"Filed {DEAD_NOTE}", "Course week 3", "facebook", ("ai",))
+    assert outcome == Outcome("filed", repo / DEAD_NOTE, f"Filed {DEAD_NOTE}", "Course week 3", "facebook", ("ai",),
+                              filing_id=1, captions="kept")
     text = (repo / DEAD_NOTE).read_text(encoding="utf-8")
     meta = front_matter(repo / DEAD_NOTE)
     assert rules.check(meta) == [] and check_note(DEAD_NOTE, text) == []
@@ -2772,3 +2777,164 @@ def test_clearing_the_backup_while_the_remote_history_is_read_stops_the_send(pus
     assert states[-1].state != "up_to_date"
     worker._Backup(ctx).settle(asked=True)  # with the address still cleared nothing is sent either
     assert spy.pushes() == 0 and states[-1].state == "off"
+
+
+# ---- Task 24, half 2: subtitles kept per filing ---------------------------------------------------------------------------
+
+import study_transcriber.captions_store as captions_store  # noqa: E402  (this section's own imports stay with it)
+from study_transcriber.captions_store import CAPTIONS_DIR, OWNED_MARKER as CAPTIONS_MARKER, caption_file  # noqa: E402
+
+DEFAULT_SRT = (
+    "1\n00:00:00,000 --> 00:00:04,000\nHello and welcome.\n\n"
+    "2\n00:00:04,000 --> 00:00:09,500\nToday we use Claude Code\nto build a small tool.\n"
+).encode("utf-8")
+
+
+def video_json(video_id: str, title: str) -> str:
+    """yt-dlp's metadata line for one video (the fake prints it as given)."""
+    return json.dumps({"id": video_id, "extractor_key": "Youtube", "title": title, "uploader": "A speaker",
+                       "duration": 84.4, "webpage_url": f"https://www.youtube.com/watch?v={video_id}",
+                       "is_live": False})
+
+
+def kept_names(home: Path) -> list[str]:
+    folder = home / CAPTIONS_DIR
+    return sorted(p.name for p in folder.iterdir() if p.name != CAPTIONS_MARKER) if folder.exists() else []
+
+
+def test_captions_kept_and_row_records_result_before_run_removed(ctx, line, repo, home, monkeypatch):
+    events = []
+    real_keep, real_done = captions_store.keep_captions, line.done
+
+    def keep(home_, filing_id, srt):
+        events.append(("keep", filing_id, srt.read_bytes(), line.filed_today()))
+        return real_keep(home_, filing_id, srt)
+
+    def done(id, filed=None):
+        events.append(("done", id, filed))
+        return real_done(id, filed)
+
+    monkeypatch.setattr(worker, "keep_captions", keep)
+    monkeypatch.setattr(line, "done", done)
+    line.add(LINK, "")
+    assert work_one(ctx, lambda outcome: events.append(("finished", outcome))) is True
+    assert [event[0] for event in events] == ["keep", "done", "finished"]  # the copy, then the row, then the window
+    assert events[0][1:] == (1, DEFAULT_SRT, [])  # read from the engine's own file, with no filed row yet
+    [run_dir] = list((home / "runs").iterdir())
+    assert (run_dir / "engine-1" / "captions.srt").read_bytes() == DEFAULT_SRT  # and the run folder is still there
+    assert (home / CAPTIONS_DIR / "1.srt").read_bytes() == DEFAULT_SRT
+    assert caption_file(home, 1) == home / CAPTIONS_DIR / "1.srt"
+    [row] = line.filed_today()
+    assert (row.rel, row.filing_id, row.captions) == (NOTE, 1, "kept")
+    assert (events[1][2].filing_id, events[1][2].captions) == (1, "kept") and events[1][2] == row
+    assert (events[2][1].filing_id, events[2][1].captions) == (1, "kept")  # the reply line hears the same two
+
+
+def test_a_dropped_file_keeps_its_captions_the_same_way(ctx, line, repo, home, video_file):
+    item = add_file(line, video_file)
+    outcome = process(item, ctx)
+    assert (outcome.kind, outcome.filing_id, outcome.captions) == ("filed", item.id, "kept")
+    assert (home / CAPTIONS_DIR / f"{item.id}.srt").read_bytes() == DEFAULT_SRT
+    assert caption_file(home, item.id) is not None
+
+
+def test_a_dropped_files_row_carries_the_filing_id_and_the_result(ctx, line, repo, home, video_file):
+    add_file(line, video_file)
+    line.put_back(1)
+    assert work_one(ctx, lambda outcome: None) is True
+    [row] = line.filed_today()
+    assert (row.rel, row.filing_id, row.captions) == (FILE_NOTE, 1, "kept")
+
+
+def test_refiled_video_gets_its_own_captions(ctx, line, repo, home, monkeypatch):
+    first = process(start(line), ctx)
+    line.done(current(line).id)
+    (repo / NOTE).unlink()  # the person deleted the note; the same video is shared again
+    second_srt = "1\n00:00:00,000 --> 00:00:03,000\nSecond time round.\n"
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "text")
+    monkeypatch.setenv("FAKE_ENGINE_SRT", second_srt)
+    second = process(start(line), ctx)
+    assert (first.filing_id, second.filing_id) == (1, 2) and first.captions == second.captions == "kept"
+    folder = home / CAPTIONS_DIR
+    assert (folder / "1.srt").read_bytes() == DEFAULT_SRT  # the first filing's file is untouched
+    assert (folder / "2.srt").read_text(encoding="utf-8") == second_srt
+    assert kept_names(home) == ["1.srt", "2.srt"]
+
+
+def test_shared_safe_id_never_shares_captions(ctx, line, repo, home, monkeypatch):
+    """Two videos whose ids differ only in a character the file name replaces ('a.b' and 'a_b') share a safe id, so a name
+    made from the id would collide; the filing id never does."""
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_json("a.b", "First talk"))
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "text")
+    monkeypatch.setenv("FAKE_ENGINE_SRT", "1\n00:00:00,000 --> 00:00:01,000\nFirst.\n")
+    first = process(start(line, "https://www.youtube.com/watch?v=a.b"), ctx)
+    line.done(current(line).id)
+    monkeypatch.setenv("FAKE_YTDLP_JSON", video_json("a_b", "Second talk"))
+    monkeypatch.setenv("FAKE_ENGINE_SRT", "1\n00:00:00,000 --> 00:00:01,000\nSecond.\n")
+    second = process(start(line, "https://www.youtube.com/watch?v=a_b"), ctx)
+    assert first.kind == second.kind == "filed" and first.note != second.note
+    assert first.note.name.endswith("-a_b.md") and second.note.name.endswith("-a_b.md")  # the safe id is shared
+    assert (first.filing_id, second.filing_id) == (1, 2)
+    assert caption_file(home, 1).read_text(encoding="utf-8").endswith("First.\n")
+    assert caption_file(home, 2).read_text(encoding="utf-8").endswith("Second.\n")
+
+
+def test_failed_refile_never_offers_older_captions(ctx, line, repo, home, monkeypatch):
+    line.add(LINK, "")
+    assert work_one(ctx, lambda outcome: None) is True
+    (repo / NOTE).unlink()
+    real = captions_store.keep_captions
+    monkeypatch.setattr(worker, "keep_captions", lambda home_, filing_id, srt: real(home_, filing_id,
+                                                                                 srt.with_name("not-there.srt")))
+    line.add(LINK, "")  # the same video again: a row of its own
+    assert work_one(ctx, lambda outcome: None) is True
+    newest, older = line.filed_today()
+    assert (newest.filing_id, newest.captions) == (2, "failed") and (older.filing_id, older.captions) == (1, "kept")
+    assert caption_file(home, 2) is None  # its own id has nothing, and never the older one's file in its place
+    assert caption_file(home, 1) is not None and kept_names(home) == ["1.srt"]
+
+
+def test_failed_copy_never_fails_the_link(ctx, line, repo, home, monkeypatch):
+    def explode(*args, **kwargs):
+        raise RuntimeError("the store is broken")
+
+    monkeypatch.setattr(worker, "keep_captions", explode)
+    outcome = process(start(line), ctx)
+    assert outcome == Outcome("filed", repo / NOTE, f"Filed {NOTE}", "A talk", "youtube", (), filing_id=1,
+                              captions="failed")
+    assert (repo / NOTE).is_file() and line.outbox_pending() != []  # the note is filed and waits for its commit
+
+
+def test_a_copy_the_store_refuses_never_fails_the_link_and_the_row_says_failed(ctx, line, repo, home, tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(home / CAPTIONS_DIR), str(outside)], capture_output=True)
+    if made.returncode != 0:
+        pytest.skip("a junction could not be made here")
+    line.add(LINK, "")
+    assert work_one(ctx, lambda outcome: None) is True
+    [row] = line.filed_today()
+    assert (row.rel, row.filing_id, row.captions) == (NOTE, 1, "failed")
+    assert list(outside.iterdir()) == []  # nothing was written through the junction
+    assert (repo / NOTE).is_file() and line.snapshot().failed == []
+
+
+def test_a_written_post_keeps_no_captions(ctx, line, repo, home, no_video):
+    ctx, embed = x_ctx(ctx)
+    line.add(X_LINK, "")
+    outcomes = []
+    assert work_one(ctx, outcomes.append) is True
+    [outcome] = outcomes
+    assert (outcome.kind, outcome.captions) == ("filed", "none")
+    [row] = line.filed_today()
+    assert (row.rel, row.captions) == (X_NOTE, "none")
+    assert not (home / CAPTIONS_DIR).exists()  # no folder is made for a post
+
+
+def test_a_duplicate_keeps_no_captions(ctx, line, repo, home):
+    process(start(line), ctx)
+    line.done(current(line).id)
+    before = kept_names(home)
+    outcome = process(start(line), ctx)
+    assert (outcome.kind, outcome.filing_id, outcome.captions) == ("duplicate", None, "none")
+    assert kept_names(home) == before == ["1.srt"]  # the second link added nothing

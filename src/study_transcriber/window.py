@@ -380,6 +380,12 @@ def _outlined_button(name: str, text: str, height: int = 28, accent: bool = Fals
     return button
 
 
+def _tone_button(button: QPushButton, accent: bool) -> None:
+    """An outlined button's amber (main) or plain look, changed in place: the style rule and the weight."""
+    _set_property(button, "tone", "accent" if accent else "plain")
+    button.setFont(theme.sans(12, QFont.Weight.Medium if accent else QFont.Weight.Normal))
+
+
 def _link_button(name: str, text: str, accent: bool, weight: QFont.Weight) -> QPushButton:
     """A borderless button that reads as a link (Retry all, Clear all, Open in Obsidian)."""
     button = QPushButton()
@@ -705,9 +711,14 @@ class MainWindow(QMainWindow):
                  settings_screen: Callable[[], QWidget | None] | None = None, keep_as: str = "library",
                  device_switcher: DeviceSwitcher | None = None,
                  device_of: Callable[[], str] = lambda: "gpu", inbox: InboxChecks | None = None,
-                 settings_now: Callable[[], Settings | None] = lambda: None) -> None:
+                 settings_now: Callable[[], Settings | None] = lambda: None,
+                 caption_file: Callable[[Path, int], Path | None] | None = None) -> None:
         super().__init__()
         self._line = line
+        # Read: the panel that takes the board's place while a note is read (None when it is not open), and how it finds the
+        # kept captions of a filing (None: the caption store's own lookup).
+        self._read_page: QWidget | None = None
+        self._caption_file = caption_file
         # The phone inbox: its checks (None: no phone parts, whatever the settings say), the settings in force now (read for
         # the key reminder; a Save in Settings reaches it), whether a phone route stands (an inbox is set and a key stored, as
         # of the last check: the "from phone" chip shows only then), the items with no link the person dismissed, and
@@ -768,6 +779,9 @@ class MainWindow(QMainWindow):
         self._reply_note: Path | None = None
         self._reply_rel: str | None = None  # its name in the transcripts folder, and the folder it was shown for
         self._reply_folder: str | None = None
+        self._reply_filing_id: int | None = None  # what the reply says about the subtitles kept, for its Read
+        self._reply_captions: str | None = None
+        self._read_first: bool | None = None  # which of the reply line's two buttons is first (see ``_order_reply_buttons``)
         self._reply_again: tuple[str, str] | None = None
         self._reply_again_file: str | None = None  # a refused dropped file: File it anyway adds the file again
         self._now_tip = ""
@@ -885,12 +899,18 @@ class MainWindow(QMainWindow):
         row.setSpacing(10)
         self.replyLine = _ElidedLabel("replyLine", theme.mono(12))
         self.replyLine.setProperty("kind", "plain")
-        # One action button for the line: Open note, or File it anyway on a deleted video's refusal (``show_reply``).
+        # The line's buttons: Open note, or File it anyway on a deleted video's refusal (``show_reply``), and Read beside Open
+        # note (the main one, first, in a plain folder; ``_order_reply_buttons``).
         self.replyButton = _outlined_button("replyButton", "Open note", height=24, accent=True)
         self.replyButton.clicked.connect(self._reply_action)
         self.replyButton.hide()
+        self.readButton = _outlined_button("replyReadButton", "Read", height=24)
+        self.readButton.clicked.connect(self._read_reply)
+        self.readButton.hide()
+        self._reply_layout = row
         row.addWidget(self.replyLine)
         row.addWidget(self.replyButton)
+        row.addWidget(self.readButton)
         row.addStretch(1)
         self.replyRow.hide()  # hidden until there is a reply
         return self.replyRow
@@ -935,6 +955,8 @@ class MainWindow(QMainWindow):
             self.notices.set(notice.key, notice)
         self._blocked = found.blocked
         if found.keep_as is not None:
+            if (found.keep_as == "folder") != self._folder_mode:
+                self._filed.signature = None  # the rows' buttons are ordered by the mode (Read is the main one in a folder)
             self._folder_mode = found.keep_as == "folder"
         if found.repo is not None and found.repo != self._repo:
             self._repo = found.repo
@@ -1197,6 +1219,8 @@ class MainWindow(QMainWindow):
         self._now_layout.setContentsMargins(*((12, 10, 12, 10) if narrow else (16, 14, 16, 14)))
         self.nowPanel.setMinimumHeight(0 if narrow else 112)
         self.nowBar.set_count(_BAR_BLOCKS_NARROW if narrow else _BAR_BLOCKS)
+        if self._read_page is not None:
+            self._read_page.set_narrow(narrow)
         self._show_lists()
         self._draw_now()
 
@@ -1283,6 +1307,8 @@ class MainWindow(QMainWindow):
                 pass
         self._reply_again = reply.again
         self._reply_again_file = reply.again_file
+        self._reply_filing_id = reply.filing_id
+        self._reply_captions = reply.captions
         ui.plain(self.replyLine, "› " + reply.text)
         ui.tip(self.replyLine, reply.text)
         _set_property(self.replyLine, "kind", reply.kind)
@@ -1290,7 +1316,24 @@ class MainWindow(QMainWindow):
         if self.replyButton.text() != label:
             ui.plain(self.replyButton, label)
         self.replyButton.setVisible(reply.note is not None or reply.again is not None)
+        # Read sits beside Open note, and is the line's main button in a plain folder (first, in the accent colour).
+        has_read = reply.note is not None and reply.again is None and self._repo is not None
+        read_main = self._folder_mode and has_read
+        self._order_reply_buttons(self._folder_mode)
+        _tone_button(self.readButton, read_main)
+        _tone_button(self.replyButton, not read_main)
+        self.readButton.setVisible(has_read)
         self.replyRow.show()
+
+    def _order_reply_buttons(self, read_first: bool) -> None:
+        if read_first == self._read_first:
+            return
+        self._read_first = read_first
+        first, second = (self.readButton, self.replyButton) if read_first else (self.replyButton, self.readButton)
+        self._reply_layout.removeWidget(first)
+        self._reply_layout.removeWidget(second)
+        self._reply_layout.insertWidget(1, first)
+        self._reply_layout.insertWidget(2, second)
 
     def _typing_changed(self, text: str) -> None:
         if not text:
@@ -1408,6 +1451,48 @@ class MainWindow(QMainWindow):
             self.show_reply(Reply("bad", NOT_IN_FOLDER))
             return
         self._open_filed_note(self._reply_rel, self._reply_folder)
+
+    def _read_reply(self) -> None:
+        """The reply line's Read: as Open note, the note of the reply goes through the folder as it is now and the name the
+        reply was shown for."""
+        if self._reply_note is None:
+            return
+        if self._reply_rel is None:
+            self.show_reply(Reply("bad", NOT_IN_FOLDER))
+            return
+        self._read_filed_note(self._reply_rel, self._reply_folder, self._reply_filing_id, self._reply_captions)
+
+    def _read_filed_note(self, rel: str, folder: str | None, filing_id: int | None, captions: str | None) -> None:
+        """Show a stored note in place of the board. Like ``_open_filed_note`` it reaches the file only through ``note_path``
+        (the panel does so again at each click), and a row filed in another transcripts folder is not read at all. Nothing
+        opens over the Settings screen or a note already being read. ``filing_id`` and ``captions`` are what the row (or the
+        reply) says about the subtitles kept for it."""
+        if self._repo is None or (folder is not None and folder != self._repo_key):
+            return
+        if self._read_page is not None or self._settings_page is not None:
+            return
+        if note_path(self._repo, rel) is None:
+            self.show_reply(Reply("bad", NOT_IN_FOLDER))
+            return
+        from study_transcriber.read_screen import ReadScreen  # it uses this module's widgets, so it is imported when needed
+
+        lookup = {} if self._caption_file is None else {"caption_file": self._caption_file}
+        page = ReadScreen(self._repo, rel, home=self._home, filing_id=filing_id, captions=captions,
+                          open_outside=self._open_outside, narrow=self._narrow, **lookup)
+        page.leave.connect(self._close_read)
+        self._read_page = page
+        self._stack.addWidget(page)
+        self._stack.setCurrentWidget(page)
+
+    def _close_read(self) -> None:
+        """Back to the board."""
+        page, self._read_page = self._read_page, None
+        if page is None:
+            return
+        self._stack.setCurrentIndex(0)
+        self._stack.removeWidget(page)
+        page.close()
+        page.deleteLater()
 
     def _reply_action(self) -> None:
         """The reply line's button: File it anyway on a deleted video's refusal, else Open note."""
@@ -1909,8 +1994,9 @@ class MainWindow(QMainWindow):
             new = {tag for n in notes for tag in n.tags} - known
             if new:
                 self._tags = sorted(known | new)
+        # ``filing_id`` and ``captions`` are the row's own names for the subtitles kept (Task 24, the caption store's half).
         shown = [(n.rel, n.title, progress.site_name(n.platform), tuple(n.tags), progress.age_text(now - n.filed_at),
-                  n.folder) for n in notes]
+                  n.folder, getattr(n, "filing_id", None), getattr(n, "captions", None)) for n in notes]
         box = self._filed
         box.set_header(f"FILED TODAY {len(shown)}")
         _set_text(self._tabs["filed"], f"FILED {len(shown)}")
@@ -1920,7 +2006,7 @@ class MainWindow(QMainWindow):
         box.set_rows([self._filed_row(*each) for each in shown])
 
     def _filed_row(self, rel: str, title_text: str, site: str, tags: tuple[str, ...], age: str,
-                   folder: str | None = None) -> QFrame:
+                   folder: str | None = None, filing_id: int | None = None, captions: str | None = None) -> QFrame:
         row = QFrame()
         row.setObjectName("filedRow")
         row.setProperty("rowKey", rel)
@@ -1951,7 +2037,19 @@ class MainWindow(QMainWindow):
             open_note.setEnabled(False)  # filed in a folder that is not the transcripts folder now: its path means nothing here
             open_note.setToolTip(OTHER_FOLDER_TIP)
         open_note.clicked.connect(lambda _checked=False, rel=rel, folder=folder: self._open_filed_note(rel, folder))
-        layout.addWidget(open_note, 0, Qt.AlignmentFlag.AlignVCenter)
+        # Read beside Open note: the main button, first, in a plain folder. Off, with the same words, for a row filed in
+        # another transcripts folder.
+        read = _outlined_button("readNoteButton", "Read", accent=self._folder_mode)
+        read.setAccessibleName(f"Read: {title_text}")
+        if self._repo is None:
+            read.hide()
+        elif folder is not None and folder != self._repo_key:
+            read.setEnabled(False)
+            read.setToolTip(OTHER_FOLDER_TIP)
+        read.clicked.connect(lambda _checked=False, rel=rel, folder=folder, fid=filing_id, kept=captions:
+                             self._read_filed_note(rel, folder, fid, kept))
+        for each in ((read, open_note) if self._folder_mode else (open_note, read)):
+            layout.addWidget(each, 0, Qt.AlignmentFlag.AlignVCenter)
         return row
 
     # ---- the tray, the close question and quitting (Task 9) --------------------------------------------------
@@ -2012,6 +2110,7 @@ class MainWindow(QMainWindow):
         (the NEEDS YOU tab when narrow; the Needs you list scrolled to its top when wide)."""
         self._surface()
         if target == "needs":
+            self._close_read()  # the failure the notification promised is on the board, not behind a note being read
             if self._narrow:
                 self._select_tab("needs")
             else:

@@ -66,6 +66,11 @@ class FiledNote:
     # ``folder_key`` of the transcripts folder the note was filed in. None for a row from before the folder was recorded
     # whose upgrade had no folder to stamp it with (the settings could not be read then): read as the current folder.
     folder: str | None = None
+    # Subtitles kept per filing (Task 24): the ``links`` row id the note was filed under (its caption file is
+    # ``captions\<filing_id>.srt``), and what became of the copy: "kept", "failed" or "none" (a written X post). None for
+    # a row filed before this was recorded.
+    filing_id: int | None = None
+    captions: str | None = None
 
 
 @dataclass(frozen=True)

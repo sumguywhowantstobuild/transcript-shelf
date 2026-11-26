@@ -17,6 +17,10 @@ filing a note takes its video off the list, and the changed list goes on the out
 each batch the worker also looks for notes a person deleted or changed by hand and tells the window; it never stages,
 commits or restores them.
 
+A video or a dropped file also keeps the engine's own ``captions.srt`` for its filing right after the note is written
+(``captions_store``, named by the link row's id); the outcome and the filed row record whether it was ``kept`` or ``failed``,
+and a copy that fails never fails the link. A written X post and a duplicate have none.
+
 In folder mode (``settings.keep_as``) none of the git parts exist: no outbox row is made, nothing is committed or pushed,
 there is no privacy check, no hand-change scan and no deleted-list lookup, and a deleted note's link simply files again.
 The worker makes no git call at all, and a note is written only through ``note_path``.
@@ -34,7 +38,8 @@ from datetime import date, datetime
 from pathlib import Path
 
 from study_transcriber import background, net
-from study_transcriber.captions import EngineUnusable, transcribe
+from study_transcriber.captions import CAPTIONS_NAME, EngineUnusable, transcribe
+from study_transcriber.captions_store import keep_captions
 from study_transcriber.checker import check_note
 from study_transcriber.commit import (
     CHANGED_WHY, BackupState, HandChanges, PrivacyGate, flush_outbox, hand_changes, is_note_path, push_backup,
@@ -112,6 +117,10 @@ class Outcome:
     topic: str = ""
     deleted_on: date | None = None  # "deleted" only: the day the list says it was deleted
     file_path: str | None = None  # "deleted" only, for a dropped file: the file File it anyway adds again
+    # "filed" only, for a video or a dropped file: the link row's id (its caption file is ``captions\<id>.srt``) and what
+    # became of the copy, "kept" or "failed". A written X post and a duplicate keep the defaults: no id, "none".
+    filing_id: int | None = None
+    captions: str = "none"
 
 
 def _current(ctx: Context) -> Context:
@@ -176,7 +185,8 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     audio, run_dir, info = _audio(item, ctx, info)
 
     step("transcribe", info.duration_seconds or None)
-    cues = transcribe(tools, settings, audio, run_dir / f"engine-{item.attempts}", on_progress=ctx.on_progress)
+    engine_dir = run_dir / f"engine-{item.attempts}"
+    cues = transcribe(tools, settings, audio, engine_dir, on_progress=ctx.on_progress)
     paragraphs = group(cues)
     today = ctx.today()
     rel = note_rel(info, today)
@@ -184,8 +194,20 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     text = render_note(info, tags, paragraphs, today, item.url, words)
 
     _check_and_write(ctx, step, rel, text)
+    captions = _keep_captions(ctx, item, engine_dir)
     _take_off_the_list(ctx, info.platform, info.video_id, info.title)
-    return Outcome("filed", repo / rel, f"Filed {rel}", info.title, info.platform, tuple(tags))
+    return Outcome("filed", repo / rel, f"Filed {rel}", info.title, info.platform, tuple(tags), filing_id=item.id,
+                   captions=captions)
+
+
+def _keep_captions(ctx: Context, item: Item, engine_dir: Path) -> str:
+    """Keep the engine's ``captions.srt`` for this filing, right after its note is written (the row records the result with
+    the note, before the run folder can be removed). ``"kept"`` or ``"failed"``; whatever goes wrong here never fails the
+    link: the note is already written and safe."""
+    try:
+        return keep_captions(ctx.settings.home, item.id, engine_dir / CAPTIONS_NAME)
+    except Exception:
+        return "failed"
 
 
 def _in_folder_mode(ctx: Context) -> bool:
@@ -312,7 +334,8 @@ def _file_from_disk(item: Item, ctx: Context, step: Callable[..., None]) -> Outc
     ctx.line.set_audio(item.id, str(copy))  # recorded only once it has passed: a retry reuses it
     seconds = measured if measured is not None else (info.duration_seconds if info is not None else None)
     step("transcribe", seconds or None)
-    cues = transcribe(tools, settings, copy, run_dir / f"engine-{item.attempts}", on_progress=ctx.on_progress)
+    engine_dir = run_dir / f"engine-{item.attempts}"
+    cues = transcribe(tools, settings, copy, engine_dir, on_progress=ctx.on_progress)
     paragraphs = group(cues)
 
     today = ctx.today()
@@ -325,11 +348,13 @@ def _file_from_disk(item: Item, ctx: Context, step: Callable[..., None]) -> Outc
     text = render_note(made, tags, paragraphs, today, item.url, source_file=None if item.url else source.name,
                        stamp_links=info is not None)
     _check_and_write(ctx, step, rel, text)
+    captions = _keep_captions(ctx, item, engine_dir)
     if info is not None:
         _take_off_the_list(ctx, info.platform, info.video_id, title)
     if item.url:
         _clear_link_rows(ctx.line, item.url)
-    return Outcome("filed", repo / rel, f"Filed {rel}", title, platform, tuple(tags))
+    return Outcome("filed", repo / rel, f"Filed {rel}", title, platform, tuple(tags), filing_id=item.id,
+                   captions=captions)
 
 
 def _file_title(source: Path) -> str:
@@ -568,7 +593,8 @@ def _work_item(ctx: Context, item: Item, finished: Callable[[Outcome | None], No
         if outcome.kind == "filed" and outcome.note is not None:
             rel = outcome.note.relative_to(ctx.settings.transcripts).as_posix()
             ctx.line.done(item.id, FiledNote(rel, outcome.title, outcome.platform, outcome.tags, time.time(),
-                                             folder_key(ctx.settings.transcripts)))
+                                             folder_key(ctx.settings.transcripts), outcome.filing_id,
+                                             outcome.captions))
         else:
             ctx.line.done(item.id)
         finished(outcome)

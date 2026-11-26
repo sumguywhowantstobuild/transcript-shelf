@@ -289,11 +289,11 @@ def repo(tmp_path):
 def _builder(qtbot, line, box, clock, wall, opened, tmp_path, repo):
     def build(notices=(), blocked=False, open_outside=None, repo=repo, tags=list, poll_ms=20, last_open=None,
               recheck=None, keep_as="library", device_switcher=None, device_of=lambda: "gpu", inbox=None,
-              settings_now=lambda: None, settings_screen=None):
+              settings_now=lambda: None, settings_screen=None, caption_file=None):
         window = MainWindow(line, box, list(notices), blocked, open_outside or opened.append, tmp_path / "home", repo,
                             tags, clock=clock, wall=wall, poll_ms=poll_ms, last_open=last_open, recheck=recheck,
                             keep_as=keep_as, device_switcher=device_switcher, device_of=device_of, inbox=inbox,
-                            settings_now=settings_now, settings_screen=settings_screen)
+                            settings_now=settings_now, settings_screen=settings_screen, caption_file=caption_file)
         qtbot.addWidget(window)
         window.show()
         return window
@@ -2164,7 +2164,9 @@ def test_a_deleted_refusal_shows_file_it_anyway_in_the_reply_rows_button(make, q
     assert window.replyButton.text() == "File it anyway"
     assert (window.replyButton.height(), window.replyButton.property("tone")) == (24, "accent")  # like Open note
     assert window.replyButton.objectName() == "replyButton"
-    assert window.replyRow.findChildren(QPushButton) == [window.replyButton]  # one button on the line
+    # one button on the line shows: Read (Task 24) is there for a reply with a note, and not for this one
+    assert [b for b in window.replyRow.findChildren(QPushButton) if b.isVisibleTo(window)] == [window.replyButton]
+    assert not window.readButton.isVisibleTo(window)
 
 
 def test_pressing_file_it_anyway_adds_the_link_marked_again_and_says_where_it_stands(make, qtbot, box, line):
@@ -3940,4 +3942,315 @@ def test_a_check_again_leaves_the_phone_notices_alone(make_phone, qtbot, phone):
     wait_for(qtbot, lambda: "phone" in window.notices.keys())
     window._check_again()
     assert "phone" in window.notices.keys()
+
+
+# ---- Task 24, half 1: Read on the filed rows and the reply line ------------------------------------------------------------
+# ``captions_store`` is the other half's: the window is given a fake caption lookup, so these run before the two halves join.
+
+def put_note(repo: Path, platform="tiktok", name="2026-11-19-a.md", title="A title") -> str:
+    """A real note (the writer's own) in the transcripts folder; its name inside it."""
+    from study_transcriber.download import VideoInfo
+    from study_transcriber.note import render_note
+    from study_transcriber.paragraphs import Paragraph
+
+    info = VideoInfo(platform, "7001", title, "Someone", 61, "https://www.tiktok.com/@someone/video/7001", False)
+    (repo / platform).mkdir(parents=True, exist_ok=True)
+    (repo / platform / name).write_text(render_note(info, [], [Paragraph(0.0, "hello there")], date(2026, 11, 19), ""),
+                                        encoding="utf-8")
+    return f"{platform}/{name}"
+
+
+def filed_with_captions(filing_id=None, captions=None, **fields) -> SimpleNamespace:
+    row = filed(**fields)
+    row.filing_id, row.captions = filing_id, captions
+    return row
+
+
+def read_button(row) -> QPushButton:
+    return button(row, "readNoteButton")
+
+
+def where_x(widget, parent) -> int:
+    return widget.mapTo(parent, QPoint(0, 0)).x()
+
+
+def test_every_filed_row_and_a_reply_with_a_note_have_read_beside_open_note(make_fake, qtbot, fake, box, repo):
+    rel = put_note(repo)
+    fake.filed_rows.append(filed("A title", rel=rel))
+    window = make_fake()
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    row = rows(window)[0]
+    read, open_note = read_button(row), button(row, "openNoteButton")
+    assert read.text() == "Read" and read.accessibleName() == "Read: A title"
+    assert read.isEnabled() and where_x(open_note, row) < where_x(read, row)  # Open note stays first outside folder mode
+    assert open_note.property("tone") is None and read.property("tone") is None
+    box.reply(Reply("ok", "Filed: A title (TikTok)", repo / rel))
+    wait_for(qtbot, lambda: window.replyButton.isVisible())
+    assert window.readButton.text() == "Read" and window.readButton.isVisible()
+    assert window.replyButton.text() == "Open note" and window.replyButton.property("tone") == "accent"
+    assert where_x(window.replyButton, window.replyRow) < where_x(window.readButton, window.replyRow)
+    assert window.readButton.property("tone") != "accent"
+    box.reply(Reply("plain", "Backup up to date."))  # a reply with no note has neither
+    wait_for(qtbot, lambda: not window.replyButton.isVisible())
+    assert not window.readButton.isVisible()
+
+
+def test_in_folder_mode_read_is_the_reply_lines_main_button(make_fake, qtbot, fake, box, repo):
+    rel = put_note(repo)
+    fake.filed_rows.append(filed("A title", rel=rel))
+    window = make_fake(keep_as="folder")
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    box.reply(Reply("ok", "Filed: A title (TikTok)", repo / rel))
+    wait_for(qtbot, lambda: window.readButton.isVisible())
+    assert window.readButton.property("tone") == "accent" and window.replyButton.property("tone") != "accent"
+    assert where_x(window.readButton, window.replyRow) < where_x(window.replyButton, window.replyRow)
+    assert window.replyButton.text() == "Open note" and window.replyButton.isVisible()  # still there, beside it
+    row = rows(window)[0]
+    assert where_x(read_button(row), row) < where_x(button(row, "openNoteButton"), row)
+    assert read_button(row).property("tone") == "accent"
+    box.reply(deleted_reply())  # a refusal's one button is still File it anyway, in the accent colour
+    wait_for(qtbot, lambda: window.replyButton.text() == "File it anyway")
+    assert window.replyButton.property("tone") == "accent" and not window.readButton.isVisible()
+
+
+def test_read_takes_the_place_of_the_board_and_the_line_keeps_running(make_fake, qtbot, fake, box, repo, opened):
+    rel = put_note(repo)
+    fake.filed_rows.append(filed("A title", rel=rel))
+    window = make_fake()
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    assert window._read_page is None
+    qtbot.mouseClick(read_button(rows(window)[0]), Qt.MouseButton.LeftButton)
+    page = window._read_page
+    assert page is not None and window._stack.currentWidget() is page
+    assert page.titleLabel.text() == "A title" and "hello there" in page.textView.toPlainText()
+    fake.seed(LINK)  # the line goes on behind it
+    wait_for(qtbot, lambda: len(window.waitingList.findChildren(QFrame, "waitingRow")) == 1)
+    page.openButton.click()
+    assert opened == [repo / rel]  # the window's own opener, through note_path
+    qtbot.mouseClick(page.backButton, Qt.MouseButton.LeftButton)
+    assert window._read_page is None and window._stack.currentIndex() == 0
+    assert window._stack.count() == 1  # the page is gone, not hidden
+    qtbot.mouseClick(read_button(rows(window)[0]), Qt.MouseButton.LeftButton)  # and it opens again, as a fresh one
+    assert window._read_page is not None and window._read_page is not page
+
+
+def test_the_reply_lines_read_opens_the_note_with_the_replys_filing_id_and_captions(make_fake, qtbot, box, repo, tmp_path):
+    rel = put_note(repo)
+    asked = []
+    kept = tmp_path / "home" / "captions" / "9.srt"
+
+    def caption_file(home, filing_id):
+        asked.append((home, filing_id))
+        return kept
+
+    kept.parent.mkdir(parents=True)
+    kept.write_bytes(b"1\r\n")
+    window = make_fake(caption_file=caption_file)
+    box.reply(Reply("ok", "Filed: A title (TikTok)", repo / rel, filing_id=9, captions="kept"))
+    wait_for(qtbot, lambda: window.readButton.isVisible())
+    qtbot.mouseClick(window.readButton, Qt.MouseButton.LeftButton)
+    page = window._read_page
+    assert page is not None
+    assert asked == [(tmp_path / "home", 9)]
+    assert page.saveSubsButton.isEnabled()  # kept, and its file is there
+    qtbot.mouseClick(page.backButton, Qt.MouseButton.LeftButton)
+    box.reply(Reply("ok", "Filed: Again (TikTok)", repo / rel))  # an older kind of reply: nothing about captions
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Filed: Again (TikTok)")
+    qtbot.mouseClick(window.readButton, Qt.MouseButton.LeftButton)
+    page = window._read_page
+    assert page is not None and not page.saveSubsButton.isEnabled()
+    assert page.subsNote.text() == "Subtitles are kept for transcripts made from version 0.2 on"
+    assert asked == [(tmp_path / "home", 9)]  # nothing to look up for a filing that never kept captions
+
+
+def test_a_duplicates_reply_reads_the_note_with_no_subtitles_button(make_fake, qtbot, box, repo):
+    """A duplicate's reply carries ``captions="none"`` and no filing id: Read shows the note, and Save subtitles is not there."""
+    rel = put_note(repo)
+    asked = []
+    window = make_fake(caption_file=lambda home, filing_id: asked.append(filing_id))
+    box.reply(Reply("plain", "Already filed: A title (TikTok)", repo / rel, filing_id=None, captions="none"))
+    wait_for(qtbot, lambda: window.readButton.isVisible())
+    qtbot.mouseClick(window.readButton, Qt.MouseButton.LeftButton)
+    page = window._read_page
+    assert page is not None and "hello there" in page.textView.toPlainText()
+    assert page.saveSubsButton.isHidden() and page.subsNote.isHidden() and asked == []
+    assert page.copyButton.isEnabled() and page.saveTextButton.isEnabled()
+
+
+def test_a_filed_rows_read_uses_its_own_filing_id_and_captions(make_fake, qtbot, fake, repo, tmp_path):
+    first, second = put_note(repo, name="2026-11-19-a.md"), put_note(repo, name="2026-11-19-b.md", title="Second")
+    fake.filed_rows += [filed_with_captions(4, "kept", title="First", rel=first, at=NOON),
+                        filed_with_captions(5, "failed", title="Second", rel=second, at=NOON - 1)]
+    asked = []
+    window = make_fake(caption_file=lambda home, filing_id: asked.append(filing_id) or (tmp_path / "x.srt"))
+    wait_for(qtbot, lambda: len(rows(window)) == 2)
+    qtbot.mouseClick(read_button(rows(window)[1]), Qt.MouseButton.LeftButton)
+    page = window._read_page
+    assert page.titleLabel.text() == "Second" and not page.saveSubsButton.isEnabled()
+    assert page.subsNote.text() == "No subtitles were kept for this transcript" and asked == []
+    qtbot.mouseClick(page.backButton, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(read_button(rows(window)[0]), Qt.MouseButton.LeftButton)
+    assert asked == [4]
+
+
+def test_row_from_other_folder_disables_read(make_fake, qtbot, fake, opened, repo):
+    from study_transcriber.line import folder_key
+
+    here, there, legacy = (put_note(repo, name=f"2026-11-19-{n}.md") for n in "abc")
+    fake.filed_rows += [filed("Here", rel=here, folder=folder_key(repo), at=NOON),
+                        filed("There", rel=there, folder=folder_key(repo.parent / "Old"), at=NOON - 1),
+                        filed("Legacy", rel=legacy, folder=None, at=NOON - 2)]
+    window = make_fake()
+    wait_for(qtbot, lambda: len(rows(window)) == 3)
+    by_name = {b.accessibleName(): b for b in window.filedList.findChildren(QPushButton, "readNoteButton")}
+    assert set(by_name) == {"Read: Here", "Read: There", "Read: Legacy"}
+    assert not by_name["Read: There"].isEnabled() and by_name["Read: There"].toolTip() == "Filed in another transcripts folder"
+    for name in ("Read: Here", "Read: Legacy"):  # this folder's own, and a row from before folders were recorded
+        assert by_name[name].isEnabled() and by_name[name].toolTip() == ""
+    qtbot.mouseClick(by_name["Read: There"], Qt.MouseButton.LeftButton)
+    window._read_filed_note(there, folder_key(repo.parent / "Old"), None, None)  # and not through any other way in
+    assert window._read_page is None
+    qtbot.mouseClick(by_name["Read: Here"], Qt.MouseButton.LeftButton)
+    assert window._read_page is not None
+
+
+def test_a_check_again_that_finds_the_mode_changed_reorders_the_rows_buttons(make_fake, qtbot, fake, repo):
+    fake.filed_rows.append(filed("A title", rel=put_note(repo)))
+    window = make_fake()
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    assert read_button(rows(window)[0]).property("tone") is None
+    window._recheck = lambda: Recheck([], False, repo, keep_as="folder")
+    window._check_again()
+    wait_for(qtbot, lambda: read_button(rows(window)[0]).property("tone") == "accent")
+    row = rows(window)[0]
+    assert where_x(read_button(row), row) < where_x(button(row, "openNoteButton"), row)
+
+
+def test_a_read_button_stays_off_until_the_folder_it_was_filed_in_is_current(make_fake, qtbot, fake, repo):
+    from study_transcriber.line import folder_key
+
+    other = repo.parent / "Other"
+    fake.filed_rows.append(filed("Moved", rel=put_note(repo), folder=folder_key(other)))
+    window = make_fake(repo=repo)
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    assert not read_button(rows(window)[0]).isEnabled()
+    window._recheck = lambda: Recheck([], False, other)
+    window._check_again()
+    wait_for(qtbot, lambda: read_button(rows(window)[0]).isEnabled())
+
+
+@pytest.mark.parametrize("rel", ["../outside.md", "youtube/../../outside.md", "youtube\\x.md", "unknown/x.md", "x.md",
+                                 "youtube/a:b.md", "/youtube/x.md"])
+def test_read_and_open_go_through_note_path(make_fake, qtbot, fake, opened, repo, rel):
+    """A stored path that is not a note path is refused by Read in the same words as Open note, and nothing is shown."""
+    fake.filed_rows.append(filed("Odd", rel=rel))
+    window = make_fake()
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    qtbot.mouseClick(read_button(rows(window)[0]), Qt.MouseButton.LeftButton)
+    assert window._read_page is None and opened == []
+    assert window.replyLine.text() == "› That note is not inside the transcripts folder, so it was not opened."
+    assert window.replyLine.property("kind") == "bad"
+
+
+def test_read_refuses_a_note_behind_a_link_and_a_reply_whose_folder_became_a_link(make_fake, qtbot, fake, box, opened, repo,
+                                                                                  tmp_path):
+    from test_repo import make_dir_link
+
+    rel = put_note(repo, "youtube", "2026-11-19-a.md")
+    window = make_fake()
+    box.reply(Reply("ok", "Filed: A title (YouTube)", repo / rel))
+    wait_for(qtbot, lambda: window.readButton.isVisible())
+    other = repo.parent / "elsewhere"
+    other.mkdir()
+    (other / "2026-11-19-a.md").write_text("secret", encoding="utf-8")
+    (repo / rel).unlink()
+    (repo / "youtube").rmdir()
+    make_dir_link(repo / "youtube", other)  # replaced by a link after the reply appeared, before the click
+    qtbot.mouseClick(window.readButton, Qt.MouseButton.LeftButton)
+    assert window._read_page is None and opened == []
+    assert window.replyLine.text() == "› That note is not inside the transcripts folder, so it was not opened."
+    fake.filed_rows.append(filed("Behind a link", rel=rel))
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    qtbot.mouseClick(read_button(rows(window)[0]), Qt.MouseButton.LeftButton)
+    assert window._read_page is None and opened == []
+
+
+def test_a_reply_note_outside_the_transcripts_folder_is_not_read(make_fake, qtbot, box, opened, repo):
+    window = make_fake()
+    box.reply(Reply("ok", "Filed: x", repo.parent / "elsewhere" / "a.md"))
+    wait_for(qtbot, lambda: window.readButton.isVisible())
+    qtbot.mouseClick(window.readButton, Qt.MouseButton.LeftButton)
+    assert window._read_page is None and opened == []
+    assert window.replyLine.text() == "› That note is not inside the transcripts folder, so it was not opened."
+
+
+def test_no_read_when_there_is_no_transcripts_folder(make_fake, qtbot, fake, box, repo):
+    fake.filed_rows.append(filed("A title", rel="tiktok/2026-11-19-a.md"))
+    window = make_fake(repo=None)
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    assert read_button(rows(window)[0]).isHidden()  # nothing to read it in, as for Open note
+    box.reply(Reply("ok", "Filed: x", Path("tiktok/2026-11-19-a.md")))
+    wait_for(qtbot, lambda: window.replyRow.isVisible())
+    assert not window.readButton.isVisible()
+
+
+def test_the_read_panel_follows_the_windows_narrow_layout(make_fake, qtbot, fake, repo):
+    from PySide6.QtWidgets import QBoxLayout
+
+    fake.filed_rows.append(filed("A title", rel=put_note(repo)))
+    window = make_fake()
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    window.resize(1040, 760)
+    qtbot.mouseClick(read_button(rows(window)[0]), Qt.MouseButton.LeftButton)
+    page = window._read_page
+    assert page.body_direction() == QBoxLayout.Direction.LeftToRight
+    window.resize(480, 760)
+    wait_for(qtbot, lambda: page.body_direction() == QBoxLayout.Direction.TopToBottom)
+    window.resize(1040, 760)
+    wait_for(qtbot, lambda: page.body_direction() == QBoxLayout.Direction.LeftToRight)
+    qtbot.mouseClick(page.backButton, Qt.MouseButton.LeftButton)
+    window.resize(480, 760)
+    qtbot.mouseClick(read_button(rows(window)[0]), Qt.MouseButton.LeftButton)  # opened while narrow: narrow from the start
+    assert window._read_page.body_direction() == QBoxLayout.Direction.TopToBottom
+
+
+@pytest.mark.parametrize("narrow", [False, True])
+def test_a_needs_you_notification_closes_the_read_panel_first(make_fake, qtbot, fake, repo, narrow):
+    """The notification promises the failure under Needs you: it must be on screen, not behind Read."""
+    fake.seed_failed(LINK, "download", "The site refused the download.")
+    fake.filed_rows.append(filed("A title", rel=put_note(repo)))
+    window = make_fake()
+    window.resize(480 if narrow else 1040, 760)
+    wait_for(qtbot, lambda: len(rows(window)) == 1 and len(needs_rows(window)) == 1)
+    if narrow:
+        window._select_tab("filed")
+    qtbot.mouseClick(read_button(rows(window)[0]), Qt.MouseButton.LeftButton)
+    assert window._read_page is not None and window._stack.currentWidget() is window._read_page
+    window.hide()  # as when it sits in the tray
+    window.open_at("needs")
+    assert window._read_page is None and window._stack.currentIndex() == 0 and window._stack.count() == 1
+    assert window.isVisible() and needs_rows(window)[0].isVisibleTo(window)
+    if narrow:
+        window._select_tab("filed")
+    qtbot.mouseClick(read_button(rows(window)[0]), Qt.MouseButton.LeftButton)
+    window.open_at("board")  # any other target leaves what is on screen as it is
+    assert window._read_page is not None
+
+
+def test_read_is_not_opened_over_the_settings_screen(make_fake, qtbot, fake, repo):
+    from PySide6.QtCore import Signal
+
+    class Settings(QWidget):
+        leave = Signal(str)
+
+        def confirm_leave(self) -> bool:
+            return True
+
+    fake.filed_rows.append(filed("A title", rel=put_note(repo)))
+    screen = Settings()
+    window = make_fake(settings_screen=lambda: screen)
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    window._open_settings()
+    window._read_filed_note("tiktok/2026-11-19-a.md", None, None, None)
+    assert window._read_page is None
 

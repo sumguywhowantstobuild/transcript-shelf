@@ -498,7 +498,7 @@ def make_newer_line(tmp_path) -> bytes:
     raw.execute("PRAGMA journal_mode=WAL")
     raw.execute("CREATE TABLE links (id INTEGER PRIMARY KEY, url TEXT)")
     raw.execute("INSERT INTO links (url) VALUES ('https://kept')")
-    raw.execute("PRAGMA user_version = 5")
+    raw.execute("PRAGMA user_version = 6")
     raw.close()
     return db.read_bytes()
 

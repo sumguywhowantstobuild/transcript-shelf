@@ -15,7 +15,8 @@ migrated in one ``BEGIN IMMEDIATE`` transaction, so a step that fails changes no
 raises ``NewerFile`` before anything is written and is never moved. The tables beside the line are not part of it:
 ``outbox`` (notes written and not yet committed), ``filed`` (notes filed, kept 30 days for the Filed today list, each with
 the transcripts folder it was filed in: version 3, stamped once at the upgrade; a failed link also keeps what failed and on which
-device: version 4, a step of its own so a file already at version 3 gets the columns),
+device: version 4, a step of its own so a file already at version 3 gets the columns; and each filed row the
+id of the link row it was filed under and the result of keeping its subtitles: version 5, both left empty for older rows),
 ``inbox_receipts`` (Task 14) and ``meta`` (text values by key). ``recover`` and ``remove_done`` never touch them.
 
 A file SQLite cannot read (not a database, or corrupt pages) is moved aside by
@@ -36,7 +37,7 @@ from study_transcriber.cleanup import remove_run
 from study_transcriber.line import FAILED, IN_PROGRESS, WAITING, FiledNote, Item, Snapshot, day_bounds, folder_key
 
 DONE = "done"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 FILED_KEPT_SECONDS = 30 * 24 * 60 * 60
 _TIMEOUT_SECONDS = 10.0
 _COLUMNS = ("id, url, topic, state, step, message, run_dir, audio, attempts, interrupted, "
@@ -100,12 +101,16 @@ CREATE TABLE IF NOT EXISTS filed (
     platform TEXT NOT NULL,
     tags     TEXT NOT NULL,
     filed_at REAL NOT NULL,
-    folder   TEXT
+    folder   TEXT,
+    filing_id INTEGER,
+    captions TEXT
 )
 """
 # Version 3 adds the folder a note was filed in (``line.folder_key``). A file at version 2 gets the column, and its rows are
-# stamped once, in the same transaction, with the transcripts folder in force at that start.
-_NEW_FILED_COLUMNS = (("folder", "TEXT"),)
+# stamped once, in the same transaction, with the transcripts folder in force at that start. Version 5 adds the id of the link
+# row the note was filed under and the result of keeping its subtitles ("kept", "failed" or "none"); both nullable with no
+# default, so a row filed before them reads None (each is added only if it is not there yet, in the one migration).
+_NEW_FILED_COLUMNS = (("folder", "TEXT"), ("filing_id", "INTEGER"), ("captions", "TEXT"))
 _META_SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -318,9 +323,10 @@ class LineStore:
         with self._write() as c:
             c.execute("UPDATE links SET state = ? WHERE id = ?", (DONE, id))
             if filed is not None:
-                c.execute("INSERT INTO filed (rel, title, platform, tags, filed_at, folder) VALUES (?, ?, ?, ?, ?, ?)",
+                c.execute("INSERT INTO filed (rel, title, platform, tags, filed_at, folder, filing_id, captions) "
+                          "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                           (filed.rel, filed.title, filed.platform, json.dumps(list(filed.tags)), filed.filed_at,
-                           filed.folder))
+                           filed.folder, filed.filing_id, filed.captions))
 
     def fail(self, id: int, step: str, message: str, failure: str = "", device: str = "") -> None:
         """The failure is stored with its kind and the device it ran on, in the same statement; each new one replaces them."""
@@ -411,11 +417,11 @@ class LineStore:
     def filed_today(self, now: float | None = None) -> list[FiledNote]:
         """The notes filed on the local calendar day of ``now`` (default: the present), newest first."""
         start, end = day_bounds(now)
-        rows = self._conn().execute("SELECT rel, title, platform, tags, filed_at, folder FROM filed "
+        rows = self._conn().execute("SELECT rel, title, platform, tags, filed_at, folder, filing_id, captions FROM filed "
                                     "WHERE filed_at >= ? AND filed_at < ? ORDER BY filed_at DESC, rowid DESC",
                                     (start, end)).fetchall()
-        return [FiledNote(rel, title, platform, tuple(json.loads(tags)), filed_at, folder)
-                for rel, title, platform, tags, filed_at, folder in rows]
+        return [FiledNote(rel, title, platform, tuple(json.loads(tags)), filed_at, folder, filing_id, captions)
+                for rel, title, platform, tags, filed_at, folder, filing_id, captions in rows]
 
     def filed_since(self, at: float) -> int:
         return self._conn().execute("SELECT count(*) FROM filed WHERE filed_at >= ?", (at,)).fetchone()[0]

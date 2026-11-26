@@ -233,14 +233,36 @@ def test_a_filed_link_clears_the_step_and_replies_ok_with_open_note():
     note = Path("youtube/x.md")
     finished_reporter(box)(Outcome("filed", note, "Filed youtube/x.md", "A talk", "youtube", ("python", "n8n")))
     assert box.get() is None and box.info() == ("", "")
-    assert box.take_replies() == [Reply("ok", "Filed: A talk (YouTube)", note)]  # no row: the line keeps it
+    # no row: the line keeps it; the outcome's own caption values (none kept, no id) pass through
+    assert box.take_replies() == [Reply("ok", "Filed: A talk (YouTube)", note, filing_id=None, captions="none")]
 
 
 def test_already_filed_reply_has_open_note():
     box = ProgressBox()
     note = Path("tiktok/x.md")
     finished_reporter(box)(Outcome("duplicate", note, "Already filed as tiktok/x.md", "A clip", "tiktok"))
-    assert box.take_replies() == [Reply("plain", "Already filed: A clip (TikTok)", note)]
+    # a duplicate keeps "none" and no filing id of its own (the frozen connection): they pass through
+    assert box.take_replies() == [Reply("plain", "Already filed: A clip (TikTok)", note, filing_id=None, captions="none")]
+
+
+def test_a_reply_carries_the_filing_id_and_captions_its_outcome_names():
+    """Task 24: the reply line's Read needs the row id and what was kept: the outcome's own ``filing_id`` and ``captions``
+    pass through unchanged, a duplicate's included."""
+    from types import SimpleNamespace
+
+    note = Path("youtube/x.md")
+    for kind, reply_kind, words in (("filed", "ok", "Filed: A talk (YouTube)"),
+                                    ("duplicate", "plain", "Already filed: A talk (YouTube)")):
+        for filing_id, captions in ((7, "kept"), (8, "failed"), (None, "none")):
+            box = ProgressBox()
+            finished_reporter(box)(Outcome(kind, note, "m", "A talk", "youtube", filing_id=filing_id, captions=captions))
+            replies = box.take_replies()
+            assert replies == [Reply(reply_kind, words, note, filing_id=filing_id, captions=captions)], (kind, captions)
+            assert (replies[0].filing_id, replies[0].captions) == (filing_id, captions)
+    box = ProgressBox()  # an outcome that names neither (a stand-in): the reply says nothing either
+    finished_reporter(box)(SimpleNamespace(kind="filed", note=note, message="", title="A talk", platform="youtube"))
+    assert box.take_replies() == [Reply("ok", "Filed: A talk (YouTube)", note, filing_id=None, captions=None)]
+    assert Reply("plain", "x").filing_id is None and Reply("plain", "x").captions is None
 
 
 def test_a_failure_clears_the_step_and_adds_no_reply():

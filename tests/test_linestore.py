@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -376,7 +377,7 @@ def test_migration_from_v1_keeps_every_link_and_outbox_row(db):
     before = make_v1(db)
     store = LineStore(db)
     store.close()
-    assert raw_read(db, "PRAGMA user_version") == [(4,)]
+    assert raw_read(db, "PRAGMA user_version") == [(5,)]
     assert raw_read(db, f"SELECT {LINK_COLUMNS} FROM links ORDER BY id") == before  # every old value, unchanged
     assert raw_read(db, "SELECT rel, sha256 FROM outbox ORDER BY rowid") == [
         ("youtube/a.md", "hash-a"), ("tiktok/b.md", "hash-b")]
@@ -412,13 +413,13 @@ def test_migrating_again_changes_nothing(db):
     again = LineStore(db)
     again.add("https://added", "")
     again.close()
-    assert raw_read(db, "PRAGMA user_version") == [(4,)]
+    assert raw_read(db, "PRAGMA user_version") == [(5,)]
     assert raw_read(db, "SELECT count(*) FROM links") == [(6,)]
 
 
 def test_a_new_file_is_made_straight_at_the_current_version(db):
     LineStore(db).close()
-    assert raw_read(db, "PRAGMA user_version") == [(4,)]
+    assert raw_read(db, "PRAGMA user_version") == [(5,)]
     names = {row[0] for row in raw_read(db, "SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {"links", "outbox", "inbox_receipts", "filed", "meta"} <= names
     columns = [row[1] for row in raw_read(db, "PRAGMA table_info(links)")]
@@ -444,7 +445,7 @@ def test_a_migration_that_fails_changes_nothing(db):
 def test_newer_schema_refused(db):
     make_v1(db)
     raw = sqlite3.connect(db, isolation_level=None)
-    raw.execute("PRAGMA user_version = 5")
+    raw.execute("PRAGMA user_version = 6")
     raw.close()
     before = db.read_bytes()
     with pytest.raises(NewerFile):
@@ -453,7 +454,7 @@ def test_newer_schema_refused(db):
         open_line(db)  # the start-up path does not treat it as damage either
     assert db.read_bytes() == before  # never written
     assert list(db.parent.glob("line.db.damaged-*")) == []  # never moved aside
-    assert raw_read(db, "PRAGMA user_version") == [(5,)] and raw_read(db, "SELECT count(*) FROM links") == [(5,)]
+    assert raw_read(db, "PRAGMA user_version") == [(6,)] and raw_read(db, "SELECT count(*) FROM links") == [(5,)]
 
 
 def test_a_relative_line_path_is_created_reopened_and_still_refused_when_newer(tmp_path, monkeypatch):
@@ -466,7 +467,7 @@ def test_a_relative_line_path_is_created_reopened_and_still_refused_when_newer(t
     assert [i.url for i in second.snapshot().waiting] == ["https://a"]
     second.close()
     raw = sqlite3.connect(tmp_path / "line.db", isolation_level=None)
-    raw.execute("PRAGMA user_version = 5")
+    raw.execute("PRAGMA user_version = 6")
     raw.close()
     with pytest.raises(NewerFile):
         LineStore(Path("line.db"))
@@ -475,7 +476,7 @@ def test_a_relative_line_path_is_created_reopened_and_still_refused_when_newer(t
 def test_a_file_one_version_above_is_still_newer(db):
     LineStore(db).close()
     raw = sqlite3.connect(db, isolation_level=None)
-    raw.execute("PRAGMA user_version = 5")
+    raw.execute("PRAGMA user_version = 6")
     raw.close()
     with pytest.raises(NewerFile):
         LineStore(db)
@@ -488,7 +489,7 @@ def sidecars(db: Path) -> dict[str, bytes]:
 def test_a_newer_file_in_rollback_journal_mode_keeps_its_journal_mode(db):
     raw = sqlite3.connect(db, isolation_level=None)  # the default journal: not WAL
     raw.execute("CREATE TABLE links (id INTEGER PRIMARY KEY, url TEXT)")
-    raw.execute("PRAGMA user_version = 5")
+    raw.execute("PRAGMA user_version = 6")
     raw.close()
     before = sidecars(db)
     assert raw_read(db, "PRAGMA journal_mode") == [("delete",)] and list(before) == ["line.db"]
@@ -510,7 +511,7 @@ def test_a_newer_file_whose_version_is_only_in_an_uncheckpointed_wal_is_refused_
     raw.execute("PRAGMA journal_mode=WAL")
     raw.execute("PRAGMA wal_autocheckpoint=0")
     raw.execute("CREATE TABLE links (id INTEGER PRIMARY KEY, url TEXT)")
-    raw.execute("PRAGMA user_version = 5")
+    raw.execute("PRAGMA user_version = 6")
     stopped = tmp_path / "stopped"
     stopped.mkdir()
     for suffix in ("", "-wal") + (("-shm",) if keep_shm else ()):
@@ -535,7 +536,7 @@ def test_a_newer_file_whose_version_is_only_in_an_uncheckpointed_wal_is_refused_
 def test_a_file_that_does_not_exist_yet_is_made_not_refused(db):
     assert not db.exists()
     LineStore(db).close()
-    assert raw_read(db, "PRAGMA user_version") == [(4,)]
+    assert raw_read(db, "PRAGMA user_version") == [(5,)]
 
 
 def test_recover_says_it_in_the_words_of_the_needs_you_list(db):
@@ -662,8 +663,8 @@ def test_old_rows_stamped_with_current_folder(db, tmp_path):
     stamped = raw_read(db, "SELECT rel, folder FROM filed ORDER BY rowid")
     expected = os.path.normcase(os.path.realpath(folder))
     assert stamped == [(row[0], expected) for row in before] and folder_key(folder) == expected
-    assert raw_read(db, "PRAGMA user_version") == [(4,)]
-    assert [row[1] for row in raw_read(db, "PRAGMA table_info(filed)")][-1] == "folder"
+    assert raw_read(db, "PRAGMA user_version") == [(5,)]
+    assert [row[1] for row in raw_read(db, "PRAGMA table_info(filed)")][5:] == ["folder", "filing_id", "captions"]
     # everything else came through the upgrade unchanged
     assert raw_read(db, "SELECT rel, title, platform, tags, filed_at FROM filed ORDER BY rowid") == before
     assert raw_read(db, "SELECT rel, sha256 FROM outbox") == [("youtube/a.md", "hash-a")]
@@ -690,7 +691,7 @@ def test_the_stamp_is_made_once_and_never_again(db, tmp_path):
 def test_an_upgrade_with_no_known_folder_stamps_nothing_and_still_works(db):
     make_v2(db)
     store = LineStore(db)  # the settings could not be read at that start
-    assert raw_read(db, "PRAGMA user_version") == [(4,)]
+    assert raw_read(db, "PRAGMA user_version") == [(5,)]
     assert {row[1] for row in raw_read(db, "SELECT rel, folder FROM filed")} == {None}
     assert {n.folder for n in store.filed_today()} <= {None}  # read back as "no folder", nothing raised
     store.close()
@@ -777,14 +778,14 @@ def test_a_version_2_file_gets_the_two_columns_in_the_same_migration_to_version_
                 "('https://old', '', 'failed', 'transcribe', 'old words', 1)")
     raw.close()
     store = LineStore(db)
-    assert raw_read(db, "PRAGMA user_version") == [(4,)]
+    assert raw_read(db, "PRAGMA user_version") == [(5,)]
     assert {"failure", "attempted_device"} <= {row[1] for row in raw_read(db, "PRAGMA table_info(links)")}
     [failed] = store.snapshot().failed
     assert (failed.url, failed.failure, failed.attempted_device) == ("https://old", "", "")
     store.fail(failed.id, "transcribe", "new words", "engine", "cpu")
     assert [(i.failure, i.attempted_device) for i in store.snapshot().failed] == [("engine", "cpu")]
     store.close()
-    assert raw_read(db, "PRAGMA user_version") == [(4,)]  # version 2 goes to 3 and to 4 in the one migration
+    assert raw_read(db, "PRAGMA user_version") == [(5,)]  # version 2 goes to 3 and to 4 in the one migration
 
 
 # ---- fix round 2: the version 3 file the build before the fix left (the folder column, no failure columns) ---------------
@@ -839,7 +840,7 @@ def test_a_populated_version_3_file_from_the_build_before_the_fix_opens_and_keep
     assert "failure" not in {row[1] for row in raw_read(db, "PRAGMA table_info(links)")}  # the file as it was left
     store = LineStore(db, folder=tmp_path)
     store.close()
-    assert raw_read(db, "PRAGMA user_version") == [(4,)]
+    assert raw_read(db, "PRAGMA user_version") == [(5,)]
     assert {"failure", "attempted_device"} <= {row[1] for row in raw_read(db, "PRAGMA table_info(links)")}
     assert raw_read(db, f"SELECT {PREFIX_V3_LINKS} FROM links ORDER BY id") == before["links"]  # every old value, unchanged
     assert raw_read(db, "SELECT failure, attempted_device FROM links ORDER BY id") == [("", "")] * 3
@@ -996,3 +997,136 @@ def test_has_receipt_and_received_since_are_read_from_another_thread(db):
     thread.join(10)
     assert seen == [(True, 1)]
     store.close()
+
+
+# ---- Task 24, half 2: the filing id and the captions result on filed rows (schema version 5) --------------------------------
+
+# The file as Transcriber made it at version 4 (copied here: the test must not follow the code under test).
+V4_SCHEMA = [
+    """CREATE TABLE links (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, topic TEXT NOT NULL,
+       state TEXT NOT NULL, step TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', run_dir TEXT, audio TEXT,
+       attempts INTEGER NOT NULL DEFAULT 0, interrupted INTEGER NOT NULL DEFAULT 0, added_at INTEGER NOT NULL,
+       source TEXT NOT NULL DEFAULT 'paste', file_path TEXT, file_id TEXT, again INTEGER NOT NULL DEFAULT 0,
+       title TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '', failure TEXT NOT NULL DEFAULT '',
+       attempted_device TEXT NOT NULL DEFAULT '')""",
+    "CREATE TABLE outbox (rel TEXT PRIMARY KEY, sha256 TEXT NOT NULL)",
+    """CREATE TABLE inbox_receipts (id INTEGER PRIMARY KEY, repo TEXT NOT NULL, number INTEGER NOT NULL,
+       received_at INTEGER NOT NULL)""",
+    "CREATE TABLE filed (rel TEXT NOT NULL, title TEXT NOT NULL, platform TEXT NOT NULL, tags TEXT NOT NULL, "
+    "filed_at REAL NOT NULL, folder TEXT)",
+    "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+]
+
+
+V4_NOON = datetime(2026, 11, 20, 12, 0, 0).timestamp()  # local noon on a fixed day: the rows and the query share it
+
+
+def make_v4(db: Path) -> list[tuple]:
+    """A populated version 4 file in WAL mode: two filed rows on one calendar day (``V4_NOON``, a fixed local noon, so the test
+    does not depend on the time of day it runs at), a waiting link, an outbox row, a receipt and a meta value. Returns the filed
+    rows as stored."""
+    filed = [("youtube/a.md", "A", "youtube", '["python"]', V4_NOON - 30, "d:\\notes"),
+             ("tiktok/b.md", "B", "tiktok", "[]", V4_NOON - 20, None)]
+    raw = sqlite3.connect(db, isolation_level=None)
+    raw.execute("PRAGMA journal_mode=WAL")
+    for statement in V4_SCHEMA:
+        raw.execute(statement)
+    raw.executemany("INSERT INTO filed VALUES (?, ?, ?, ?, ?, ?)", filed)
+    raw.execute("INSERT INTO links (url, topic, state, added_at) VALUES ('https://waiting', '', 'waiting', 1)")
+    raw.execute("INSERT INTO outbox VALUES ('youtube/a.md', 'hash-a')")
+    raw.execute("INSERT INTO inbox_receipts VALUES (77, 'o/i', 5, 1)")
+    raw.execute("INSERT INTO meta VALUES ('last_opened_at', '55')")
+    raw.execute("PRAGMA user_version = 4")
+    raw.close()
+    return filed
+
+
+def test_the_schema_version_is_5():
+    from study_transcriber import linestore
+
+    assert linestore.SCHEMA_VERSION == 5
+
+
+def test_a_new_file_has_the_two_filed_columns_and_no_default(db):
+    LineStore(db).close()
+    columns = {row[1]: row for row in raw_read(db, "PRAGMA table_info(filed)")}
+    assert list(columns) == ["rel", "title", "platform", "tags", "filed_at", "folder", "filing_id", "captions"]
+    assert columns["filing_id"][2] == "INTEGER" and columns["captions"][2] == "TEXT"
+    assert columns["filing_id"][3] == 0 and columns["captions"][3] == 0  # nullable
+    assert columns["filing_id"][4] is None and columns["captions"][4] is None  # no default: an older row reads None
+
+
+def test_a_version_4_file_migrates_in_one_transaction_and_older_rows_read_none(db, tmp_path):
+    before = make_v4(db)
+    store = LineStore(db, folder=tmp_path)
+    assert raw_read(db, "PRAGMA user_version") == [(5,)]
+    assert [row[1] for row in raw_read(db, "PRAGMA table_info(filed)")] == [
+        "rel", "title", "platform", "tags", "filed_at", "folder", "filing_id", "captions"]
+    assert raw_read(db, "SELECT rel, title, platform, tags, filed_at, folder FROM filed ORDER BY rowid") == before
+    assert raw_read(db, "SELECT filing_id, captions FROM filed") == [(None, None)] * 2
+    assert [(n.rel, n.filing_id, n.captions) for n in store.filed_today(V4_NOON)] == [
+        ("tiktok/b.md", None, None), ("youtube/a.md", None, None)]  # the window reads them: older rows say None, nothing raised
+    assert raw_read(db, "SELECT rel, sha256 FROM outbox") == [("youtube/a.md", "hash-a")]
+    assert raw_read(db, "SELECT id, repo, number FROM inbox_receipts") == [(77, "o/i", 5)]
+    assert raw_read(db, "SELECT key, value FROM meta") == [("last_opened_at", "55")]
+    assert [i.url for i in store.snapshot().waiting] == ["https://waiting"]
+    assert raw_read(db, "SELECT folder FROM filed WHERE rel = 'tiktok/b.md'") == [(None,)]  # no folder is stamped again
+    store.close()
+
+
+def test_migrating_a_version_4_file_again_changes_nothing(db):
+    make_v4(db)
+    LineStore(db).close()
+    again = LineStore(db)
+    again.close()
+    assert raw_read(db, "PRAGMA user_version") == [(5,)]
+    assert [row[1] for row in raw_read(db, "PRAGMA table_info(filed)")].count("captions") == 1
+    assert raw_read(db, "SELECT count(*) FROM filed") == [(2,)]
+
+
+def test_a_version_4_step_that_fails_changes_nothing(db, monkeypatch):
+    from study_transcriber import linestore
+
+    make_v4(db)
+    monkeypatch.setattr(linestore, "_NEW_FILED_COLUMNS", (("folder", "TEXT"), ("filing_id", "INTEGER"),
+                                                          ("captions", "NOT A TYPE ((")))
+    with pytest.raises(sqlite3.Error):
+        LineStore(db)
+    assert raw_read(db, "PRAGMA user_version") == [(4,)]
+    assert [row[1] for row in raw_read(db, "PRAGMA table_info(filed)")] == [
+        "rel", "title", "platform", "tags", "filed_at", "folder"]  # the first column was rolled back with the rest
+
+
+def test_a_filed_row_keeps_its_filing_id_and_captions_result(db):
+    store = LineStore(db)
+    for url, captions in (("https://a", "kept"), ("https://b", "failed"), ("https://c", "none")):
+        store.add(url, "")
+        item = store.next()
+        store.done(item.id, FiledNote(f"youtube/{item.id}.md", "T", "youtube", (), time.time(), None, item.id, captions))
+    store.add("https://d", "")
+    item = store.next()
+    store.done(item.id, FiledNote("youtube/d.md", "T", "youtube", (), time.time()))  # the defaults: not recorded
+    by_rel = {n.rel: (n.filing_id, n.captions) for n in store.filed_today()}
+    store.close()
+    assert by_rel == {"youtube/1.md": (1, "kept"), "youtube/2.md": (2, "failed"), "youtube/3.md": (3, "none"),
+                      "youtube/d.md": (None, None)}
+    assert raw_read(db, "SELECT filing_id, captions FROM filed ORDER BY rowid") == [
+        (1, "kept"), (2, "failed"), (3, "none"), (None, None)]
+
+
+def test_the_filed_note_defaults_and_order_are_the_frozen_ones():
+    note = FiledNote("youtube/x.md", "T", "youtube", (), 1.0)
+    assert (note.filing_id, note.captions) == (None, None)
+    assert list(FiledNote.__dataclass_fields__)[-3:] == ["folder", "filing_id", "captions"]  # two fields at the end
+
+
+def test_a_new_row_survives_a_restart_with_its_columns(db):
+    store = LineStore(db)
+    store.add("https://a", "")
+    item = store.next()
+    store.done(item.id, FiledNote("youtube/x.md", "T", "youtube", ("a",), time.time(), "d:\\n", item.id, "kept"))
+    store.close()
+    reopened, _ = open_line(db)  # the start-up clean-up clears finished links and keeps the filed rows
+    [note] = reopened.filed_today()
+    reopened.close()
+    assert (note.rel, note.filing_id, note.captions, note.folder) == ("youtube/x.md", 1, "kept", "d:\\n")

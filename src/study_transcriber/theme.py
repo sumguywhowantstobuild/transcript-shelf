@@ -191,6 +191,30 @@ QFrame[role="statusBox"] { background: $panel; border: 1px solid $hair; border-r
 QFrame[role="banner"] { background: transparent; border: 1px solid $warnLine; border-radius: 6px; }
 QFrame[role="banner"][tone="ok"] { border: 1px solid $hair; }
 
+QWidget#readPage { background: $win; }
+QFrame#readBar { background: $bar; border: 0; border-bottom: 1px solid $hair; }
+QFrame#readFooter { background: $bar; border: 0; border-top: 1px solid $hair; }
+QLabel#readTag { color: $accentText; }
+QLabel#readTitle { color: $text; }
+QLabel[role="readSection"], QLabel[role="readKey"] { color: $muted; }
+QLabel[role="readNote"] { color: $muted; }
+QLabel[role="readNote"][tone="warn"] { color: $warn; }
+QLabel#readFooterText { color: $muted; }
+QLabel#readFooterText[kind="done"] { color: $accentText; }
+QLabel#readFooterText[kind="bad"] { color: $danger; }
+QTextEdit#readText { background: $win; color: $text; border: 0; selection-background-color: $accent;
+                     selection-color: $onAccent; }
+QTextEdit[role="readValue"] { background: $panel; color: $text; border: 0; selection-background-color: $accent;
+                              selection-color: $onAccent; }
+QScrollArea#readRail, QWidget#readRailContent { background: $panel; }
+QScrollArea#readRail[narrow="false"] { border: 0; border-left: 1px solid $hair; }
+QScrollArea#readRail[narrow="true"] { border: 0; border-top: 1px solid $hair; }
+QWidget#readRailContent QPushButton[role="outlined"]:disabled { color: $muted; border: 1px solid $hair; }
+QFrame#readWarn { background: transparent; border: 1px solid $warnLine; border-radius: 6px; }
+QLabel#readWarnTag { color: $warn; }
+QLabel#readWarnText { color: $text; }
+QLabel#readWarnNote { color: $muted; }
+
 QListView#tagPopup { background: $win; color: $text; border: 1px solid $line; outline: 0; padding: 2px; }
 QListView#tagPopup::item { padding: 4px 10px; }
 QListView#tagPopup::item:selected { background: $sel; color: $accentText; }

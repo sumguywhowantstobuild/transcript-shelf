@@ -46,6 +46,9 @@ class Reply:
     note: Path | None = None  # set: the reply line shows an "Open note" button that opens this path
     again: tuple[str, str] | None = None  # (url, topic): the reply line shows "File it anyway", which adds them again
     again_file: str | None = None  # with ``again``, for a refused dropped file: File it anyway adds this file again
+    # With ``note``: what the row says about the subtitles kept for this filing (the ``Outcome``'s own), for the reply's Read.
+    filing_id: int | None = None  # the ``links`` row id; names the kept captions file
+    captions: str | None = None  # "kept", "failed" or "none"; None when the outcome does not say
 
 
 @dataclass(frozen=True)
@@ -246,14 +249,16 @@ def finished_reporter(box: ProgressBox, today: Callable[[], date] = date.today) 
         if outcome is None:
             return
         site = site_name(outcome.platform)
+        # ``filing_id`` and ``captions`` are the outcome's own names for the subtitles kept (Task 24, the caption store's half).
+        kept = {"filing_id": getattr(outcome, "filing_id", None), "captions": getattr(outcome, "captions", None)}
         if outcome.kind == "filed":
-            box.reply(Reply("ok", f"Filed: {outcome.title} ({site})", outcome.note))
+            box.reply(Reply("ok", f"Filed: {outcome.title} ({site})", outcome.note, **kept))
         elif outcome.kind == "deleted" and outcome.deleted_on is not None:
             when = deleted_on_words(outcome.deleted_on, today())
             box.reply(Reply("plain", f"You deleted this on {when}: {outcome.title} ({site}).",
                             again=(outcome.url, outcome.topic), again_file=outcome.file_path))
         else:
-            box.reply(Reply("plain", f"Already filed: {outcome.title} ({site})", outcome.note))
+            box.reply(Reply("plain", f"Already filed: {outcome.title} ({site})", outcome.note, **kept))
     return finished
 
 
