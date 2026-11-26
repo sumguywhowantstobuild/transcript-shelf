@@ -179,6 +179,18 @@ QPushButton[role="choice"]:focus { border: 1px solid $accentText; }
 QPushButton[role="choice"]:checked { background: $sel; color: $accentText; border: 1px solid $accentLine;
                                      padding-left: 26px; }
 
+QPushButton[role="outlined"][tone="ok"] { color: $ok; border: 1px solid $ok; }
+QLabel[role="pageTitle"] { color: $accentText; }
+QWidget#pageRoot { background: $win; }
+QScrollArea#pageScroll, QWidget#pageContent { background: $win; border: 0; }
+QFrame#pageBar { background: $bar; border: 0; border-bottom: 1px solid $hair; }
+QFrame#pageFooter { background: $bar; border: 0; border-top: 1px solid $hair; }
+QFrame[role="stepRow"] { background: transparent; border: 0; border-bottom: 1px solid $hair; }
+QFrame[role="stepRow"][last="true"] { border-bottom: 0; }
+QFrame[role="statusBox"] { background: $panel; border: 1px solid $hair; border-radius: 4px; }
+QFrame[role="banner"] { background: transparent; border: 1px solid $warnLine; border-radius: 6px; }
+QFrame[role="banner"][tone="ok"] { border: 1px solid $hair; }
+
 QListView#tagPopup { background: $win; color: $text; border: 1px solid $line; outline: 0; padding: 2px; }
 QListView#tagPopup::item { padding: 4px 10px; }
 QListView#tagPopup::item:selected { background: $sel; color: $accentText; }

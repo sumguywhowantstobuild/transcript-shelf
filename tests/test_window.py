@@ -20,6 +20,7 @@ from fake_github import response
 from fake_inbox import FakeInbox, issue, make_settings, rate_limited
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QTextDocument
+from pytestqt.exceptions import TimeoutError as QtTimeoutError
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QFrame, QLabel, QLineEdit, QPushButton, QScrollArea, QWidget,
 )
@@ -571,22 +572,41 @@ def test_a_very_long_reply_does_not_widen_the_window(make_fake, qtbot, box, fake
     fake.seed(long_url, "t" * 300, title="W" * 3000)
     fake.seed_failed("https://example.com/f", "download", "R" * 3000, title="F" * 3000)
     fake.done(fake.seed("https://c").id, filed("U" * 3000, tags=("v" * 500,)))
+    started = time.monotonic()
     window = make_fake()
     box.say("Already waiting as number 1: " + long_url)
     box.set(Progress("download", 1000.0, None))
     box.set_info("T" * 3000, "other")
-    wait_for(qtbot, lambda: window.replyLine.isVisible() and window.nowTitle.text() == "T" * 3000)
-    wait_for(qtbot, lambda: len(rows(window)) == 1 and len(waiting_rows(window)) == 1 and len(needs_rows(window)) == 1)
+    timeline: list[tuple[str, float]] = []
+
+    def state() -> str:
+        return (f"timeline {timeline}; reply visible {window.replyLine.isVisible()}, title ok "
+                f"{window.nowTitle.text() == 'T' * 3000}, rows filed/waiting/needs {len(rows(window))}/"
+                f"{len(waiting_rows(window))}/{len(needs_rows(window))}, window timer active {window._timer.isActive()} "
+                f"every {window._timer.interval()} ms, width {window.width()}, narrow {window._narrow}")
+
+    def stage(name, condition):
+        """One wait, named: a timeout says which stage it was and what the window looked like (the cause of the one failure
+        seen in a full run, 'waitUntil timed out', could not be told from the generic message)."""
+        try:
+            wait_for(qtbot, condition)
+        except QtTimeoutError:  # pytest-qt's, which is not an AssertionError (the old handler here never caught it)
+            pytest.fail(f"stuck waiting for {name} after {time.monotonic() - started:.2f} s; {state()}")
+        timeline.append((name, round(time.monotonic() - started, 2)))
+
+    stage("the reply and the title", lambda: window.replyLine.isVisible() and window.nowTitle.text() == "T" * 3000)
+    stage("one row in each list", lambda: len(rows(window)) == 1 and len(waiting_rows(window)) == 1
+          and len(needs_rows(window)) == 1)
     # Judged once the layout has settled: in 4 of about 12 full runs during Task 22 the hint read 463 at this point
     # and the test passed on re-run (cause unknown; never reproduced on demand). Long text that really widens the
     # window never settles, so it still fails here, and the message names the widest parts for the next look.
     try:
-        wait_for(qtbot, lambda: window.centralWidget().minimumSizeHint().width() <= window.minimumWidth())
-    except AssertionError:
+        stage("the layout to settle", lambda: window.centralWidget().minimumSizeHint().width() <= window.minimumWidth())
+    except pytest.fail.Exception:  # the stage said what it waited for; add which parts are the widest
         widest = sorted(((w.minimumSizeHint().width(), type(w).__name__, w.objectName())
                          for w in window.centralWidget().findChildren(QWidget) if w.isVisible()), reverse=True)[:8]
-        pytest.fail(f"hint {window.centralWidget().minimumSizeHint().width()} > {window.minimumWidth()} "
-                    f"(width {window.width()}, narrow {window._narrow}); widest: {widest}")
+        pytest.fail(f"hint {window.centralWidget().minimumSizeHint().width()} > {window.minimumWidth()}; widest: {widest}; "
+                    f"{state()}")
     assert window.replyLine.text().startswith("› Already waiting")
 
 
@@ -3872,7 +3892,7 @@ def test_reminder_from_14_days_with_a_renew_button(make_phone, qtbot, tmp_path, 
     assert notice_words(window, "keys") == "Your phone and laptop keys expire on 9 December 2026, in 14 days. Renew both."
     assert notice_button(window, "keys", "noticeFix").text() == "Renew…"
     qtbot.mouseClick(notice_button(window, "keys", "noticeFix"), Qt.MouseButton.LeftButton)
-    assert asked == [1]  # opens Settings for now (Task 15 points it at its renew panel)
+    assert asked == [1]  # opens Settings (straight at its renew page: tests/test_phone_screen.py opens the real one)
     assert window.notices.count("ERROR") == 0  # a reminder is not something that needs you
 
 

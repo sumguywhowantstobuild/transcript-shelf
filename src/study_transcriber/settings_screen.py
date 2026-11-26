@@ -26,6 +26,13 @@ With the transcripts kept in a plain folder (``KEEP_AS=folder``) the whole backu
 Git is listed as optional. The backup's Test is made in the folder the running app files into, looked at on the background
 thread, and says it could not tell when that folder is not there.
 
+Two pages live inside the screen and take the place of its groups while open (``phone_screen.py``): Phone setup and Renew
+keys. They save what they save at once, each through this screen: the key check is the same one (``key_check_job``, the same
+words), a date or an inbox name goes through ``save_one``/``adopt_saved`` (the settings writer, the shared ``_InboxGuard``,
+the running window told as a Save would tell it, and this screen's own fields and "unsaved" baseline brought up to date, so
+leaving a page asks nothing and a later Save does not ask about a hand edit it did not make). What this screen has typed and
+not saved stays as it was across a visit to a page.
+
 The programs group ends with the speech engine's device: a choice (graphics card or processor) and a Switch button. The
 switch is the window's (``switcher.DeviceSwitcher``: its own thread, under the window's reservation of the worker, refused
 while a link runs), and this row only starts it and shows its progress in plain words. The choice is not a setting to Save:
@@ -45,7 +52,7 @@ from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QPainter
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
-    QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from study_transcriber import _version, background, credential, net, theme, ui
@@ -285,6 +292,98 @@ def _show(label: QLabel, text: str, kind: str = "") -> None:
     label.setVisible(bool(text))
 
 
+# ---- the laptop key's check and the expiry date's words: one home for the Settings group and the two pages ---------------
+
+_KEY_CHECK_FAILED = "Could not check the key right now. Try again."
+_SETTINGS_UNWRITABLE = "The settings file could not be written, so nothing was saved."
+_FILE_CHANGED_WHILE_SAVING = "The settings file changed while it was being saved. Try again."
+
+
+def key_check_job(github: Callable, guard: _InboxGuard, state: _CheckState, inbox: str, key: str, *,
+                  home: Path | None = None) -> tuple:
+    """One check of ``key`` against ``inbox``, to run on the background thread, and the key kept only after GitHub says 200:
+    ``(kind, detail, step)`` with kind "ok", "store", "public", "changed", "settings", "net" or "status" (``key_failure_words``
+    gives the words). Step 1: the inbox must be a private repository the key can see. Step 2: the key must be able to read
+    its issues, which is what collecting the shares needs. (Writing is proven at the first real collection.)
+
+    The key replaces the stored one only if the screen is still open, the name typed is still the one checked, and the
+    inbox the settings hold now (any screen may have saved another since) is still that one: the Settings group and the
+    Renew page never change the name. With ``home`` (the Phone setup page, whose name field is how the name is changed) a
+    different saved name is replaced under the same lock, in the settings file, just before the key is stored, and put back if
+    the key then cannot be stored: the name and the key are both kept, or neither."""
+    try:
+        repo = github("GET", f"/repos/{inbox}", key)
+        if repo.status != 200:
+            return "status", repo.status, 1
+        if not (isinstance(repo.json, dict) and repo.json.get("private") is True):
+            return "public", None, 1
+        issues = github("GET", f"/repos/{inbox}/issues?per_page=1", key)
+    except net.NetError as error:
+        return "net", error.status, 0
+    if issues.status != 200:
+        return "status", issues.status, 2
+    with guard.lock:
+        if state.closed.is_set() or state.typed != inbox:
+            return "changed", None, 0
+        previous = guard.inbox
+        if previous != inbox:
+            if home is None:
+                return "changed", None, 0
+            try:
+                write_values(home, {"INBOX_REPO": inbox}, file_stamp(home))
+            except (SettingsError, FileChanged):
+                return "settings", None, 0
+            guard.inbox = inbox
+        try:
+            credential.save(key)
+        except credential.CredentialError:
+            if previous != inbox:
+                try:
+                    write_values(home, {"INBOX_REPO": previous}, file_stamp(home))
+                    guard.inbox = previous
+                except (SettingsError, FileChanged):
+                    pass  # the name stays the new one, in the file and in the guard alike
+            return "store", None, 0
+    return "ok", None, 0
+
+
+def key_failure_words(kind: str, detail: int | None, step: int, inbox: str) -> str:
+    """What to say of a key check that did not keep the key (everything ``key_check_job`` returns except "ok")."""
+    if kind == "store":
+        return "The key could not be saved on this laptop."
+    if kind == "settings":
+        return _SETTINGS_UNWRITABLE
+    if kind == "public":
+        return "The inbox must be a private repository"
+    if kind == "changed":
+        return "The inbox name changed while the key was checked, so the key was not kept. Check it again."
+    if kind == "net" and detail is None:
+        return "No internet connection"
+    if kind == "status" and detail == 401:
+        return "The key was refused"
+    if kind == "status" and detail in (403, 404):
+        return f"The key can't see {inbox}" if step == 1 else f"The key can't read the issues of {inbox}"
+    return _KEY_GITHUB_UNUSABLE
+
+
+def days_words(text: str, today: date) -> tuple[str, str]:
+    """The words under an expiry date field for what is typed, and their tone ("bad" or "")."""
+    text = text.strip()
+    if not text:
+        return "No date set", ""
+    expires = parse_date(text)
+    if expires is None:
+        return "Use the form YYYY-MM-DD", "bad"
+    left = (expires - today).days
+    if left > 1:
+        return f"{left} days left", ""
+    if left == 1:
+        return "1 day left", ""
+    if left == 0:
+        return "Expires today", "bad"
+    return f"Expired {-left} day{'' if left == -1 else 's'} ago", "bad"
+
+
 # ---- the screen -------------------------------------------------------------------------------------------------------
 
 class SettingsScreen(QWidget):
@@ -328,15 +427,28 @@ class SettingsScreen(QWidget):
         self._stamp = file_stamp(home)  # the file as it was when the screen opened, to notice a hand edit
         self._pending: dict[str, tuple[background.Ticket, str, tuple]] = {}  # see _start: names, never bound methods
         self._narrow = False
+        self._poll_ms = poll_ms
+        self._link = None  # what the window gives the two pages (``attach_phone``)
+        self._page_states: list[_CheckState] = []  # the pages' own key checks' states: closed with this screen
+        self.phone_page = None  # the pages, made the first time each is shown
+        self.renew_page = None
         self.setObjectName("settingsPage")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
-        column.addWidget(self._build_bar())
-        column.addWidget(self._build_scroll(), 1)
-        column.addWidget(self._build_footer())
+        self._stack = QStackedWidget()  # the groups (first), and Phone setup or Renew keys in their place while one is open
+        column.addWidget(self._stack)
+        main = QWidget()
+        main.setObjectName("settingsMain")
+        inner = QVBoxLayout(main)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.setSpacing(0)
+        inner.addWidget(self._build_bar())
+        inner.addWidget(self._build_scroll(), 1)
+        inner.addWidget(self._build_footer())
+        self._stack.addWidget(main)
 
         self._initial = self._values_on_screen()
         self._timer = QTimer(self)
@@ -453,6 +565,9 @@ class SettingsScreen(QWidget):
         body.addWidget(note)
 
     def _build_phone(self, body: QVBoxLayout) -> None:
+        self.phoneSetup = _button("phoneSetup", "Set up the phone…")
+        self.phoneSetup.clicked.connect(self._open_phone)
+        body.addLayout(_row(self.phoneSetup, stretch=None))
         self.inboxEdit = _field("inboxEdit", "Inbox name", "owner/name")
         self.inboxEdit.setText(self._settings.inbox_repo)
         self.inboxEdit.textChanged.connect(self._inbox_edited)
@@ -487,7 +602,9 @@ class SettingsScreen(QWidget):
         heading = _text("expiryHeading", muted=True)
         ui.plain(heading, "One date for both keys (this laptop's and the phone's):")
         body.addWidget(heading)
-        body.addLayout(_row(self.expiryEdit, self.expiryDays, stretch=1))
+        self.keysRenew = _button("keysRenew", "Renew keys…")
+        self.keysRenew.clicked.connect(self._open_renew)
+        body.addLayout(_row(self.expiryEdit, self.expiryDays, self.keysRenew, stretch=1))
 
     def _build_words(self, body: QVBoxLayout) -> None:
         note = _text("wordsNote", muted=True)
@@ -701,6 +818,11 @@ class SettingsScreen(QWidget):
         self._timer.stop()
         self._pending.clear()
         self._check_state.closed.set()
+        for state in self._page_states:
+            state.closed.set()
+        for page in (self.phone_page, self.renew_page):
+            if page is not None:
+                page.shutdown()
         super().closeEvent(event)
 
     # ---- the backup address -----------------------------------------------------------------------------------------
@@ -784,81 +906,167 @@ class SettingsScreen(QWidget):
         self._show_key(_CHECKING, "")
         self.keyCheck.setEnabled(False)
         github, guard, state = self._github, self._inbox_guard, self._check_state
-
-        def job() -> tuple:  # runs on the background thread; the key is kept nowhere but here and in the store
-            # Step 1: the inbox must be a private repository the key can see. Step 2: the key must be able to read its
-            # issues, which is what collecting the shares needs. (Writing is proven at the first real collection.)
-            try:
-                repo = github("GET", f"/repos/{inbox}", key)
-                if repo.status != 200:
-                    return "status", repo.status, 1
-                if not (isinstance(repo.json, dict) and repo.json.get("private") is True):
-                    return "public", None, 1
-                issues = github("GET", f"/repos/{inbox}/issues?per_page=1", key)
-            except net.NetError as error:
-                return "net", error.status, 0
-            if issues.status != 200:
-                return "status", issues.status, 2
-            # The key replaces the stored one only if the screen is still open, the name on it is still the one checked, and
-            # the inbox the settings now hold (any screen may have saved another since) is still that one.
-            with guard.lock:
-                if state.closed.is_set() or state.typed != inbox or guard.inbox != inbox:
-                    return "changed", None, 0
-                try:
-                    credential.save(key)
-                except credential.CredentialError:
-                    return "store", None, 0
-            return "ok", None, 0
-
-        self._start("key", job, "_key_checked", inbox)
+        # runs on the background thread; the key is kept nowhere but here and in the store
+        self._start("key", lambda: key_check_job(github, guard, state, inbox, key), "_key_checked", inbox)
 
     def _key_checked(self, ticket: background.Ticket, inbox: str) -> None:
         self.keyCheck.setEnabled(True)
         if ticket.error is not None:
-            self._show_key("Could not check the key right now. Try again.", "bad")
+            self._show_key(_KEY_CHECK_FAILED, "bad")
             return
         kind, detail, step = ticket.result
         if kind == "ok":
             self._show_key("Laptop key can read the inbox", "ok")
             self.keyBox.hide()
             self._refresh_key_status()
-        elif kind == "store":
-            self._show_key("The key could not be saved on this laptop.", "bad")
-        elif kind == "public":
-            self._show_key("The inbox must be a private repository", "bad")
-        elif kind == "changed":
-            self._show_key("The inbox name changed while the key was checked, so the key was not kept. Check it again.",
-                           "bad")
-        elif kind == "net" and detail is None:
-            self._show_key("No internet connection", "bad")
-        elif kind == "status" and detail == 401:
-            self._show_key("The key was refused", "bad")
-        elif kind == "status" and detail in (403, 404):
-            self._show_key(f"The key can't see {inbox}" if step == 1 else f"The key can't read the issues of {inbox}",
-                           "bad")
         else:
-            self._show_key(_KEY_GITHUB_UNUSABLE, "bad")
+            self._show_key(key_failure_words(kind, detail, step, inbox), "bad")
 
     # ---- the expiry date --------------------------------------------------------------------------------------------
 
     def _update_days(self) -> None:
-        text = self.expiryEdit.text().strip()
-        if not text:
-            words, kind = "No date set", ""
-        elif (expires := parse_date(text)) is None:
-            words, kind = "Use the form YYYY-MM-DD", "bad"
-        else:
-            left = (expires - self._today()).days
-            if left > 1:
-                words, kind = f"{left} days left", ""
-            elif left == 1:
-                words, kind = "1 day left", ""
-            elif left == 0:
-                words, kind = "Expires today", "bad"
-            else:
-                words, kind = f"Expired {-left} day{'' if left == -1 else 's'} ago", "bad"
+        words, kind = days_words(self.expiryEdit.text(), self._today())
         ui.plain(self.expiryDays, words)
         _tone(self.expiryDays, kind)
+
+    # ---- the two pages: Phone setup and Renew keys --------------------------------------------------------------------
+
+    def attach_phone(self, **link) -> None:
+        """What the window gives the pages (see ``phone_screen.PhoneLink``): the line's meta values and receipts, Check now and
+        the state of the checks, the board's phone problem words and reminder sentence, and the way to open things outside.
+        Without it the pages still open, with nothing kept and nothing to check."""
+        from study_transcriber.phone_screen import PhoneLink
+        self._link = PhoneLink(**link)
+
+    def _page_link(self):
+        if self._link is None:
+            from study_transcriber.phone_screen import no_link
+            self._link = no_link()  # a screen with no window behind it: the pages work, with nothing kept or checked
+        return self._link
+
+    def _open_phone(self) -> None:
+        self.show_phone("settings")
+
+    def _open_renew(self) -> None:
+        self.show_renew("settings")
+
+    def show_phone(self, origin: str = "settings") -> None:
+        """Phone setup in place of the groups. ``origin`` is where its back button goes: "settings" or "board" (leaves)."""
+        if self.phone_page is None:
+            from study_transcriber.phone_screen import PhonePage
+            self.phone_page = PhonePage(self, self._page_link())
+            self.phone_page.back.connect(self._page_back)
+            self._stack.addWidget(self.phone_page)
+        self.phone_page.show_from(origin)
+        self._stack.setCurrentWidget(self.phone_page)
+
+    def show_renew(self, origin: str = "settings") -> None:
+        """Renew keys in place of the groups (the board's reminder opens Settings straight here, with origin "board")."""
+        if self.renew_page is None:
+            from study_transcriber.phone_screen import RenewPage
+            self.renew_page = RenewPage(self, self._page_link())
+            self.renew_page.back.connect(self._page_back)
+            self._stack.addWidget(self.renew_page)
+        self.renew_page.show_from(origin)
+        self._stack.setCurrentWidget(self.renew_page)
+
+    def _page_back(self, origin: str) -> None:
+        """A page's back button: to the groups, or (opened from the board's reminder) out of Settings. Never asks: what a
+        page saves it saved at once, and what Settings has typed and not saved is still on its fields."""
+        if origin == "board":
+            self.leave.emit("")
+        else:
+            self._show_saved()
+            self._stack.setCurrentIndex(0)
+
+    def _show_saved(self) -> None:
+        """Back from a page: the key line, the inbox and the date show what is saved now. A field the person edited and did
+        not save keeps its text."""
+        self._refresh_key_status()
+        for name, field, saved in (("INBOX_REPO", self.inboxEdit, self._settings.inbox_repo),
+                                   ("KEYS_EXPIRE_ON", self.expiryEdit,
+                                    self._settings.keys_expire_on.isoformat() if self._settings.keys_expire_on else "")):
+            if field.text().strip() == self._initial[name]:  # not edited since it was last saved or read
+                field.setText(saved)
+                self._initial[name] = saved
+
+    # What the pages need from this screen.
+
+    @property
+    def submit(self) -> Callable:
+        return self._submit
+
+    @property
+    def github(self) -> Callable:
+        return self._github
+
+    @property
+    def today(self) -> Callable[[], date]:
+        return self._today
+
+    @property
+    def poll_ms(self) -> int:
+        return self._poll_ms
+
+    @property
+    def guard(self) -> _InboxGuard:
+        return self._inbox_guard
+
+    @property
+    def home(self) -> Path:
+        return self._home
+
+    @property
+    def check_state(self) -> _CheckState:
+        """The state of this screen's own key check (the name typed in its inbox field): the Renew page checks with it."""
+        return self._check_state
+
+    def new_check_state(self, typed: str) -> _CheckState:
+        """A state for a page's own key check, closed with this screen."""
+        state = _CheckState(typed)
+        self._page_states.append(state)
+        return state
+
+    def saved_settings(self) -> Settings:
+        """The settings as they are saved now (what was read when the screen opened, and what a page has saved since)."""
+        return self._settings
+
+    def typed_inbox(self) -> str:
+        """The inbox name typed in the Settings group, saved or not."""
+        return self.inboxEdit.text().strip()
+
+    def save_one(self, name: str, value: str) -> str | None:
+        """Save one setting at once (a page's date): None when it is written, else the words to say why not. The file's other
+        lines are kept as they are and a hand edit made since this screen opened is not asked about: only this name is
+        changed."""
+        try:
+            write_values(self._home, {name: value}, file_stamp(self._home))
+        except FileChanged:
+            return _FILE_CHANGED_WHILE_SAVING
+        except SettingsError as error:  # its words are our own fixed ones
+            return f"{error}."
+        self.adopt_saved(name, value)
+        return None
+
+    def adopt_saved(self, name: str, value: str) -> None:
+        """A page has saved ``name`` (``INBOX_REPO`` or ``KEYS_EXPIRE_ON``): bring this screen up to date as a Save of it
+        would, with no change left over for Save or leaving to ask about, and tell the window."""
+        field = self.inboxEdit if name == "INBOX_REPO" else self.expiryEdit
+        unedited = field.text().strip() == self._initial[name]  # a field the person edited keeps what they typed
+        if name == "INBOX_REPO":
+            self._settings = dataclasses.replace(self._settings, inbox_repo=value)
+            self._inbox_guard.set(value)
+        else:
+            self._settings = dataclasses.replace(self._settings, keys_expire_on=parse_date(value))
+        if unedited:
+            field.setText(value)
+        self._initial[name] = value
+        try:
+            self._stamp = file_stamp(self._home)  # the page wrote it: not a hand edit to ask about
+        except SettingsError:
+            pass
+        if self._on_saved is not None:
+            self._on_saved({name: value})
 
     # ---- the words --------------------------------------------------------------------------------------------------
 

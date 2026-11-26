@@ -12,6 +12,10 @@
 - Links shared from the phone are collected from the phone inbox exactly once and the inbox item is closed after; the
   window says when the inbox can't be reached or has an item with no link, counts what came from the phone, and
   reminds you 14 days before the phone and laptop keys expire.
+- A ready-made "Send to transcriber" button for HTTP Shortcuts on Android (no key inside): share a post, and its link
+  goes to the phone inbox, with a clear message when it can't be sent.
+- Phone setup and key renewal pages in Settings: the inbox name and laptop key checked and saved together, the six
+  setup steps kept as you tick them, and a four-step renewal that checks one new share at the end.
 
 ### Changed
 <!-- changes to existing behavior -->

@@ -716,6 +716,8 @@ class MainWindow(QMainWindow):
         self._settings_now = settings_now
         self._phone_route = False
         self._phone_was_refused = False  # the last check ended with the key refused (told once, until one that was not)
+        self._phone_words = ""  # the board's phone notice words for the last check's problem ("" when it had none)
+        self._phone_listed = 0  # the checks that have finished having read the inbox's list (the setup pages count from it)
         # The two combined item notices ("phone:nolink", "phone:outsider"), each from the latest list that was read: the items
         # in it as (issue id, number), the issue ids the person dismissed (kept for the session, whatever a list says), and the
         # ids the notice showing now names (the three it spells out; a dismissal takes only those).
@@ -916,7 +918,7 @@ class MainWindow(QMainWindow):
             self.check_inbox_now()
             self.show_reply(Reply("plain", "Checking the phone inbox now."))
         elif action == "renew_keys":
-            self._open_settings()  # for now; the renew panel is Task 15's
+            self._show_settings("renew")  # Settings, straight at the four-step page for renewing both keys
 
     def _check_again(self) -> None:
         """Run the start-up checks again: the problems that are gone leave, what still stands is shown, and once
@@ -956,6 +958,11 @@ class MainWindow(QMainWindow):
 
     def _open_settings(self) -> None:
         """The gear: a fresh Settings screen takes the board's place (the timer, and the worker, go on behind it)."""
+        self._show_settings(None)
+
+    def _show_settings(self, page: str | None) -> None:
+        """Settings in place of the board; with ``page`` "renew" it opens straight at the Renew keys page (its back button
+        then leads to the board)."""
         if self._settings_page is not None or self._settings_factory is None:
             return
         screen = self._settings_factory()
@@ -966,6 +973,28 @@ class MainWindow(QMainWindow):
         self._settings_page = screen
         self._stack.addWidget(screen)
         self._stack.setCurrentWidget(screen)
+        if hasattr(screen, "attach_phone"):  # the real screen: the pages need the window's side of the phone inbox
+            screen.attach_phone(
+                meta_get=self._line.meta_get, meta_set=self._line.meta_set,
+                received_since=lambda at: self._line.received_since(at), check_now=self.check_inbox_now,
+                checking=lambda: self._inbox is not None and self._inbox.busy(), next_check_in=self._next_check_in,
+                problem=lambda: self._phone_words, reminder=self._reminder_words, open_outside=self._open_outside,
+                wall=self._wall, listed=lambda: self._phone_listed)
+            if page == "renew":
+                screen.show_renew("board")
+
+    def _next_check_in(self) -> float | None:
+        """Seconds to the next scheduled check of the phone inbox (None while one is out, or with no phone parts)."""
+        return None if self._inbox is None else self._inbox.seconds_until_check(self._clock())
+
+    def _reminder_words(self) -> str:
+        """The key reminder's sentence as the board shows it now ("" when there is none)."""
+        found = self._key_reminder()
+        return found.text if found is not None else ""
+
+    def _key_reminder(self) -> Notice | None:
+        settings = self._settings_now()
+        return notice_words.key_reminder_notice(settings.keys_expire_on if settings is not None else None, self._wall())
 
     def _close_settings(self, reply: str) -> None:
         """Back to the board, with ``reply`` on the reply line when there is one."""
@@ -1546,6 +1575,7 @@ class MainWindow(QMainWindow):
         if newly_refused:
             self._tell_phone_refused()
         if not outcome.route or not outcome.key or found is None:
+            self._phone_words = ""
             self._phone_route = False
             for key in _ITEM_NOTICES:
                 self._item_latest[key] = []
@@ -1555,11 +1585,16 @@ class MainWindow(QMainWindow):
                     self.notices.clear(key)
             return
         self._phone_route = True
+        if found.problem in (None, "cant_close"):
+            self._phone_listed += 1  # the list was read (a "cant_close" check also collected what it found)
         if found.problem is not None:
-            self.notices.set("phone", notice_words.phone_notice(found.problem, outcome.inbox))
+            problem = notice_words.phone_notice(found.problem, outcome.inbox)
+            self._phone_words = problem.text  # the setup pages say the same words under Check now
+            self.notices.set("phone", problem)
             if found.problem != "cant_close":  # the list was not read: what the last one said stands
                 return
         else:
+            self._phone_words = ""
             self.notices.clear("phone")
         self._item_latest["phone:nolink"] = list(found.skipped)
         self._item_latest["phone:outsider"] = list(found.outsiders)
@@ -1591,8 +1626,7 @@ class MainWindow(QMainWindow):
     def _reminder_poll(self) -> None:
         """The key reminder, from 14 days before the expiry date in the settings (kept up to date: it changes at local
         midnight, and with a Save that renews the date). It does not depend on the inbox being set."""
-        settings = self._settings_now()
-        found = notice_words.key_reminder_notice(settings.keys_expire_on if settings is not None else None, self._wall())
+        found = self._key_reminder()
         if found is None:
             self.notices.clear("keys")
         else:

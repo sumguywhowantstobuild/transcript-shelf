@@ -336,6 +336,15 @@ class InboxChecks:
         """Ask for a check at the next ``poll``; any number of asks while one is out make one more check."""
         self._pending = True
 
+    def seconds_until_check(self, now: float) -> float | None:
+        """Seconds from ``now`` (the clock ``poll`` is given) to the next check: 0 when one is due or asked for, never less;
+        None while one is out (the setup pages count down from this and say "Checking…" then)."""
+        if self._ticket is not None:
+            return None
+        if self._pending or self._due is None:
+            return 0.0
+        return max(0.0, self._due - now)
+
     def poll(self, now: float) -> Outcome | None:
         ticket = self._ticket
         if ticket is not None:

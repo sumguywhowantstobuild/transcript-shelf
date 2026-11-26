@@ -19,7 +19,7 @@ version = { attr = "study_transcriber._version.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-study_transcriber = ["fonts/*"]
+study_transcriber = ["fonts/*", "phone/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

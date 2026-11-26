@@ -754,6 +754,22 @@ def test_a_check_every_five_minutes(checks_for, settings, seen):
     assert len(seen.calls) == 2
 
 
+def test_the_seconds_until_the_next_check_are_the_schedule_the_pages_count_down_from(checks_for, settings, seen):
+    checks = checks_for(lambda: settings)
+    assert checks.seconds_until_check(0.0) == 0.0  # the first check is due at the first poll
+    checks.poll(1000.0)
+    assert checks.seconds_until_check(1000.0) is None  # one is out: no countdown
+    wait_done(checks, 1000.0)
+    assert checks.seconds_until_check(1000.0) == 300.0
+    assert checks.seconds_until_check(1100.5) == 199.5
+    assert checks.seconds_until_check(1300.0) == 0.0 and checks.seconds_until_check(5000.0) == 0.0  # due, never negative
+    checks.trigger()
+    assert checks.seconds_until_check(1100.0) == 0.0  # asked for: the next poll starts it
+    checks.poll(1100.0)
+    wait_done(checks, 1100.0)
+    assert checks.seconds_until_check(1100.0) == 300.0 and len(seen.calls) == 2
+
+
 def test_never_two_at_a_time_and_one_pending(checks_for, settings, seen):
     seen.release.clear()
     checks = checks_for(lambda: settings)
