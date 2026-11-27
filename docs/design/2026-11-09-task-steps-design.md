@@ -341,8 +341,8 @@ Approved by Ariel 2026-11-10, drawn as working mockups in the board look, light 
 - **First setup (1):** six steps, done in any order, kept if the window is closed: Programs (FFmpeg and FFprobe,
   yt-dlp, Git; Deno optional, for YouTube), Speech engine (graphics card shown, 1.5 GB download with block bar, every file
   checked, then a test clip), Transcripts folder with an optional GitHub backup and a test push, Phone inbox (optional:
-  inbox name and laptop key, checked, kept in Credential Manager), Shortcut (Start menu, desktop), Try one link. Finish
-  needs Programs, Engine, Folder and the test link. Each step's failure shows in its panel; the rest carries on.
+  inbox name and laptop key, checked, kept in Credential Manager), Shortcut (Start menu, desktop), Try one link (recommended, not
+  needed). Finish needs Programs, Engine and Folder. Each step's failure shows in its panel; the rest carries on.
 - **Settings (3):** opens in place of the board from the gear; the line keeps running. Folder, backup address with a
   test, inbox, laptop key ("Replace key…", never shown), one expiry date for both keys with the days left, words that
   come out wrong (add and remove; new transcripts only), programs found. Save and Cancel; leaving with unsaved changes
@@ -358,8 +358,7 @@ Approved by Ariel 2026-11-10, drawn as working mockups in the board look, light 
   once when something newly needs you (a failure, a stuck run, the phone inbox); nothing per filed link and nothing while
   the window is in front. Clicking it opens the window at the part that needs you; Windows' notifications carry no
   buttons here. Do not disturb holds them, and the board keeps everything. Tray icon: plain when idle, amber dot while
-  working, red dot when something needs you; its menu shows the status line, "Open Transcriber" and "Quit (carries on
-  next time)". Closing while busy asks: keep working in the tray, quit now (carries on next time), or cancel.
+  working, red dot when something needs you; its menu shows the status line, "Open Transcriber" and "Quit". Closing while busy asks: keep working in the tray, quit now (carries on next time), or cancel.
 
 Found while drawing, to the plan: the note checker lives in Ariel's notes hub, so a stranger's setup has none. The plan
 must decide whether the checker ships with the tool or is skipped when absent.

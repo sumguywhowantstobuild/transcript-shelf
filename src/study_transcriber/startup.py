@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from study_transcriber import resources
+from study_transcriber import resources, search_path
 from study_transcriber.engine_setup import engine_problem
 from study_transcriber.settings import Settings
 
@@ -37,9 +37,13 @@ def tools_from(settings: Settings, which: Which = shutil.which) -> Tools:
     )
 
 
-def check_tools(settings: Settings, which: Which = shutil.which) -> StartupReport:
+def check_tools(settings: Settings, which: Which = shutil.which,
+                refresh: Callable[[], list[str]] = search_path.refresh) -> StartupReport:
     """FFmpeg, FFprobe, yt-dlp and the speech engine must be found (the engine as its setup left it and for the device
-    the settings name, by ``engine_problem``); Deno only matters for YouTube."""
+    the settings name, by ``engine_problem``); Deno only matters for YouTube. The saved search path is read first (once, on
+    the main thread, where every start check runs), so a program installed after the tool opened is found, and is found by
+    every program the tool starts afterwards."""
+    refresh()
     blocking: list[str] = []
     if not which("ffmpeg"):
         blocking.append("FFmpeg is not installed.")

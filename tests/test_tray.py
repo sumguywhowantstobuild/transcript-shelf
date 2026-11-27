@@ -381,7 +381,7 @@ def test_tray_icon_menu_tooltip_and_clicks(qtbot):
     icon = TrayIcon()
     assert icon.state == "idle" and icon.toolTip() == "Transcriber: Idle. Nothing waiting."
     texts = [a.text() for a in icon.contextMenu().actions()]
-    assert texts == ["Idle. Nothing waiting.", "Open Transcriber", "Quit (carries on next time)"]
+    assert texts == ["Idle. Nothing waiting.", "Open Transcriber", "Quit"]
     assert icon.statusAction.isEnabled() is False  # the status line is not clickable
     before = icon.icon().cacheKey()
     icon.set_state("working", "Transcribing 9:23 of 14:46 · 2 waiting")

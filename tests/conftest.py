@@ -111,6 +111,13 @@ def canary():
 
 
 @pytest.fixture(autouse=True)
+def keep_own_path(monkeypatch):
+    """The start checks add the saved search path's new places to ``PATH`` (``search_path.refresh``). A test that reaches the
+    real refresh must not leave that in the test run: ``PATH`` is put back after every test (``monkeypatch`` records it)."""
+    monkeypatch.setenv("PATH", os.environ.get("PATH", ""))
+
+
+@pytest.fixture(autouse=True)
 def no_job_object(monkeypatch):
     """``app.main`` puts its own process in a kill-on-close job object. Tests that call it must not do
     that to pytest itself, so the call is replaced here; the real one is tested through a helper

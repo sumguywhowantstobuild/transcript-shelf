@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from fake_github import FakeGitHub, response
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QWidget
 from test_theme import contrast
 
@@ -43,7 +43,7 @@ PROCESSOR_NOTE = ("Transcribing on the processor is slower: a 10-minute video ta
                   "laptop.")
 OTHER_SOFTWARE = ("If this folder is inside OneDrive or another git repository, that software may copy your notes too.")
 LIBRARY_SAVED = {"KEEP_AS": "library", "TRANSCRIPTS_REMOTE": ""}  # what a conversion tells the running worker, in one call
-NAMES = {"programs": "Programs", "engine": "Speech engine", "folder": "Transcripts folder", "test": "Try one link"}
+NAMES = {"programs": "Programs", "engine": "Speech engine", "folder": "Transcripts folder"}
 
 
 # ---- the logic half's names, as the frozen connection gives them (a stand-in; half 1 owns the real one) -----------------
@@ -123,14 +123,15 @@ def default_rows(found: bool = True, ytdlp: bool = True, git: bool = True, deno:
     return [ProgramRow("FFmpeg and FFprobe", found, True, "Read the sound out of each video.", "Gyan.FFmpeg"),
             ProgramRow("yt-dlp", ytdlp, True, "Downloads the video from its site.", None),
             ProgramRow("Git", git, keep_as == "library", "Keeps the history of your notes, and the backup.", "Git.Git"),
-            ProgramRow("Deno", deno, False, "Needed for YouTube links only; the rest work without it.", "DenoLand.Deno")]
+            ProgramRow("Deno", deno, False, "Lets the downloader open YouTube videos. Other sites work without it.",
+                       "DenoLand.Deno")]
 
 
 class FakeSteps:
     SETUP_DONE_KEY = "setup_done"
     MARKS_KEY = "setup_marks"
     TEST_ITEM_KEY = "setup_test_item"
-    REQUIRED_STEPS = ("programs", "engine", "folder", "test")
+    REQUIRED_STEPS = ("programs", "engine", "folder")  # Try one link is recommended, never needed (Task 16b)
     STEPS = ("programs", "engine", "folder", "phone", "shortcut", "test")
     PROCESSOR_NOTE = PROCESSOR_NOTE
     OTHER_SOFTWARE = OTHER_SOFTWARE
@@ -349,6 +350,11 @@ class Env:
         self.picked = ""
         self.recheck_blocked = False
         self.add_words = "Added as number 1."
+        self.refreshes: list[int] = []  # the thread of each search path refresh (the real one is never run by a screen test)
+
+    def refresh_path(self) -> list[str]:
+        self.refreshes.append(threading.get_ident())
+        return []
 
 
 @pytest.fixture
@@ -398,6 +404,7 @@ def make(qtbot, tmp_path, home, bg, steps, line, env, world, github):
 
         options = dict(recheck=recheck, add_link=add_link, open_phone=lambda: setattr(env, "phone_opened", env.phone_opened + 1),
                        read_only_mode=read_only, steps=steps, poll_ms=10, submit=bg.submit, github=github,
+                       refresh_path=env.refresh_path,
                        git=lambda *a, **k: Result(128, "", ""), choose_folder=lambda parent, start: env.picked,
                        confirm_push=lambda parent, text: (env.asked.append(text), env.confirm)[1],
                        open_note=lambda rel, folder=None: env.notes.append((rel, folder)), on_saved=env.saved.append,
@@ -524,8 +531,8 @@ def test_steps_kept_across_close(qtbot, make, steps, line, world, home, env):
     assert not child(second, QWidget, "modePage").isVisible()  # the question is not asked again
     assert text_of(second, "setupMode") == "KEEP AS FOLDER"
     assert [state_word(second, key) for key in ("programs", "engine", "folder", "phone", "shortcut", "test")] == [
-        "DONE", "TO DO", "DONE", "LATER", "DONE", "TO DO"]
-    assert text_of(second, "setupCount") == "3 of 6 done"
+        "DONE", "TO DO", "DONE", "LATER", "DONE", "RECOMMENDED"]
+    assert text_of(second, "setupCount") == "4 of 6 done"  # Phone inbox put off on purpose counts as settled
     assert "KEEP_AS=folder" in (home / "settings.env").read_text(encoding="utf-8")
     assert steps.marks(line) == {"mode", "shortcut", "phone-later"}
 
@@ -773,6 +780,344 @@ def test_programs_rows_winget_and_ytdlp(qtbot, make, steps, world):
     assert state_word(screen, "programs") == "DONE" and text_of(screen, "programTag0") == "FOUND"
 
 
+# ---- Task 16b: new installs seen, the result line, where to paste, step states, tick buttons ------------------------------
+
+def activation(screen, active: bool) -> None:
+    """The window coming to the front (``active``) or another one taking its place: the events Qt gives a widget of the window
+    (a real switch is tried once below)."""
+    QApplication.sendEvent(screen, QEvent(QEvent.Type.WindowActivate if active else QEvent.Type.WindowDeactivate))
+
+
+def test_check_again_reads_the_saved_search_path_first_on_the_main_thread(qtbot, make, steps, world, env):
+    steps.rows_found = False
+    asked_before: list[int] = []
+    real = env.refresh_path
+
+    def refresh():
+        asked_before.append(len(steps.called("program_rows")))  # how many looks had been asked when the path was read
+        return real()
+
+    screen = make("KEEP_AS=folder\n", marks=("mode",), refresh_path=refresh)
+    settled(qtbot, screen)
+    assert asked_before == [0]  # the first look: the path was read before the look was handed over
+    steps.rows_found = True  # an install made while the window was open
+    press(screen, "programsCheck")
+    settled(qtbot, screen)
+    assert asked_before == [0, 1] and set(env.refreshes) == {threading.get_ident()}  # the main thread, never the background one
+    assert state_word(screen, "programs") == "DONE"
+    # a look asked while one is out waits for it, and reads the path again when it starts, not before
+    steps.hold_rows = threading.Event()
+    screen.refresh_checks()
+    qtbot.waitUntil(lambda: len(steps.called("program_rows")) == 3, timeout=3000)
+    screen.refresh_checks()
+    assert len(asked_before) == 3
+    steps.hold_rows.set()
+    settled(qtbot, screen)
+    assert len(asked_before) == 4 and len(steps.called("program_rows")) == 4
+
+
+def test_coming_back_to_the_front_looks_again_once(qtbot, make, steps, world, env):
+    screen = make("KEEP_AS=folder\n", marks=("mode",))
+    settled(qtbot, screen)
+    base = len(steps.called("program_rows"))
+    activation(screen, True)  # the window opening is the first activation: the look made at the start is enough
+    settled(qtbot, screen)
+    assert len(steps.called("program_rows")) == base
+    activation(screen, False)  # another window in front
+    settled(qtbot, screen)
+    assert len(steps.called("program_rows")) == base
+    steps.rows_found = False
+    activation(screen, True)  # back: one look
+    settled(qtbot, screen)
+    assert len(steps.called("program_rows")) == base + 1 and len(env.refreshes) == base + 1
+    assert state_word(screen, "programs") == "NEEDS YOU"
+    activation(screen, True)  # activated again without having left: no second look
+    settled(qtbot, screen)
+    assert len(steps.called("program_rows")) == base + 1
+    # while a look is out, coming back starts no second one (no pile of looks)
+    activation(screen, False)
+    steps.hold_rows = threading.Event()
+    screen.refresh_checks()
+    qtbot.waitUntil(lambda: len(steps.called("program_rows")) == base + 2, timeout=3000)
+    activation(screen, True)
+    steps.hold_rows.set()
+    settled(qtbot, screen)
+    assert len(steps.called("program_rows")) == base + 2
+    # a screen that is not showing (the board is in front) or is asking its first question looks at nothing
+    screen.hide()
+    activation(screen, False)
+    activation(screen, True)
+    settled(qtbot, screen)
+    assert len(steps.called("program_rows")) == base + 2
+
+
+def test_a_real_switch_between_two_windows_reaches_the_screen_inside_the_main_window(qtbot, window_with_setup, steps, world, env):
+    """Not the stand-in event: the platform's own activation, delivered to a screen that is a child of the main window."""
+    window = window_with_setup(True, "KEEP_AS=folder\n", marks=("mode",))
+    (screen,) = window.built
+    settled(qtbot, screen)
+    window.activateWindow()
+    qtbot.waitUntil(lambda: window.isActiveWindow(), timeout=3000)
+    base = len(steps.called("program_rows"))
+    other = QWidget()
+    qtbot.addWidget(other)
+    other.show()
+    other.activateWindow()
+    qtbot.waitUntil(lambda: other.isActiveWindow() and not window.isActiveWindow(), timeout=3000)
+    window.activateWindow()
+    qtbot.waitUntil(lambda: window.isActiveWindow(), timeout=3000)
+    settled(qtbot, screen)
+    assert len(steps.called("program_rows")) == base + 1
+
+
+def test_coming_back_to_the_front_before_the_mode_is_answered_looks_at_nothing(qtbot, make, steps, world):
+    screen = make("")
+    settled(qtbot, screen)
+    activation(screen, False)
+    activation(screen, True)
+    settled(qtbot, screen)
+    assert steps.called("program_rows") == []
+
+
+def test_a_program_installed_while_the_window_was_open_is_seen_when_it_comes_back(qtbot, make, steps, world):
+    steps.rows_found = False
+    screen = make("KEEP_AS=folder\n", marks=("mode",))
+    settled(qtbot, screen)
+    activation(screen, True)
+    activation(screen, False)  # the person goes to PowerShell and installs FFmpeg there
+    steps.rows_found = True
+    activation(screen, True)
+    settled(qtbot, screen)
+    assert state_word(screen, "programs") == "DONE" and text_of(screen, "programTag0") == "FOUND"
+    assert text_of(screen, "programsChecked") == "Checked just now: everything needed is found."
+
+
+def test_check_again_says_it_ran_and_what_is_still_missing(qtbot, make, steps, world):
+    steps.rows_found = False
+    steps.hold_rows = threading.Event()  # the first look is held: nothing has been checked yet
+    screen = make("KEEP_AS=library\n", marks=("mode",))
+    screen.select("programs")
+    label = child(screen, QLabel, "programsChecked")
+    assert not label.isVisible()
+    steps.hold_rows.set()
+    settled(qtbot, screen)
+    assert label.isVisible() and label.textFormat() == Qt.TextFormat.PlainText
+    assert label.text() == "Checked just now: still missing FFmpeg and FFprobe."
+    # One rule: the names are a comma list, with "and" before the last; when a name holds "and" itself (FFmpeg and FFprobe) the
+    # "and" is set off by a comma, so it never reads as a third name or a join of two.
+    for ytdlp, git, words in ((False, True, "FFmpeg and FFprobe, and yt-dlp"), (False, False, "FFmpeg and FFprobe, yt-dlp, and Git"),
+                              (True, False, "FFmpeg and FFprobe, and Git")):
+        steps.ytdlp_found, steps.git_found = ytdlp, git
+        press(screen, "programsCheck")
+        settled(qtbot, screen)
+        assert label.text() == f"Checked just now: still missing {words}.", words
+    steps.rows_found = True  # FFmpeg is found: two names that hold no "and" read as plain as ever
+    steps.ytdlp_found = steps.git_found = False
+    press(screen, "programsCheck")
+    settled(qtbot, screen)
+    assert label.text() == "Checked just now: still missing yt-dlp and Git."
+    steps.ytdlp_found = True
+    press(screen, "programsCheck")
+    settled(qtbot, screen)
+    assert label.text() == "Checked just now: still missing Git."
+    steps.rows_found = steps.git_found = True
+    press(screen, "programsCheck")
+    settled(qtbot, screen)
+    assert label.text() == "Checked just now: everything needed is found."  # Deno is still missing: optional, never "missing"
+    assert text_of(screen, "programTag3") == "OPTIONAL"
+    # Git in a folder is optional too
+    steps.git_found = False
+    folder = make("KEEP_AS=folder\n", marks=("mode",))
+    settled(qtbot, folder)
+    assert text_of(folder, "programsChecked") == "Checked just now: everything needed is found."
+
+
+def test_the_result_line_follows_an_automatic_check_and_a_broken_one(qtbot, make, steps, world):
+    steps.rows_found = False
+    steps.ytdlp_found = False
+    screen = make("KEEP_AS=folder\n", marks=("mode",))
+    settled(qtbot, screen)
+    assert text_of(screen, "programsChecked") == "Checked just now: still missing FFmpeg and FFprobe, and yt-dlp."
+    press(screen, "ytdlpGet")  # the look that follows the download is not a button press of Check again
+    settled(qtbot, screen)
+    assert text_of(screen, "programsChecked") == "Checked just now: still missing FFmpeg and FFprobe."
+    steps.rows_error = True  # a look that broke must not leave an old answer standing as if it were new
+    press(screen, "programsCheck")
+    settled(qtbot, screen)
+    assert text_of(screen, "programsChecked") == "Could not check just now. Try again."  # a retry can fix this one
+    # a settings file that cannot be read is another matter: pressing again cannot help, so the words say what to fix
+    steps.rows_error = False
+    write_settings(screen._home, "NOT_A_NAME=1\n")
+    press(screen, "programsCheck")
+    settled(qtbot, screen)
+    assert text_of(screen, "programsChecked") == setup_screen._NO_SETTINGS
+    assert "Try again" not in text_of(screen, "programsChecked")
+
+
+PASTE = "Paste it into PowerShell (press the Windows key, type PowerShell, press Enter), then come back here."
+
+
+def pastes(screen) -> dict[str, str]:
+    return {label.objectName(): label.text() for label in screen.findChildren(QLabel)
+            if label.objectName().startswith("programPaste") and label.isVisible()}
+
+
+def test_each_install_line_says_where_to_paste_it(qtbot, make, steps, world):
+    steps.rows_found = False
+    steps.ytdlp_found = False
+    steps.git_found = False
+    screen = make("KEEP_AS=library\n", marks=("mode",))
+    settled(qtbot, screen)
+    screen.select("programs")
+    shown = pastes(screen)
+    assert shown == {"programPaste0": PASTE, "programPaste2": PASTE, "programPaste3": PASTE}, shown  # not yt-dlp: no install line
+    assert all(text_of(screen, f"programWinget{index}").startswith("winget install --id") for index in (0, 2, 3))
+    assert all(child(screen, QLabel, name).textFormat() == Qt.TextFormat.PlainText for name in shown)
+    # an install line that is not shown has no paste words either
+    steps.rows_found = steps.git_found = True
+    press(screen, "programsCheck")
+    settled(qtbot, screen)
+    assert set(pastes(screen)) == {"programPaste3"}  # only Deno is still missing, and still has its line
+
+
+def test_deno_is_explained_in_plain_words(qtbot, make, steps, world):
+    screen = make("KEEP_AS=folder\n", marks=("mode",))
+    settled(qtbot, screen)
+    screen.select("programs")
+    assert text_of(screen, "programWhy3") == "Lets the downloader open YouTube videos. Other sites work without it."
+
+
+def test_a_step_put_off_on_purpose_looks_settled_and_still_says_later(qtbot, make, steps, world):
+    screen = make("KEEP_AS=folder\n", marks=("mode",))
+    settled(qtbot, screen)
+    assert state_word(screen, "phone") == "OPTIONAL" and text_of(screen, "setupCount") == "1 of 6 done"
+    done_mark = child(screen, QPushButton, "stepPrograms").mark
+    phone_mark = child(screen, QPushButton, "stepPhone").mark
+    assert phone_mark.grab().toImage() != done_mark.grab().toImage()  # a number, not a tick
+    screen.select("phone")
+    press(screen, "phoneLater")
+    assert state_word(screen, "phone") == "LATER"  # the word still tells it from DONE
+    assert child(screen, QLabel, "stepStatePhone").property("tone") == child(screen, QLabel, "stepStatePrograms").property("tone")
+    assert phone_mark.grab().toImage() == done_mark.grab().toImage()  # the tick, drawn as a done step's is
+    assert text_of(screen, "setupCount") == "2 of 6 done"
+    assert "LATER" in child(screen, QPushButton, "stepPhone").accessibleName()
+
+
+@pytest.mark.parametrize("width", [1000, 440])
+def test_the_phone_panel_shows_its_title_in_full_and_no_tag_of_its_own(qtbot, make, steps, world, width):
+    screen = make("KEEP_AS=folder\n", marks=("mode",), width=width)
+    settled(qtbot, screen)
+    for later in (False, True):
+        if later:
+            press(screen, "phoneLater")
+            settled(qtbot, screen)
+        screen.select("phone")
+        qtbot.wait(60)
+        title = child(screen, QLabel, "phoneTitle")
+        assert title.isVisible() and title.text() == "Phone inbox"
+        assert title.width() >= title.fontMetrics().horizontalAdvance("Phone inbox"), (later, title.width())
+        panel = child(screen, QWidget, "panelPhone")
+        texts = [label.text() for label in panel.findChildren(QLabel) if label.isVisible()]
+        assert texts and not any("OPTIONAL" in text for text in texts), texts  # the side list says OPTIONAL or LATER
+        assert screen.findChild(QLabel, "phoneOptional") is None
+
+
+def test_the_later_button_goes_once_phone_is_put_off_and_the_setup_button_stays(qtbot, make, steps, world, line):
+    screen = make("KEEP_AS=folder\n", marks=("mode",))
+    settled(qtbot, screen)
+    screen.select("phone")
+    assert child(screen, QPushButton, "phoneLater").isVisible() and child(screen, QPushButton, "phoneOpen").isVisible()
+    press(screen, "phoneLater")
+    assert "phone-later" in steps.marks(line)
+    assert not child(screen, QPushButton, "phoneLater").isVisible()
+    assert child(screen, QPushButton, "phoneOpen").isVisible()
+    # reopened later with the mark already there: the button is not shown either
+    again = make(None)
+    settled(qtbot, again)
+    again.select("phone")
+    assert not child(again, QPushButton, "phoneLater").isVisible() and child(again, QPushButton, "phoneOpen").isVisible()
+
+
+def test_the_shortcut_not_made_and_not_put_off_is_optional_and_a_required_step_is_to_do(qtbot, make, steps, world):
+    screen = make("KEEP_AS=folder\n", marks=("mode",))
+    settled(qtbot, screen)
+    assert state_word(screen, "shortcut") == "OPTIONAL" and state_word(screen, "phone") == "OPTIONAL"
+    assert state_word(screen, "engine") == "TO DO"  # a required step keeps its TO DO
+
+
+def test_try_one_link_is_recommended_and_finish_does_not_wait_for_it(qtbot, window_with_setup, steps, world, line, env):
+    world.engine = world.folder = True
+    window = window_with_setup(True, "KEEP_AS=folder\n", marks=("mode",))
+    (screen,) = window.built
+    settled(qtbot, screen)
+    assert state_word(screen, "test") == "RECOMMENDED"
+    assert text_of(screen, "setupFooterText") == "Everything needed is done."
+    screen.select("test")
+    words = text_of(screen, "testWords")
+    assert words.startswith("Recommended") and "whole path works" in words
+    assert "needed to finish" not in words.lower() and "finish" not in words.lower()
+    assert text_of(screen, "setupCount") == "3 of 6 done"  # (no Phone, no Shortcut, no link)
+    press(screen, "setupFinish")  # no link tried: Finish still goes
+    assert steps.called("finish") == [("finish",)] and screen.finished_count == [1]
+    assert "test" not in steps.marks(line)
+
+
+def test_try_one_link_states_still_follow_the_link(qtbot, make, steps, world, line):
+    screen = three_done(qtbot, make, steps, world)
+    assert state_word(screen, "test") == "RECOMMENDED"
+    child(screen, QLineEdit, "testEdit").setText(LINK)
+    press(screen, "testRun")
+    qtbot.waitUntil(lambda: state_word(screen, "test") == "WORKING", timeout=3000)
+    item = worker_takes(line)
+    line.done(item.id, filed_note(item.id))
+    qtbot.waitUntil(lambda: state_word(screen, "test") == "DONE", timeout=3000)
+
+
+TICK_LEFT = 19  # the tick is drawn from x = 9 for 10 pixels (settings_screen._ChoiceButton)
+
+
+@pytest.mark.parametrize("width", [1000, 440])
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_the_tick_buttons_fit_their_words_with_the_tick(qtbot, qapp, make, steps, world, mode, width, tmp_path):
+    from PySide6.QtWidgets import QStyle, QStyleOptionButton
+
+    theme.apply(qapp, mode)
+    screen = make("KEEP_AS=folder\n", marks=("mode",), width=width)
+    settled(qtbot, screen)
+    screen.select("shortcut")
+    qtbot.wait(60)
+    seen = 0
+    for name, words in (("shortcutStart", "In the Start menu"), ("shortcutDesktop", "On the desktop")):
+        button = child(screen, QPushButton, name)
+        assert button.text() == words and button.isVisible()
+        for ticked in (True, False):
+            button.setChecked(ticked)
+            qtbot.wait(30)
+            option = QStyleOptionButton()
+            button.initStyleOption(option)
+            contents = button.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, button)
+            full = button.fontMetrics().horizontalAdvance(words)
+            assert contents.width() >= full, (name, ticked, contents.width(), full)  # the whole label fits in what is left
+            if ticked:
+                assert contents.left() >= TICK_LEFT, (name, contents.left())  # and starts after the tick, not under it
+            seen += 1
+    assert seen == 4, "nothing was compared"
+    # a label with more words than any here would not fit: the check can fail
+    button = child(screen, QPushButton, "shortcutDesktop")
+    button.setChecked(True)
+    option = QStyleOptionButton()
+    button.initStyleOption(option)
+    contents = button.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, button)
+    assert contents.width() < button.fontMetrics().horizontalAdvance("On the desktop, and in every folder you own, and more")
+    out = os.environ.get("T16B_SHOTS_DIR")
+    if out:
+        child(screen, QPushButton, "shortcutStart").setChecked(True)
+        qtbot.wait(40)
+        shot = child(screen, QWidget, "panelShortcut").grab()
+        Path(out).mkdir(parents=True, exist_ok=True)
+        assert shot.save(str(Path(out) / f"shortcut-both-ticked-{mode}-{width}.png"))
+
+
 # ---- the folder step -----------------------------------------------------------------------------------------------------
 
 def test_folder_step_prefills_picks_uses_and_asks_for_the_identity(qtbot, make, steps, world, env, home):
@@ -953,7 +1298,7 @@ def test_shortcut_step_installed_and_from_source(qtbot, make, steps, world, line
     source = make("KEEP_AS=folder\n", marks=("mode",))
     settled(qtbot, source)
     source.select("shortcut")
-    assert state_word(source, "shortcut") == "TO DO"
+    assert state_word(source, "shortcut") == "OPTIONAL"  # not made and not put off: optional, never "to do"
     assert child(source, QPushButton, "shortcutStart").isChecked()  # the Start menu is ticked, the desktop is not
     assert not child(source, QPushButton, "shortcutDesktop").isChecked()
     child(source, QPushButton, "shortcutStart").click()  # both off
@@ -1090,7 +1435,7 @@ def test_finish_shows_board_and_marks_done(qtbot, window_with_setup, steps, worl
     window = window_with_setup(True, "KEEP_AS=folder\n", marks=("mode",))
     (screen,) = window.built
     settled(qtbot, screen)
-    assert text_of(screen, "setupFooterText") == "Still to do: Speech engine, Transcripts folder, Try one link."
+    assert text_of(screen, "setupFooterText") == "Still to do: Speech engine, Transcripts folder."
     press(screen, "setupFinish")
     assert text_of(screen, "setupFooterText").startswith("Still to do:") and window._setup_page is screen
     assert steps.called("finish") == [] and screen.finished_count == []
@@ -1686,7 +2031,7 @@ def test_every_state_has_its_word_and_a_spoken_name(qtbot, make, steps, world, l
         button = child(screen, QPushButton, f"step{key.capitalize()}")
         word = state_word(screen, key)
         name = button.accessibleName()
-        assert word in {"DONE", "NEEDS YOU", "WORKING", "TO DO", "LATER", "OPTIONAL"}
+        assert word in {"DONE", "NEEDS YOU", "WORKING", "TO DO", "LATER", "OPTIONAL", "RECOMMENDED"}
         assert str(number) in name and word.lower() in name.lower(), (key, name)  # not colour alone: spoken as well
     assert "selected" in child(screen, QPushButton, "stepPrograms").accessibleName()
     assert "selected" not in child(screen, QPushButton, "stepEngine").accessibleName()

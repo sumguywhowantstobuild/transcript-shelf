@@ -269,7 +269,7 @@ only way to change it then is **Make it a study library…**, below.
 - **Speech engine**: as in section 4.
 - **Transcripts folder**: for a folder, in the order section 1 fixes (the folder, the probes, the marker and
   `README.md`, then `repo_problem`). For a library, as Task 16 says today.
-- **Finish** needs Programs, Engine, Folder and the test link, as before.
+- **Finish** needs Programs, Engine and Folder. Try one link is recommended, not needed (Task 16b).
 
 **Turning a folder into a library later.** Settings shows **Make it a study library…** when `KEEP_AS=folder` and Git
 is found. It is Task 16's library folder step run on the existing folder, with these rules:

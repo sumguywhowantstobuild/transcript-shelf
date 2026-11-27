@@ -27,6 +27,9 @@
   card or the processor with a test clip, the transcripts folder, the phone inbox, a shortcut and one test link. Steps
   can be done in any order and stay done if you close it; an install that already works skips it.
 - Settings can turn a folder into a study library, showing first what will be kept in its history and what stays out.
+- First setup sees a program installed while it is open, when you press Check again or come back to its window, and
+  says what it found; each install line says where to paste it. Trying one link is now recommended rather than needed,
+  and a step put off for later counts as settled.
 
 ### Changed
 <!-- changes to existing behavior -->

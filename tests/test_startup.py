@@ -243,3 +243,39 @@ def test_the_start_check_never_asks_for_git_in_either_mode(tmp_path):
         assert check_tools(each, which).blocking == []
     assert "git" not in asked  # the repo check, not the tool check, is what a library needs git for
 
+
+def test_the_start_checks_refresh_the_search_path_once_before_they_look(tmp_path):
+    events = []
+
+    def which(name):
+        events.append(f"which {name}")
+        return FOUND.get(name)
+
+    check_tools(make_settings(tmp_path), which, refresh=lambda: events.append("refresh") or [])
+    assert events.count("refresh") == 1 and events[0] == "refresh"  # first, so every look after it sees what it added
+    assert any(event.startswith("which") for event in events)
+
+
+def test_the_start_checks_and_the_setup_screen_use_the_real_search_path_refresh_by_default():
+    import inspect
+
+    from study_transcriber import search_path, setup_screen
+
+    assert inspect.signature(check_tools).parameters["refresh"].default is search_path.refresh
+    assert inspect.signature(setup_screen.SetupScreen).parameters["refresh_path"].default is search_path.refresh
+    # the Settings list of programs looks at the path as it is: it runs on the background thread, which never refreshes it
+    assert "refresh" not in inspect.signature(programs_found).parameters
+
+
+def test_a_program_added_to_the_saved_path_after_the_start_is_found_by_the_next_check(tmp_path):
+    settings = make_settings(tmp_path)
+    installed = []  # an install made while the tool was open: it shows up in the search path only at the refresh
+
+    def which(name):
+        return FOUND.get(name) if installed or name not in ("ffmpeg", "ffprobe", "deno") else None
+
+    before = check_tools(settings, which, refresh=lambda: [])
+    assert before.blocking == ["FFmpeg is not installed.", "FFprobe is not installed."] and before.warnings
+    after = check_tools(settings, which, refresh=lambda: installed.append("added") or ["C:\\ff"])
+    assert after.blocking == [] and after.warnings == []
+

@@ -52,10 +52,10 @@ TEST_ITEM_KEY = "setup_test_item"  # line meta, the id of the link Try one link 
 CONVERSION_RECORD = "library-conversion.json"  # in the working folder: a conversion that was started and not finished
 CONVERSION_ID_FILE = "study-transcriber-conversion"  # inside .git: the record's id, written right after git init
 SETUP_ID_FILE = "study-transcriber-setup"  # inside .git: the mark of a repo first setup made, written right after git init
-REQUIRED_STEPS = ("programs", "engine", "folder", "test")
+REQUIRED_STEPS = ("programs", "engine", "folder")  # Try one link is recommended, never needed to finish (Task 16b)
 STEPS = ("programs", "engine", "folder", "phone", "shortcut", "test")
 _MARKS = ("mode", "shortcut", "test", "phone-later")
-_STEP_WORDS = {"programs": "Programs", "engine": "Speech engine", "folder": "Transcripts folder", "test": "Try one link"}
+_STEP_WORDS = {"programs": "Programs", "engine": "Speech engine", "folder": "Transcripts folder"}
 
 YTDLP_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
 YTDLP_SUMS_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS"
@@ -190,7 +190,7 @@ def program_rows(settings: Settings, keep_as: str, which: Callable[[str], str | 
         ProgramRow("Git", which("git") is not None, keep_as == "library",
                    "Keeps the history of your notes, and the backup.", "Git.Git"),
         ProgramRow("Deno", which("deno") is not None, False,
-                   "Needed for YouTube links only; the rest work without it.", "DenoLand.Deno"),
+                   "Lets the downloader open YouTube videos. Other sites work without it.", "DenoLand.Deno"),
     ]
 
 

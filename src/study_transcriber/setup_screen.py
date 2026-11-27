@@ -23,14 +23,14 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
     QBoxLayout, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
     QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from study_transcriber import background, credential, engine_setup, net, theme, ui
+from study_transcriber import background, credential, engine_setup, net, search_path, theme, ui
 from study_transcriber.engine_setup import engine_problem
 from study_transcriber.line import folder_key
 from study_transcriber.progress import site_name
@@ -54,8 +54,9 @@ MODE_TEXT = {"folder": "Transcripts are kept as a folder.", "library": "Transcri
 STEP_NAMES = {"programs": "Programs", "engine": "Speech engine", "folder": "Transcripts folder", "phone": "Phone inbox",
               "shortcut": "Shortcut", "test": "Try one link"}
 STATE_WORDS = {"done": "DONE", "problem": "NEEDS YOU", "busy": "WORKING", "todo": "TO DO", "later": "LATER",
-               "optional": "OPTIONAL"}
-_STATE_TONES = {"done": "ok", "problem": "bad", "busy": "busy"}
+               "optional": "OPTIONAL", "recommended": "RECOMMENDED"}
+_STATE_TONES = {"done": "ok", "later": "ok", "problem": "bad", "busy": "busy"}
+_SETTLED = ("done", "later")  # a step finished, or put off on purpose: both show the tick and count in "N of 6 done"
 _PANEL_WORDS = {
     "programs": "Free programs the tool runs to download videos and read their sound. Each is checked where Windows looks "
                 "for programs.",
@@ -68,10 +69,12 @@ _PANEL_WORDS = {
     "phone": "Share a post from your phone and it is waiting here next time. The shares sit in a private GitHub repository, "
              "the inbox, until this laptop collects them. Needs a GitHub account.",
     "shortcut": "So you can open Transcriber like any other app. Opening it a second time brings this window to the front.",
-    "test": "Paste a short public video, a minute or two long. It runs through every step and is filed as a real note, which "
-            "you can delete afterwards.",
+    "test": "Recommended: a first link tried here shows that the whole path works. Paste a short public video, a minute or "
+            "two long. It is filed as a real note, which you can delete afterwards.",
 }
 _GIT_OPTIONAL = "optional: needed for a study library"
+_PASTE_WORDS = "Paste it into PowerShell (press the Windows key, type PowerShell, press Enter), then come back here."
+_NOT_CHECKED = "Could not check just now. Try again."
 _NO_SETTINGS = "The settings file could not be read. Fix the problem in the notice first."
 _UNEXPECTED = "That could not be done because of an unexpected problem. Try again."
 _LINK_START = re.compile(r"https?://", re.IGNORECASE | re.ASCII)
@@ -223,6 +226,26 @@ def _check_job(settings_of: Callable, steps) -> _Checked:
     return _Checked(settings, rows, programs, engine, folder, key)
 
 
+def _checked_words(found: "_Checked | None") -> str:
+    """The line under Check again after a look: that it ran, and the needed programs still missing (an optional one never
+    counts). A look that broke, or could not read the settings, says so rather than leave an older answer standing."""
+    if found is None:
+        return _NOT_CHECKED  # the look itself failed: trying again can fix it
+    if found.settings is None:
+        return _NO_SETTINGS  # the settings file cannot be read: pressing again cannot help, so say what to fix
+    missing = [row.name for row in found.rows if row.required and not row.found]
+    if not missing:
+        return "Checked just now: everything needed is found."
+    if len(missing) == 1:
+        names = missing[0]
+    else:
+        # a comma list with "and" before the last; a comma before that "and" when a name holds "and" itself ("FFmpeg and
+        # FFprobe"), so it never reads as a join of two names
+        comma = "," if any(" and " in name for name in missing) else ""
+        names = f"{', '.join(missing[:-1])}{comma} and {missing[-1]}"
+    return f"Checked just now: still missing {names}."
+
+
 def _resolved(folder: Path) -> str:
     """A folder as one string to compare: links resolved, letter case folded (as the line keeps the folder a note was filed in)."""
     return folder_key(folder)
@@ -270,8 +293,11 @@ class SetupScreen(QWidget):
                  choose_folder: Callable = choose_folder, confirm_push: Callable | None = None,
                  open_note: Callable[[str, str | None], None] | None = None,
                  on_saved: Callable[[dict], None] | None = None, clock: Callable[[], float] = time.monotonic,
-                 wall: Callable[[], float] = time.time, active_folder: Callable[[], Path | None] | None = None) -> None:
+                 wall: Callable[[], float] = time.time, active_folder: Callable[[], Path | None] | None = None,
+                 refresh_path: Callable[[], list[str]] = search_path.refresh) -> None:
         super().__init__()
+        self._refresh_path = refresh_path  # the saved search path read again; always on the main thread (see refresh_checks)
+        self._left = False  # the window was left (another one took the front) since it last came to the front
         # The folder the running worker files into (None: not known). A backup address tested here reaches the running worker
         # only when it is for that folder; one tested for a folder saved for the next start waits for that start.
         self._active_folder = active_folder or (lambda: None)
@@ -595,6 +621,9 @@ class SetupScreen(QWidget):
         buttons.addWidget(self.ytdlpGet)
         buttons.addStretch(1)
         body.addLayout(buttons)
+        self.programsChecked = _text("programsChecked", muted=True)  # says the look ran, and what it found (every look)
+        body.addWidget(self.programsChecked)
+        _show(self.programsChecked, "")
         self.ytdlpGet.hide()
 
     def _build_engine(self, body: QVBoxLayout) -> None:
@@ -710,16 +739,7 @@ class SetupScreen(QWidget):
         self.folderUse.clicked.connect(self._use_folder)
 
     def _build_phone(self, body: QVBoxLayout) -> None:
-        title = _heading("phoneTitle", STEP_NAMES["phone"])
-        optional = _label("phoneOptional", theme.mono(11.5, spacing_em=0.06))
-        optional.setProperty("role", "settingsMuted")
-        ui.plain(optional, "OPTIONAL")
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        head.addWidget(title)
-        head.addWidget(optional)
-        head.addStretch(1)
-        body.addLayout(head)
+        body.addWidget(_heading("phoneTitle", STEP_NAMES["phone"]))  # as the other panels (the side list says OPTIONAL or LATER)
         words = _text("phoneWords", muted=True)
         ui.plain(words, _PANEL_WORDS["phone"])
         body.addWidget(words)
@@ -769,11 +789,15 @@ class SetupScreen(QWidget):
         button.setObjectName(name)
         button.setProperty("role", "choice")
         button.setCheckable(True)
-        button.setChecked(checked)
         ui.plain(button, text)
         button.setFont(theme.sans(12))
         button.setFixedHeight(28)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
+        # Its width comes from its words with the tick shown (the style gives a ticked button room for the tick on its left),
+        # not from the unticked look: otherwise the ticked one is cut ("n the deskto").
+        button.setChecked(True)
+        button.setMinimumWidth(button.sizeHint().width())
+        button.setChecked(checked)
         return button
 
     def _build_test(self, body: QVBoxLayout) -> None:
@@ -843,7 +867,7 @@ class SetupScreen(QWidget):
     def _done_flags(self) -> dict[str, bool]:
         checked = self._checked
         return {"programs": bool(checked and checked.programs), "engine": self._engine_done(),
-                "folder": bool(checked and checked.folder), "test": "test" in self._marks()}
+                "folder": bool(checked and checked.folder)}  # (Try one link is recommended, not needed to finish)
 
     def _engine_failed(self) -> bool:
         """The last run of the engine setup in this window ended badly (its test clip, for one, did not come out right even
@@ -936,6 +960,9 @@ class SetupScreen(QWidget):
             self._again = True
             return
         self._again = False
+        # The saved search path is read here, on the main thread, and only then is the look handed to the background thread: a
+        # program installed since the window opened is then found by this look and by every program started after it.
+        self._refresh_path()
         settings_of, steps = self._settings_of, self._steps
         self._start("checks", lambda: _check_job(settings_of, steps), "_checked_in")
 
@@ -943,9 +970,12 @@ class SetupScreen(QWidget):
         # Only a successful look at the mode in use now counts. A look that broke, or one begun under the mode that was
         # changed since, leaves nothing standing: Finish needs a good look at the current settings.
         found = ticket.result if ticket.error is None else None
-        if found is not None and found.settings is not None and found.settings.keep_as != self._mode_value:
+        stale = found is not None and found.settings is not None and found.settings.keep_as != self._mode_value
+        if stale:
             found = None
         self._checked = found
+        if not stale:  # a look made under the mode that was changed since says nothing: the look after it will
+            _show(self.programsChecked, _checked_words(found))
         if self._again:
             self.refresh_checks()
         self._refresh()
@@ -1001,7 +1031,7 @@ class SetupScreen(QWidget):
         elif self._folder_result is not None and not self._folder_result.ok and not self._folder_result.needs_identity:
             folder = "problem"
         phone = "done" if checked is not None and checked.phone else "later" if "phone-later" in marks else "optional"
-        test = "todo"
+        test = "recommended"  # not tried yet: advised, never needed
         if "test" in marks:
             test = "done"
         elif self._test_view.kind == "busy":
@@ -1011,7 +1041,7 @@ class SetupScreen(QWidget):
         return {
             "programs": "todo" if checked is None else "done" if checked.programs else "problem",
             "engine": engine, "folder": folder, "phone": phone,
-            "shortcut": "done" if self._installed or "shortcut" in marks else "todo", "test": test,
+            "shortcut": "done" if self._installed or "shortcut" in marks else "optional", "test": test,
         }
 
     def _refresh(self) -> None:
@@ -1019,7 +1049,7 @@ class SetupScreen(QWidget):
         self._refresh_header()
         for number, key in enumerate(STEP_NAMES, start=1):
             self._refresh_step(self._buttons[key], number, status[key])
-        done = sum(1 for each in status.values() if each == "done")
+        done = sum(1 for each in status.values() if each in _SETTLED)
         _set_text(self.setupCount, f"{done} of 6 done")
         ok, left = self._steps.can_finish(self._done_flags())
         signature = tuple(status.values())
@@ -1045,7 +1075,7 @@ class SetupScreen(QWidget):
     def _refresh_step(self, button: _StepButton, number: int, state: str) -> None:
         selected = button.key == self._selected
         _set_property(button, "selected", "true" if selected else "false")
-        kind = "done" if state == "done" else "problem" if state == "problem" else "selected" if selected else "plain"
+        kind = "done" if state in _SETTLED else "problem" if state == "problem" else "selected" if selected else "plain"
         button.mark.set(number, kind)
         _set_text(button.state, STATE_WORDS[state])
         _set_property(button.state, "tone", _STATE_TONES.get(state, ""))
@@ -1114,6 +1144,10 @@ class SetupScreen(QWidget):
             line.addWidget(text, 1)
             line.addWidget(copy, 0, Qt.AlignmentFlag.AlignTop)
             column.addLayout(line)
+            paste = _label(f"programPaste{index}", theme.sans(12), wrap=True)  # where to run the line, and what to do after
+            paste.setProperty("role", "settingsMuted")
+            ui.plain(paste, _PASTE_WORDS)
+            column.addWidget(paste)
         layout.addLayout(column, 1)
         return frame
 
@@ -1410,7 +1444,7 @@ class SetupScreen(QWidget):
         else:
             words = "Not set up. You can do this any time from Settings."
         _set_text(self.phoneState, words)
-        self.phoneLater.setVisible(not (checked is not None and checked.phone))
+        self.phoneLater.setVisible(not (checked is not None and checked.phone) and "phone-later" not in marks)
 
     def _refresh_shortcut(self) -> None:
         installed = self._installed
@@ -1445,7 +1479,7 @@ class SetupScreen(QWidget):
         if _LINK_START.match(text) is None:
             _show(self.testMessage, "Paste a short public video link first.")
             return
-        _ok, left = self._steps.can_finish({**self._done_flags(), "test": True})
+        _ok, left = self._steps.can_finish(self._done_flags())
         if left:
             _show(self.testMessage, f"Finish {', '.join(left)} first.")
             return
@@ -1585,6 +1619,20 @@ class SetupScreen(QWidget):
         if self._shown_once and not self._asking:
             self.refresh_checks()  # shown again (back from the phone page): what was saved over there counts
         self._shown_once = True
+
+    def event(self, event) -> bool:
+        """The window coming back to the front looks at the programs again (a program installed in PowerShell meanwhile is then
+        seen): once for each time it was left, never for the first activation (the opening), never while a look is out, and
+        only while this screen is what is showing and has asked its question. Qt tells a widget inside a window of the window's
+        own activation as ``WindowActivate`` and ``WindowDeactivate`` (``ActivationChange`` goes to the top-level window only)."""
+        kind = event.type()
+        if kind == QEvent.Type.WindowDeactivate:
+            self._left = True
+        elif kind == QEvent.Type.WindowActivate and self._left:
+            self._left = False
+            if self.isVisible() and not self._asking and "checks" not in self._pending:
+                self.refresh_checks()
+        return super().event(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt's name)
         self._timer.stop()

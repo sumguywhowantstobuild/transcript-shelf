@@ -384,7 +384,7 @@ class TrayIcon(QSystemTrayIcon):
         self.statusAction.setFont(theme.mono(12))
         self.openAction = QAction("Open Transcriber", self._menu)
         self.openAction.setFont(theme.sans(13, QFont.Weight.DemiBold))
-        self.quitAction = QAction("Quit (carries on next time)", self._menu)
+        self.quitAction = QAction("Quit", self._menu)
         self.quitAction.setFont(theme.sans(13))
         for action in (self.statusAction, self.openAction, self.quitAction):
             self._menu.addAction(action)

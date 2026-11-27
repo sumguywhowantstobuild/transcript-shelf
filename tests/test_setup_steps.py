@@ -183,21 +183,24 @@ def snapshot(folder: Path, with_git: bool = True) -> dict[str, bytes | None]:
 
 def test_the_steps_and_their_names():
     assert steps.STEPS == ("programs", "engine", "folder", "phone", "shortcut", "test")
-    assert steps.REQUIRED_STEPS == ("programs", "engine", "folder", "test")
+    assert steps.REQUIRED_STEPS == ("programs", "engine", "folder")  # Try one link is recommended, not needed (Task 16b)
     assert (steps.SETUP_DONE_KEY, steps.MARKS_KEY, steps.TEST_ITEM_KEY) == ("setup_done", "setup_marks", "setup_test_item")
     assert steps.CONVERSION_RECORD == "library-conversion.json"
     assert steps.CONVERSION_ID_FILE == "study-transcriber-conversion"
 
 
-def test_finish_needs_four_steps():
-    everything = {"programs": True, "engine": True, "folder": True, "test": True}
+def test_finish_needs_three_steps_and_never_the_test_link():
+    everything = {"programs": True, "engine": True, "folder": True}
     assert steps.can_finish(everything) == (True, [])
+    assert steps.can_finish({**everything, "test": True}) == (True, [])
+    assert steps.can_finish({**everything, "test": False}) == (True, [])  # Try one link is recommended, never needed
     assert steps.can_finish({**everything, "phone": False, "shortcut": False}) == (True, [])  # optional ones never hold it
-    words = {"programs": "Programs", "engine": "Speech engine", "folder": "Transcripts folder", "test": "Try one link"}
+    words = {"programs": "Programs", "engine": "Speech engine", "folder": "Transcripts folder"}
     for step, name in words.items():
         assert steps.can_finish({**everything, step: False}) == (False, [name])
-    assert steps.can_finish({}) == (False, ["Programs", "Speech engine", "Transcripts folder", "Try one link"])
-    assert steps.can_finish({"programs": True, "folder": True}) == (False, ["Speech engine", "Try one link"])
+    assert steps.can_finish({}) == (False, ["Programs", "Speech engine", "Transcripts folder"])
+    assert steps.can_finish({"programs": True, "folder": True}) == (False, ["Speech engine"])
+    assert "Try one link" not in steps.can_finish({"test": False})[1]
 
 
 def test_marks_round_trip_and_an_unknown_mark_is_refused(line):
@@ -275,7 +278,7 @@ def test_program_rows_words_and_winget_ids(settings):
         ("FFmpeg and FFprobe", True, "Read the sound out of each video.", "Gyan.FFmpeg"),
         ("yt-dlp", True, "Downloads the video from its site.", None),
         ("Git", True, "Keeps the history of your notes, and the backup.", "Git.Git"),
-        ("Deno", False, "Needed for YouTube links only; the rest work without it.", "DenoLand.Deno"),
+        ("Deno", False, "Lets the downloader open YouTube videos. Other sites work without it.", "DenoLand.Deno"),
     ]
     assert [row.found for row in rows] == [True, False, True, True]  # yt-dlp is not at its path and not on PATH
     assert steps.programs_done(rows) is False
