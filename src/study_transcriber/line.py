@@ -5,6 +5,7 @@ keeps it on disk. An ``Item`` never changes after it is made: every change makes
 to the window is safe to read while the worker keeps going.
 """
 
+import os
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -18,6 +19,7 @@ from study_transcriber.cleanup import remove_run
 WAITING = "waiting"
 IN_PROGRESS = "in_progress"
 FAILED = "failed"
+ENGINE_FAILURE = "engine"  # ``Item.failure`` of a link whose speech engine could not be used (the helper's exit code 30)
 
 
 @dataclass(frozen=True)
@@ -38,15 +40,37 @@ class Item:
     again: int = 0
     title: str = ""  # set once the details are known (``set_info``)
     platform: str = ""
+    # What the last failure was (``ENGINE_FAILURE``: the speech engine could not be used, exit 30; "" for any other) and the
+    # device ("gpu" or "cpu") that attempt ran on. Written with the failure, replaced by the next one, cleared when the row
+    # goes back in the line; the window offers "Use the processor instead" from them, so it survives a restart.
+    failure: str = ""
+    attempted_device: str = ""
+
+
+def folder_key(path: Path) -> str:
+    """A folder as a string to compare: links and junctions resolved and the letter case folded, so the same folder
+    written two ways is one key. A folder that is not there (a drive that is not plugged in) is read as it is written."""
+    try:
+        return os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError):
+        return os.path.normcase(str(path))
 
 
 @dataclass(frozen=True)
 class FiledNote:
-    rel: str  # the note's path inside the transcripts repo, "/" between parts
+    rel: str  # the note's path inside the transcripts folder, "/" between parts
     title: str
     platform: str
     tags: tuple[str, ...]
     filed_at: float  # time.time()
+    # ``folder_key`` of the transcripts folder the note was filed in. None for a row from before the folder was recorded
+    # whose upgrade had no folder to stamp it with (the settings could not be read then): read as the current folder.
+    folder: str | None = None
+    # Subtitles kept per filing (Task 24): the ``links`` row id the note was filed under (its caption file is
+    # ``captions\<filing_id>.srt``), and what became of the copy: "short" (short subtitle lines, Task 24b), "kept" (the
+    # engine's long captions), "failed" or "none" (a written X post). None for a row filed before this was recorded.
+    filing_id: int | None = None
+    captions: str | None = None
 
 
 @dataclass(frozen=True)
@@ -63,11 +87,14 @@ class Line(Protocol):
     # replaced when one is given) and a waiting or running match is marked again.
     def add(self, url: str, topic: str, *, source: str = "paste", file_path: str | None = None,
             file_id: str | None = None, again: bool = False) -> str: ...
-    def next(self) -> Item | None: ...  # marks it in_progress, attempts += 1
+    # Marks the first waiting row in_progress, attempts += 1. ``only`` names one row: that row is taken if it is waiting, and
+    # nothing else is (the command's ``run`` files the links it was given and leaves the rest of the line alone).
+    def next(self, only: int | None = None) -> Item | None: ...
     def set_step(self, id: int, step: str) -> None: ...
     def set_info(self, id: int, title: str, platform: str) -> None: ...
     def done(self, id: int, filed: FiledNote | None = None) -> None: ...  # the filed row goes in with it
-    def fail(self, id: int, step: str, message: str) -> None: ...
+    # ``failure`` and ``device`` replace what the last failure recorded (both "" for any failure that is not the engine's).
+    def fail(self, id: int, step: str, message: str, failure: str = "", device: str = "") -> None: ...
     def set_run_dir(self, id: int, path: str) -> None: ...
     def set_audio(self, id: int, path: str) -> None: ...
     def remove(self, id: int) -> Item | None: ...  # a waiting row only
@@ -126,11 +153,11 @@ class MemoryLine:
             self._queue.append(item.id)
             return "added"
 
-    def next(self) -> Item | None:
+    def next(self, only: int | None = None) -> Item | None:
         with self._lock:
-            if not self._queue:
+            if not self._queue or (only is not None and only not in self._queue):
                 return None
-            item = self._items[self._queue.pop(0)]
+            item = self._items[self._queue.pop(0 if only is None else self._queue.index(only))]
             item = replace(item, state=IN_PROGRESS, step="", attempts=item.attempts + 1)
             self._items[item.id] = item
             return item
@@ -150,8 +177,8 @@ class MemoryLine:
             if filed is not None:
                 self._filed.append(filed)
 
-    def fail(self, id: int, step: str, message: str) -> None:
-        self._update(id, state=FAILED, step=step, message=message)
+    def fail(self, id: int, step: str, message: str, failure: str = "", device: str = "") -> None:
+        self._update(id, state=FAILED, step=step, message=message, failure=failure, attempted_device=device)
 
     def set_run_dir(self, id: int, path: str) -> None:
         self._update(id, run_dir=path)
@@ -241,7 +268,8 @@ class MemoryLine:
 
     def _requeue(self, item: Item) -> None:
         """Put a failed item at the back of the line; it keeps its audio and attempts. Lock held."""
-        self._items[item.id] = replace(item, state=WAITING, step="", message="", interrupted=0)
+        self._items[item.id] = replace(item, state=WAITING, step="", message="", interrupted=0, failure="",
+                                       attempted_device="")
         self._queue.append(item.id)
 
     def _remove_folder(self, item: Item) -> None:

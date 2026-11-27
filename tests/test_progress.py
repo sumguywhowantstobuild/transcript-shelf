@@ -233,14 +233,36 @@ def test_a_filed_link_clears_the_step_and_replies_ok_with_open_note():
     note = Path("youtube/x.md")
     finished_reporter(box)(Outcome("filed", note, "Filed youtube/x.md", "A talk", "youtube", ("python", "n8n")))
     assert box.get() is None and box.info() == ("", "")
-    assert box.take_replies() == [Reply("ok", "Filed: A talk (YouTube)", note)]  # no row: the line keeps it
+    # no row: the line keeps it; the outcome's own caption values (none kept, no id) pass through
+    assert box.take_replies() == [Reply("ok", "Filed: A talk (YouTube)", note, filing_id=None, captions="none")]
 
 
 def test_already_filed_reply_has_open_note():
     box = ProgressBox()
     note = Path("tiktok/x.md")
     finished_reporter(box)(Outcome("duplicate", note, "Already filed as tiktok/x.md", "A clip", "tiktok"))
-    assert box.take_replies() == [Reply("plain", "Already filed: A clip (TikTok)", note)]
+    # a duplicate keeps "none" and no filing id of its own (the frozen connection): they pass through
+    assert box.take_replies() == [Reply("plain", "Already filed: A clip (TikTok)", note, filing_id=None, captions="none")]
+
+
+def test_a_reply_carries_the_filing_id_and_captions_its_outcome_names():
+    """Task 24: the reply line's Read needs the row id and what was kept: the outcome's own ``filing_id`` and ``captions``
+    pass through unchanged, a duplicate's included."""
+    from types import SimpleNamespace
+
+    note = Path("youtube/x.md")
+    for kind, reply_kind, words in (("filed", "ok", "Filed: A talk (YouTube)"),
+                                    ("duplicate", "plain", "Already filed: A talk (YouTube)")):
+        for filing_id, captions in ((7, "kept"), (8, "failed"), (None, "none")):
+            box = ProgressBox()
+            finished_reporter(box)(Outcome(kind, note, "m", "A talk", "youtube", filing_id=filing_id, captions=captions))
+            replies = box.take_replies()
+            assert replies == [Reply(reply_kind, words, note, filing_id=filing_id, captions=captions)], (kind, captions)
+            assert (replies[0].filing_id, replies[0].captions) == (filing_id, captions)
+    box = ProgressBox()  # an outcome that names neither (a stand-in): the reply says nothing either
+    finished_reporter(box)(SimpleNamespace(kind="filed", note=note, message="", title="A talk", platform="youtube"))
+    assert box.take_replies() == [Reply("ok", "Filed: A talk (YouTube)", note, filing_id=None, captions=None)]
+    assert Reply("plain", "x").filing_id is None and Reply("plain", "x").captions is None
 
 
 def test_a_failure_clears_the_step_and_adds_no_reply():
@@ -310,6 +332,68 @@ def test_transcribe_view_fraction_stops_at_one():
     assert view.percent == "99%"  # floor, never rounded up to a finished-looking 100%
 
 
+def test_progress_line_names_the_device():
+    """The step's name carries the device for the whole step (design 2026-11-20, section 4): before the first caption and
+    after it; ``at … of …`` is kept. Without a device the words are the old ones."""
+    info = ("A talk", "YouTube")
+    on_cpu = now_view(Progress("transcribe", 0.0, 886, None, 563.4, 886.9, device="cpu"), info, 43.0, False)
+    assert on_cpu == NowView(1, "transcribe on the processor · 0:43", "YouTube", "A talk", "at 9:23 of 14:46", on_cpu.fraction,
+                             "63%", CHIPS)
+    on_gpu = now_view(Progress("transcribe", 0.0, 886, None, 563.4, 886.9, device="gpu"), info, 43.0, False)
+    assert on_gpu.elapsed == "transcribe on the graphics card · 0:43" and on_gpu.detail == "at 9:23 of 14:46"
+    ready = now_view(Progress("transcribe", 0.0, 886, device="cpu"), info, 43.0, False)
+    assert ready.elapsed == "transcribe on the processor · 0:43" and ready.detail == "getting ready"
+    assert now_view(Progress("transcribe", 0.0, 886), info, 43.0, False).elapsed == "transcribe · 0:43"
+
+
+@pytest.mark.parametrize("step", ["download", "check", "write", "details"])
+def test_only_the_transcribe_step_names_a_device(step):
+    view = now_view(Progress(step, 0.0, 100, device="cpu"), ("T", "X"), 5.0, False)
+    assert "processor" not in view.elapsed and "graphics" not in view.elapsed
+
+
+def test_file_route_names_the_device_on_its_transcribe_step_only():
+    on_cpu = now_view(Progress("transcribe", 10.0, 100, None, 25.0, 100.0, route="file", device="cpu"), ("T", "X"), 13.0,
+                      False)
+    assert on_cpu.elapsed == "transcribe on the processor · 0:03" and on_cpu.detail == "at 0:25 of 1:40"
+    details = now_view(Progress("details", 10.0, None, route="file", device="cpu"), ("", ""), 12.0, False)
+    assert details.elapsed == "transcribe · 0:02"  # the link's details are not the engine
+
+
+def test_the_step_reporter_puts_the_links_device_on_its_transcribe_step():
+    box = ProgressBox()
+    assert box.device() is None
+    report = step_reporter(box, FakeClock(5.0))
+    report("download", 84)
+    assert box.get().device is None
+    box.set_device("cpu")  # the worker says it as the link starts, before its first step
+    report("download", 84)
+    assert box.get().device is None  # only the engine step names it
+    report("transcribe", 84)
+    assert box.get() == Progress("transcribe", 5.0, 84, device="cpu")
+    box.set_device("gpu")
+    report("transcribe", 84)
+    assert box.get().device == "gpu"
+    report("check", 84)
+    assert box.get().device is None
+
+
+def test_a_file_links_transcribe_step_carries_the_device_too():
+    box = ProgressBox()
+    box.set_device("cpu")
+    report = step_reporter(box, FakeClock(1.0))
+    report("file", None)
+    assert box.get().device == "cpu" and box.get().route == "file"  # shown as TRANSCRIBE from the first moment
+    report("transcribe", 100)
+    assert box.get().device == "cpu"
+
+
+def test_the_box_keeps_no_memory_of_which_rows_failed_on_the_engine():
+    """Finding 14: that is the row's own record now (it survives a restart); a set of ids in the box could not."""
+    box = ProgressBox()
+    assert not hasattr(box, "mark_engine_failure") and not hasattr(box, "engine_failures")
+
+
 @pytest.mark.parametrize("step", ["check", "write", "something-else"])
 def test_file_chip_view(step):
     view = now_view(Progress(step, 5.0, None), ("T", "X"), 70.0, False)
@@ -351,6 +435,16 @@ def test_add_box_adds_and_replies_number():
         Reply("plain", "Added as number 2. Its title shows once the download starts."), None)
     assert [i.url for i in line.snapshot().waiting] == ["https://a", "https://b"]
     assert line.snapshot().waiting[0].topic == "python, n8n"
+
+
+def test_add_reply_with_a_source_says_the_same_words_and_adds_the_row_with_that_source():
+    """The command adds through the window's own reply (Task 17): only the row's ``source`` differs."""
+    pasted, line = new_line(), new_line()
+    for text in ("https://a Python, n8n", "https://a", "https://b again", "hello there", "https://a -topic"):
+        assert add_reply(text, line, False, "", source="command") == add_reply(text, pasted, False, "")
+    adds = [call for call in line.calls if call[0] == "add"]
+    assert adds and {call[3] for call in adds} == {"command"}
+    assert {call[3] for call in pasted.calls if call[0] == "add"} == {"paste"}  # the paste bar's default is unchanged
 
 
 def test_added_tags_are_the_notes_tags():
@@ -1158,6 +1252,49 @@ def test_row_sub_of_a_link_marked_again(platform, url, topic, words):
 def test_row_sub_of_a_plain_link_is_unchanged_by_the_new_fields():
     item = SimpleNamespace(url="https://www.tiktok.com/a", topic="python", platform="", file_path=None, again=0)
     assert row_sub(item) == "TikTok · python"
+
+
+@pytest.mark.parametrize("platform, url, topic, words", [
+    ("", "https://www.tiktok.com/a", "", "TikTok · from your phone"),
+    ("", "https://www.tiktok.com/a", "python, n8n", "TikTok · from your phone · python, n8n"),
+    ("youtube", "https://x.example/", "", "YouTube · from your phone"),  # the site once the details said so
+    ("", "https://x.example/", "", "Other site · from your phone"),
+])
+def test_row_sub_of_a_link_from_the_phone_says_so(platform, url, topic, words):
+    item = SimpleNamespace(url=url, topic=topic, platform=platform, file_path=None, again=0, source="phone")
+    assert row_sub(item) == words
+
+
+@pytest.mark.parametrize("platform, url, topic, words", [
+    ("", "https://www.tiktok.com/a", "", "TikTok · from a command"),
+    ("", "https://www.tiktok.com/a", "python, n8n", "TikTok · from a command · python, n8n"),
+    ("youtube", "https://x.example/", "", "YouTube · from a command"),  # the site once the details said so
+    ("", "https://x.example/", "", "Other site · from a command"),
+])
+def test_from_a_command_label(platform, url, topic, words):
+    item = SimpleNamespace(url=url, topic=topic, platform=platform, file_path=None, again=0, source="command")
+    assert row_sub(item) == words
+
+
+def test_from_a_command_label_keeps_the_again_words_and_never_marks_a_file():
+    link = SimpleNamespace(url="https://www.tiktok.com/a", topic="python", platform="", file_path=None, again=1,
+                           source="command")
+    # A command can add a link marked again (``<link> again``), which the phone cannot: both facts are said.
+    assert row_sub(link) == "TikTok · from a command · filed again on purpose · python"
+    file = SimpleNamespace(url="https://www.tiktok.com/a", topic="", platform="", file_path="C:\\a.mp4", again=0,
+                           source="command")
+    assert row_sub(file) == "TikTok link · your file"
+
+
+@pytest.mark.parametrize("source", ["paste", "file", ""])
+def test_row_sub_of_a_pasted_or_other_link_has_no_source_word(source):
+    item = SimpleNamespace(url="https://www.tiktok.com/a", topic="python", platform="", file_path=None, again=0, source=source)
+    assert row_sub(item) == "TikTok · python"
+
+
+def test_row_sub_of_a_file_never_says_phone():
+    item = SimpleNamespace(url="https://www.tiktok.com/a", topic="", platform="", file_path="C:\\a.mp4", again=0, source="phone")
+    assert row_sub(item) == "TikTok link · your file"
 
 
 def test_remove_reply_for_a_file_names_the_file_not_an_empty_link():

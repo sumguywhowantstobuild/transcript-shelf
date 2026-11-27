@@ -4,6 +4,24 @@ source tree and from the PyInstaller bundle."""
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+# The files first setup puts into a new transcripts folder: stored name (inside ``scaffold/``) -> the name it is copied
+# under. Stored under names that are not live in the code repo (a file named CLAUDE.md or .gitignore would act here).
+# Nothing copies them in this module; first setup does.
+REQUIRED_SCAFFOLD = {
+    "README.md": "README.md",
+    "gitignore.txt": ".gitignore",
+    "deleted.json": "deleted.json",
+    "local-claude.md": "CLAUDE.md",
+    "study-transcriber-repo.txt": ".study-transcriber-repo",
+    "transcripts.base": "transcripts.base",
+    "how-to.md": "how-to.md",
+}
+# A plain folder (no git) gets the marker, which the tool needs before it files anything, and its own README.
+FOLDER_SCAFFOLD = {
+    "folder-readme.md": "README.md",
+    "study-transcriber-repo.txt": ".study-transcriber-repo",
+}
+
 
 def path(name: str) -> Path:
     """The file ``name`` inside the package: a relative path written with ``/`` (``engine/requirements-engine.txt``).

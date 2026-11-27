@@ -8,6 +8,7 @@ Every piece of outside text (titles, links, sites, tags, reasons, replies, notic
 ``ui.plain`` and its tooltip through ``ui.tip``, so markup in a title is shown as the characters it is.
 """
 
+import dataclasses
 import re
 import threading
 import time
@@ -20,17 +21,22 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication, QCompleter, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QPushButton,
-    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from study_transcriber import notices as notice_words
 from study_transcriber import progress, theme, ui
-from study_transcriber.commit import is_note_path
-from study_transcriber.line import Line
+from study_transcriber.commit import BackupState, is_note_path
+from study_transcriber.inbox import InboxChecks, Outcome
+from study_transcriber.line import ENGINE_FAILURE, Line, folder_key
+from study_transcriber.linkline import Entry, parse_line
 from study_transcriber.notices import LastOpen, Notice, Recheck
+from study_transcriber.repo import note_path
 from study_transcriber.progress import ProgressBox, Reply
+from study_transcriber.settings import Settings
+from study_transcriber.switcher import DeviceSwitcher, SwitchRun
 from study_transcriber.tray import (
-    CloseQuestion, Notifier, StillWorking, TrayIcon, Watcher, is_busy, status_line, tray_state,
+    CloseQuestion, Notifier, PhoneRefused, StillWorking, TrayIcon, Watcher, is_busy, status_line, tray_state,
 )
 
 NARROW_BELOW = 880  # narrower than this, the window takes the narrow layout (the design draws it at 400 to 480)
@@ -51,6 +57,10 @@ _TAG_POPUP_WIDTH = 220
 _AFTER_LINK = re.compile(r"\s*\S+\s+(.*)", re.DOTALL)
 _TAG_PART = re.compile(r"[^,\s]*\Z")
 _LIST_KEYS = ("needs", "waiting", "filed")  # the narrow tabs, in their order (Needs you first, as drawn)
+OTHER_FOLDER_TIP = "Filed in another transcripts folder"  # the tool's own words
+NOT_IN_FOLDER = "That note is not inside the transcripts folder, so it was not opened."
+_NO_BACKUP = BackupState("unknown")  # what a folder shows of the backup: nothing
+_ITEM_NOTICES = ("phone:nolink", "phone:outsider")  # the phone inbox's combined notices for items of the inbox itself
 
 
 def _draw_tick(painter: QPainter, rect: QRectF, colour: str, stroke: float) -> None:
@@ -154,6 +164,38 @@ class _Mark(QWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(t["warn"]))
             painter.drawEllipse(QRectF(2, 2, 8, 8))
+
+
+class _GearButton(QPushButton):
+    """The gear on the top row that opens Settings: an outlined square with the gear drawn in it (a gear glyph would
+    depend on the font)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("gearButton")
+        self.setFixedSize(34, 34)
+        self.setAccessibleName("Settings")
+        ui.tip(self, "Settings")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        colour = QColor(theme.tokens()["text" if self.underMouse() or self.hasFocus() else "muted"])
+        centre = QPointF(self.width() / 2, self.height() / 2)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(colour, 1.8))
+        painter.drawEllipse(centre, 4.0, 4.0)  # the hub
+        painter.setPen(QPen(colour, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        for step in range(8):  # eight teeth
+            painter.save()
+            painter.translate(centre)
+            painter.rotate(step * 45)
+            painter.drawLine(QPointF(0, -7.0), QPointF(0, -9.0))
+            painter.restore()
+        painter.setPen(QPen(colour, 1.8))
+        painter.drawEllipse(centre, 7.0, 7.0)  # the ring the teeth stand on
 
 
 class _ShrinkingRow(QWidget):
@@ -337,6 +379,12 @@ def _outlined_button(name: str, text: str, height: int = 28, accent: bool = Fals
     # then deleted would send the focus (and the scroll place) somewhere else.
     button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
     return button
+
+
+def _tone_button(button: QPushButton, accent: bool) -> None:
+    """An outlined button's amber (main) or plain look, changed in place: the style rule and the weight."""
+    _set_property(button, "tone", "accent" if accent else "plain")
+    button.setFont(theme.sans(12, QFont.Weight.Medium if accent else QFont.Weight.Normal))
 
 
 def _link_button(name: str, text: str, accent: bool, weight: QFont.Weight) -> QPushButton:
@@ -660,17 +708,70 @@ class MainWindow(QMainWindow):
                  open_outside: Callable[[str | Path], None], home: Path, repo: Path | None,
                  tags: Callable[[], list[str]] = list, clock: Callable[[], float] = time.monotonic,
                  wall: Callable[[], float] = time.time, poll_ms: int = 250, last_open: LastOpen | None = None,
-                 recheck: Callable[[], Recheck] | None = None) -> None:
+                 recheck: Callable[[], Recheck] | None = None,
+                 settings_screen: Callable[[], QWidget | None] | None = None, keep_as: str = "library",
+                 device_switcher: DeviceSwitcher | None = None,
+                 device_of: Callable[[], str] = lambda: "gpu", inbox: InboxChecks | None = None,
+                 settings_now: Callable[[], Settings | None] = lambda: None,
+                 caption_file: Callable[[Path, int], Path | None] | None = None,
+                 setup_screen: Callable[..., QWidget] | None = None, show_setup: bool = False,
+                 on_saved: Callable[[dict[str, str]], None] | None = None) -> None:
         super().__init__()
         self._line = line
+        # First setup: made from the factory with the window's side of it (the start checks again, the paste bar's add, the phone
+        # page, opening a note), shown in place of the board while it is open. ``show_setup`` opens it first, as the app does on
+        # a first open. ``on_saved`` is told what a conversion to a study library saved, for a conversion the window has taken
+        # over from a Settings screen that was closed.
+        self._setup_factory = setup_screen
+        self._setup_page: QWidget | None = None
+        self._on_saved = on_saved
+        self._conversion = None
+        # Read: the panel that takes the board's place while a note is read (None when it is not open), and how it finds the
+        # kept captions of a filing (None: the caption store's own lookup).
+        self._read_page: QWidget | None = None
+        self._caption_file = caption_file
+        # The phone inbox: its checks (None: no phone parts, whatever the settings say), the settings in force now (read for
+        # the key reminder; a Save in Settings reaches it), whether a phone route stands (an inbox is set and a key stored, as
+        # of the last check: the "from phone" chip shows only then), the items with no link the person dismissed, and
+        # whether the line was busy at the last look (a link running or waiting: its end, with the line empty, asks for a check).
+        self._inbox = inbox
+        self._settings_now = settings_now
+        self._phone_route = False
+        self._phone_was_refused = False  # the last check ended with the key refused (told once, until one that was not)
+        self._phone_words = ""  # the board's phone notice words for the last check's problem ("" when it had none)
+        self._phone_listed = 0  # the checks that have finished having read the inbox's list (the setup pages count from it)
+        # The two combined item notices ("phone:nolink", "phone:outsider"), each from the latest list that was read: the items
+        # in it as (issue id, number), the issue ids the person dismissed (kept for the session, whatever a list says), and the
+        # ids the notice showing now names (the three it spells out; a dismissal takes only those).
+        self._item_latest: dict[str, list[tuple[int, int]]] = {key: [] for key in _ITEM_NOTICES}
+        self._item_hidden: dict[str, set[int]] = {key: set() for key in _ITEM_NOTICES}
+        self._item_named: dict[str, list[int]] = {key: [] for key in _ITEM_NOTICES}
+        self._line_was_busy = False
+        # Use the processor instead (a failed row whose engine could not be used, while the device is the graphics card):
+        # the switcher starts the switch on its own thread; ``device_of`` says which device the worker uses now. The switch the
+        # window follows on the reply line, and the link that asked for it (put back once the switch has worked).
+        self._switcher = device_switcher
+        self._device_of = device_of
+        self._switch_run: SwitchRun | None = None
+        self._switch_retry: int | None = None
+        self._switch_text = ""
         self._box = box
         self._blocked = blocked
         self._open_outside = open_outside
         self._home = home
         self._repo = repo
+        # The transcripts folder as a string to compare with what a filed row says it was filed in. Worked out here, once,
+        # and again when Check again finds another folder: never once for each row drawn.
+        self._repo_key = folder_key(repo) if repo is not None else None
+        # Kept in a plain folder: no backup exists, so its chip, its sentence, its notices and its "Try now" are not shown.
+        self._folder_mode = keep_as == "folder"
         # When the window was last opened (read and marked by the start-up), for the heading's counts.
         self._last_open = last_open if last_open is not None else LastOpen(None, "", wall())
         self._recheck = recheck  # Check again: the start-up checks once more (and the worker starts once fixed)
+        # The gear's Settings: makes a fresh screen each time (None when the settings file cannot be read). The screen
+        # takes the place of the board while it is open; the board's timer and the worker go on behind it.
+        self._settings_factory = settings_screen
+        self._settings_page: QWidget | None = None
         self._narrow = False
         self._tab = "needs"  # the list shown on a narrow window
         self._many_failed = False
@@ -687,6 +788,11 @@ class MainWindow(QMainWindow):
         self._clock = clock
         self._wall = wall
         self._reply_note: Path | None = None
+        self._reply_rel: str | None = None  # its name in the transcripts folder, and the folder it was shown for
+        self._reply_folder: str | None = None
+        self._reply_filing_id: int | None = None  # what the reply says about the subtitles kept, for its Read
+        self._reply_captions: str | None = None
+        self._read_first: bool | None = None  # which of the reply line's two buttons is first (see ``_order_reply_buttons``)
         self._reply_again: tuple[str, str] | None = None
         self._reply_again_file: str | None = None  # a refused dropped file: File it anyway adds the file again
         self._now_tip = ""
@@ -696,9 +802,11 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)  # a video file dropped anywhere on the window is typed into the add box
         self.resize(1040, 760)
         self.setMinimumSize(400, 520)
+        self._stack = QStackedWidget()  # the board (first page), and the Settings screen while it is open
+        self.setCentralWidget(self._stack)
         central = QWidget()
         central.setObjectName("central")
-        self.setCentralWidget(central)
+        self._stack.addWidget(central)
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -722,6 +830,8 @@ class MainWindow(QMainWindow):
         self._timer.timeout.connect(self._poll)
         self._timer.start()
         self._poll()
+        if show_setup:
+            self._show_setup()
 
     # ---- building ------------------------------------------------------------------------------------------
 
@@ -753,6 +863,10 @@ class MainWindow(QMainWindow):
         row.addWidget(self.addBox, 1)
         row.addWidget(self.addButton)
         row.addWidget(self._build_since_chips())
+        self.gearButton = _GearButton()
+        self.gearButton.clicked.connect(self._open_settings)
+        self.gearButton.setVisible(self._settings_factory is not None)
+        row.addWidget(self.gearButton)
         return heading
 
     def _build_since_chips(self) -> QWidget:
@@ -765,7 +879,7 @@ class MainWindow(QMainWindow):
         self._count_chips: dict[str, _CountChip] = {}
         for key in ("phone", "filed", "needYou", "waiting"):
             chip = _CountChip(f"since{key[0].upper()}{key[1:]}")
-            chip.hide()  # shown once there is a count for it (the phone's only with a phone route: Task 14)
+            chip.hide()  # shown once there is a count for it (the phone's only with a phone route)
             self._count_chips[key] = chip
             chips.addWidget(chip)
         self.backupChip = _BackupChip()
@@ -798,12 +912,18 @@ class MainWindow(QMainWindow):
         row.setSpacing(10)
         self.replyLine = _ElidedLabel("replyLine", theme.mono(12))
         self.replyLine.setProperty("kind", "plain")
-        # One action button for the line: Open note, or File it anyway on a deleted video's refusal (``show_reply``).
+        # The line's buttons: Open note, or File it anyway on a deleted video's refusal (``show_reply``), and Read beside Open
+        # note (the main one, first, in a plain folder; ``_order_reply_buttons``).
         self.replyButton = _outlined_button("replyButton", "Open note", height=24, accent=True)
         self.replyButton.clicked.connect(self._reply_action)
         self.replyButton.hide()
+        self.readButton = _outlined_button("replyReadButton", "Read", height=24)
+        self.readButton.clicked.connect(self._read_reply)
+        self.readButton.hide()
+        self._reply_layout = row
         row.addWidget(self.replyLine)
         row.addWidget(self.replyButton)
+        row.addWidget(self.readButton)
         row.addStretch(1)
         self.replyRow.hide()  # hidden until there is a reply
         return self.replyRow
@@ -817,6 +937,9 @@ class MainWindow(QMainWindow):
             self._backup_now()
         elif action == "dismiss":
             self.notices.clear(notice.key)
+            if notice.key in _ITEM_NOTICES:  # only the items it named stay out for this session; the rest are said next
+                self._item_hidden[notice.key] |= set(self._item_named[notice.key])
+                self._show_items(notice.key)
             self.show_reply(Reply("plain", "Dismissed."))
         elif action == "open_settings":
             self._open(self._home / "settings.env", "The settings file could not be opened.")
@@ -824,12 +947,26 @@ class MainWindow(QMainWindow):
             self.show_reply(Reply("plain", notice_words.HAND_DELETED_HELP))
         elif action == "open_hand_note":
             self._open_hand_note(notice_words.hand_rel(notice))
+        elif action == "check_inbox":
+            self.check_inbox_now()
+            self.show_reply(Reply("plain", "Checking the phone inbox now."))
+        elif action == "renew_keys":
+            self._show_settings("renew")  # Settings, straight at the four-step page for renewing both keys
 
     def _check_again(self) -> None:
         """Run the start-up checks again: the problems that are gone leave, what still stands is shown, and once
         nothing holds links back the worker starts (the start-up's ``recheck`` starts it) and the waiting links run."""
-        if self._recheck is None:
+        looked = self._run_recheck()
+        if looked is None:
             return
+        self.show_reply(Reply("plain", looked[1]))
+        self._poll()
+
+    def _run_recheck(self) -> tuple[Recheck, str] | None:
+        """The start-up checks again, drawn (notices, the held-back state, the mode and the folder), without a word on the reply
+        line: what was found and the words Check again says of it. None when there is nothing to run them with."""
+        if self._recheck is None:
+            return None
         found = self._recheck()
         was_blocked = self._blocked
         keys = {notice.key for notice in found.notices}
@@ -839,8 +976,13 @@ class MainWindow(QMainWindow):
         for notice in found.notices:
             self.notices.set(notice.key, notice)
         self._blocked = found.blocked
+        if found.keep_as is not None:
+            if (found.keep_as == "folder") != self._folder_mode:
+                self._filed.signature = None  # the rows' buttons are ordered by the mode (Read is the main one in a folder)
+            self._folder_mode = found.keep_as == "folder"
         if found.repo is not None and found.repo != self._repo:
             self._repo = found.repo
+            self._repo_key = folder_key(found.repo)
             self.obsidianButton.setVisible(True)
             self._filed.signature = None  # the rows' Open note buttons now have a repo to open notes in
             self._tags = sorted(set(self._tags) | set(self._tag_source()))
@@ -853,11 +995,169 @@ class MainWindow(QMainWindow):
             words = "Still a problem; see the notice."
         else:
             words = "Fixed."
-        self.show_reply(Reply("plain", words))
+        return found, words
+
+    # ---- First setup, in place of the board ----------------------------------------------------------------------------
+
+    def _show_setup(self) -> None:
+        """The first setup in place of the board (made once; shown again when Settings returns to it)."""
+        if self._setup_factory is None:
+            return
+        if self._setup_page is not None:
+            self._stack.setCurrentWidget(self._setup_page)
+            return
+        page = self._setup_factory(recheck=self._recheck_for_setup, add_link=self._add_for_setup,
+                                   open_phone=self._open_phone_from_setup, open_note=self._open_note_from_setup)
+        page.finished.connect(self._setup_finished)
+        page.leave.connect(self._close_setup)
+        self._setup_page = page
+        self._stack.addWidget(page)
+        self._stack.setCurrentWidget(page)
+
+    def _close_setup(self) -> None:
+        page, self._setup_page = self._setup_page, None
+        if page is None:
+            return
+        self._stack.setCurrentIndex(0)
+        self._stack.removeWidget(page)
+        page.close()  # stops its timer and drops the answers it still had out
+        page.deleteLater()
+
+    def _setup_finished(self) -> None:
+        """Finish setup: the line is marked done (by the screen); the start checks run again, which start the worker, and the
+        board is shown."""
+        self._close_setup()
+        looked = self._run_recheck()
+        held = looked is not None and looked[0].blocked
+        self.show_reply(Reply("plain", "Setup is done, but a problem still holds links back; see the notice." if held
+                              else "Setup is done."))
         self._poll()
 
+    def _recheck_for_setup(self) -> Recheck:
+        """Try one link's start checks: Check again, silently (the setup screen is in front of the reply line)."""
+        looked = self._run_recheck()
+        self._poll()
+        return looked[0] if looked is not None else Recheck([], self._blocked, self._repo, None)
+
+    def _add_for_setup(self, text: str) -> tuple[str, int | None]:
+        """Try one link's add: the paste bar's own path (``progress.add_reply``, source paste). Returns its words and the id of
+        the line's item for that link (None when nothing was added or found), so the screen follows that item by its id."""
+        parsed = parse_line(text)
+        reply, _action = progress.add_reply(text, self._line, self._blocked, self._box.info()[0])
+        found = None
+        if isinstance(parsed, Entry) and parsed.file is None:
+            snapshot = self._line.snapshot()
+            items = ([snapshot.current] if snapshot.current is not None else []) + snapshot.waiting + snapshot.failed
+            found = next((item.id for item in items if item.url == parsed.url and item.file_path is None), None)
+        self._draw_lists()
+        return (reply.text if reply is not None else ""), found
+
+    def _open_phone_from_setup(self) -> None:
+        """The Phone step's button: Settings' Phone setup, whose back button leads here."""
+        self._show_settings("phone-setup")
+
+    def _open_note_from_setup(self, rel: str, folder: str | None = None) -> None:
+        """Open note on the test link's filing: with the folder it was filed in, so a note of another transcripts folder is
+        refused by the board's own check (``_open_filed_note``), not opened under a matching name here."""
+        self._open_filed_note(rel, folder)
+
+    # ---- Settings, in place of the board -----------------------------------------------------------------------------
+
+    def _open_settings(self) -> None:
+        """The gear: a fresh Settings screen takes the board's place (the timer, and the worker, go on behind it)."""
+        self._show_settings(None)
+
+    def _show_settings(self, page: str | None) -> None:
+        """Settings in place of the board; with ``page`` "renew" it opens straight at the Renew keys page (its back button
+        then leads to the board)."""
+        if self._settings_page is not None or self._settings_factory is None:
+            return
+        screen = self._settings_factory()
+        if screen is None:  # the settings file cannot be read: the notice says what to fix
+            self.show_reply(Reply("plain", "Settings could not be opened: fix the problem in the notice first."))
+            return
+        screen.leave.connect(self._close_settings)
+        if hasattr(screen, "open_setup"):
+            screen.open_setup.connect(self._open_setup_from_settings)
+        self._settings_page = screen
+        self._stack.addWidget(screen)
+        self._stack.setCurrentWidget(screen)
+        if hasattr(screen, "attach_phone"):  # the real screen: the pages need the window's side of the phone inbox
+            screen.attach_phone(
+                meta_get=self._line.meta_get, meta_set=self._line.meta_set,
+                received_since=lambda at: self._line.received_since(at), check_now=self.check_inbox_now,
+                checking=lambda: self._inbox is not None and self._inbox.busy(), next_check_in=self._next_check_in,
+                problem=lambda: self._phone_words, reminder=self._reminder_words, open_outside=self._open_outside,
+                wall=self._wall, listed=lambda: self._phone_listed)
+            if page == "renew":
+                screen.show_renew("board")
+            elif page == "phone-setup":
+                screen.show_phone("setup")
+
+    def _open_setup_from_settings(self) -> None:
+        """Open first setup… in Settings: Settings closes (it asked about unsaved changes first) and the setup screen takes its
+        place. The setup screen is read only for the mode once setup is done."""
+        self._close_settings("")
+        self._show_setup()
+
+    def _next_check_in(self) -> float | None:
+        """Seconds to the next scheduled check of the phone inbox (None while one is out, or with no phone parts)."""
+        return None if self._inbox is None else self._inbox.seconds_until_check(self._clock())
+
+    def _reminder_words(self) -> str:
+        """The key reminder's sentence as the board shows it now ("" when there is none)."""
+        found = self._key_reminder()
+        return found.text if found is not None else ""
+
+    def _key_reminder(self) -> Notice | None:
+        settings = self._settings_now()
+        return notice_words.key_reminder_notice(settings.keys_expire_on if settings is not None else None, self._wall())
+
+    def _close_settings(self, reply: str) -> None:
+        """Back to the board, with ``reply`` on the reply line when there is one."""
+        screen, self._settings_page = self._settings_page, None
+        if screen is None:
+            return
+        if self._setup_page is not None:  # Settings was opened from the first setup (its Phone step): back to it
+            self._stack.setCurrentWidget(self._setup_page)
+        else:
+            self._stack.setCurrentIndex(0)
+        self._stack.removeWidget(screen)
+        running = screen.running_switch() if hasattr(screen, "running_switch") else None
+        converting = screen.running_conversion() if hasattr(screen, "running_conversion") else None
+        converted = getattr(screen, "converted", False)
+        screen.close()  # not only hidden: closing stops its timer and drops the checks it still has out
+        screen.deleteLater()
+        if converted:  # a conversion finished in Settings: the board now follows the new mode
+            self._run_recheck()
+        if converting is not None:  # a conversion the screen started goes on: the window says how it ends
+            self._conversion = converting
+        if running is not None:  # a switch the screen started goes on: the window says how it ends
+            self.adopt_switch(running)
+        elif reply:
+            self.show_reply(Reply("plain", reply))
+
+    def _poll_conversion(self) -> None:
+        """The end of a conversion the window took over from a closed Settings screen: said on the reply line, the running
+        worker told the mode from its next link, and the board's controls follow the mode as after Check again."""
+        run = self._conversion
+        if run is None or not run.done:
+            return
+        self._conversion = None
+        result = run.result
+        if not result.ok:
+            self.show_reply(Reply("bad", result.message))
+            return
+        if self._on_saved is not None:
+            self._on_saved({"KEEP_AS": "library", "TRANSCRIPTS_REMOTE": ""})  # (the step published it; idempotent)
+        self._run_recheck()
+        self.show_reply(Reply("plain", result.message))
+
     def _backup_now(self) -> None:
-        """The backup's Try now (or Check again on a pause): the worker tries once the line is idle."""
+        """The backup's Try now (or Check again on a pause): the worker tries once the line is idle. A folder has no backup:
+        nothing is asked of the worker and nothing is said."""
+        if self._folder_mode:
+            return
         self._box.request_backup()
         busy = self._box.get() is not None or bool(self._line.snapshot().waiting)
         self.show_reply(Reply("plain", "The backup is tried once the line empties." if busy
@@ -1039,6 +1339,8 @@ class MainWindow(QMainWindow):
         self._now_layout.setContentsMargins(*((12, 10, 12, 10) if narrow else (16, 14, 16, 14)))
         self.nowPanel.setMinimumHeight(0 if narrow else 112)
         self.nowBar.set_count(_BAR_BLOCKS_NARROW if narrow else _BAR_BLOCKS)
+        if self._read_page is not None:
+            self._read_page.set_narrow(narrow)
         self._show_lists()
         self._draw_now()
 
@@ -1112,10 +1414,26 @@ class MainWindow(QMainWindow):
         self._surface()  # also from the tray: a hidden window is shown, a minimised one restored
         self.show_reply(Reply("plain", "Already open: brought to the front."))
 
+    def refresh(self) -> None:
+        """The command added links to the line and said so (the pipe's ``refresh``): read the line and draw it now, the way
+        the timer does every tick, without surfacing the window or saying anything."""
+        self._poll()
+
     def show_reply(self, reply: Reply) -> None:
         self._reply_note = reply.note
+        # What the reply's Open note will use: the folder as it is now and the note's name in it (None when the note is not
+        # in the transcripts folder at all). Only text is worked out here; no file is touched until the click.
+        self._reply_folder = self._repo_key
+        self._reply_rel = None
+        if reply.note is not None and self._repo is not None:
+            try:
+                self._reply_rel = reply.note.relative_to(self._repo).as_posix()
+            except ValueError:
+                pass
         self._reply_again = reply.again
         self._reply_again_file = reply.again_file
+        self._reply_filing_id = reply.filing_id
+        self._reply_captions = reply.captions
         ui.plain(self.replyLine, "› " + reply.text)
         ui.tip(self.replyLine, reply.text)
         _set_property(self.replyLine, "kind", reply.kind)
@@ -1123,7 +1441,24 @@ class MainWindow(QMainWindow):
         if self.replyButton.text() != label:
             ui.plain(self.replyButton, label)
         self.replyButton.setVisible(reply.note is not None or reply.again is not None)
+        # Read sits beside Open note, and is the line's main button in a plain folder (first, in the accent colour).
+        has_read = reply.note is not None and reply.again is None and self._repo is not None
+        read_main = self._folder_mode and has_read
+        self._order_reply_buttons(self._folder_mode)
+        _tone_button(self.readButton, read_main)
+        _tone_button(self.replyButton, not read_main)
+        self.readButton.setVisible(has_read)
         self.replyRow.show()
+
+    def _order_reply_buttons(self, read_first: bool) -> None:
+        if read_first == self._read_first:
+            return
+        self._read_first = read_first
+        first, second = (self.readButton, self.replyButton) if read_first else (self.replyButton, self.readButton)
+        self._reply_layout.removeWidget(first)
+        self._reply_layout.removeWidget(second)
+        self._reply_layout.insertWidget(1, first)
+        self._reply_layout.insertWidget(2, second)
 
     def _typing_changed(self, text: str) -> None:
         if not text:
@@ -1232,8 +1567,57 @@ class MainWindow(QMainWindow):
             self.show_reply(Reply("bad", failure))
 
     def _open_note(self) -> None:
-        if self._reply_note is not None:
-            self._open(self._reply_note, "That note could not be opened.")
+        """The reply line's Open note. The reply may stay on screen long after the worker checked its path, and the folder
+        can change in between, so the click goes through the same checked opener as a Filed today row, with the folder and
+        the name the reply was shown for."""
+        if self._reply_note is None:
+            return
+        if self._reply_rel is None:  # not a note of the transcripts folder: nothing to open
+            self.show_reply(Reply("bad", NOT_IN_FOLDER))
+            return
+        self._open_filed_note(self._reply_rel, self._reply_folder)
+
+    def _read_reply(self) -> None:
+        """The reply line's Read: as Open note, the note of the reply goes through the folder as it is now and the name the
+        reply was shown for."""
+        if self._reply_note is None:
+            return
+        if self._reply_rel is None:
+            self.show_reply(Reply("bad", NOT_IN_FOLDER))
+            return
+        self._read_filed_note(self._reply_rel, self._reply_folder, self._reply_filing_id, self._reply_captions)
+
+    def _read_filed_note(self, rel: str, folder: str | None, filing_id: int | None, captions: str | None) -> None:
+        """Show a stored note in place of the board. Like ``_open_filed_note`` it reaches the file only through ``note_path``
+        (the panel does so again at each click), and a row filed in another transcripts folder is not read at all. Nothing
+        opens over the Settings screen or a note already being read. ``filing_id`` and ``captions`` are what the row (or the
+        reply) says about the subtitles kept for it."""
+        if self._repo is None or (folder is not None and folder != self._repo_key):
+            return
+        if self._read_page is not None or self._settings_page is not None:
+            return
+        if note_path(self._repo, rel) is None:
+            self.show_reply(Reply("bad", NOT_IN_FOLDER))
+            return
+        from study_transcriber.read_screen import ReadScreen  # it uses this module's widgets, so it is imported when needed
+
+        lookup = {} if self._caption_file is None else {"caption_file": self._caption_file}
+        page = ReadScreen(self._repo, rel, home=self._home, filing_id=filing_id, captions=captions,
+                          open_outside=self._open_outside, narrow=self._narrow, **lookup)
+        page.leave.connect(self._close_read)
+        self._read_page = page
+        self._stack.addWidget(page)
+        self._stack.setCurrentWidget(page)
+
+    def _close_read(self) -> None:
+        """Back to the board."""
+        page, self._read_page = self._read_page, None
+        if page is None:
+            return
+        self._stack.setCurrentIndex(0)
+        self._stack.removeWidget(page)
+        page.close()
+        page.deleteLater()
 
     def _reply_action(self) -> None:
         """The reply line's button: File it anyway on a deleted video's refusal, else Open note."""
@@ -1270,15 +1654,72 @@ class MainWindow(QMainWindow):
     def _clear(self, id: int) -> None:
         self._act_on_row(id, progress.clear_reply)
 
+    # ---- the speech engine's device: Use the processor instead ----------------------------------------------------
+
+    def _offers_processor(self, item) -> bool:
+        """A failed row offers the processor when its own record says its last attempt failed because the engine could not be
+        used (never read from the words), that attempt ran on the graphics card, the engine runs on the graphics card now,
+        and there is a way to switch. The record is the row's, so a restart keeps it, a Retry clears it, and a failure of any
+        other kind replaces it."""
+        return (self._switcher is not None and self._device_of() == "gpu" and item.failure == ENGINE_FAILURE
+                and item.attempted_device == "gpu")
+
+    def _use_processor(self, id: int) -> None:
+        """Switch the engine to the processor and, once that has worked, put this one link back with its kept audio. A switch
+        that cannot begin (a link is running, or a switch is out) is said and nothing changes."""
+        if self._switcher is None:
+            return
+        run = self._switcher.start("cpu")
+        if run.done:  # refused at once, with its reason
+            self.show_reply(Reply("bad", run.result.message))
+            return
+        self.adopt_switch(run, id)
+
+    def adopt_switch(self, run: SwitchRun, retry_id: int | None = None) -> None:
+        """Follow ``run`` on the reply line until it ends. When it worked and ``retry_id`` is set, that link goes back into the
+        line once (its kept audio is reused: no new download)."""
+        self._switch_run, self._switch_retry, self._switch_text = run, retry_id, ""
+        self._poll_switch()
+
+    def _poll_switch(self) -> None:
+        run = self._switch_run
+        if run is None:
+            return
+        if not run.done:
+            text = run.text()
+            if text != self._switch_text:  # only a change is drawn
+                self._switch_text = text
+                self.show_reply(Reply("plain", text))
+            return
+        self._switch_run = None
+        retry_id, self._switch_retry = self._switch_retry, None
+        result = run.result
+        if not result.ok:
+            self.show_reply(Reply("bad", result.message))
+            return
+        words = result.message
+        if retry_id is not None:
+            words += " " + progress.retry_reply(self._line, retry_id).text  # (the requeue clears the record: used once)
+        self.show_reply(Reply("plain", words))
+        self._draw_lists()
+
     def _retry_all(self) -> None:
         self._answer(progress.retry_all_reply(self._line))
 
     def _clear_all(self) -> None:
         self._answer(progress.clear_all_reply(self._line))
 
-    def _open_filed_note(self, rel: str) -> None:
-        if self._repo is not None:
-            self._open(self._repo / rel, "That note could not be opened.")
+    def _open_filed_note(self, rel: str, folder: str | None = None) -> None:
+        """Open a stored note path. It reaches a file only through ``note_path`` (the shape, no link or junction, a real place
+        inside the folder); where that says no the person is told in plain words. A row filed in another transcripts folder
+        is not opened at all (its button is off; this is the same answer for any other way in)."""
+        if self._repo is None or (folder is not None and folder != self._repo_key):
+            return
+        path = note_path(self._repo, rel)
+        if path is None:
+            self.show_reply(Reply("bad", NOT_IN_FOLDER))
+            return
+        self._open(path, "That note could not be opened.")
 
     def _open_obsidian(self) -> None:
         if self._repo is not None:
@@ -1294,20 +1735,112 @@ class MainWindow(QMainWindow):
         """Show the notes a person deleted or changed by hand and the deleted list's state as notices, and take away the
         ones the worker's last good scan no longer finds. The other notices are not touched."""
         wanted: dict[str, Notice] = {}
-        found = self._box.hand_changes()
+        found = None if self._folder_mode else self._box.hand_changes()  # a folder has neither: nothing looks at git
         if found is not None:
             if found.deleted:
                 wanted["hand_deleted"] = notice_words.hand_deleted_notice(len(found.deleted))
             for rel, title in found.changed:
                 notice = notice_words.hand_changed_notice(rel, title)
                 wanted[notice.key] = notice
-        if self._box.deleted_list_problem():
+        if not self._folder_mode and self._box.deleted_list_problem():
             wanted["deleted_list"] = notice_words.deleted_list_notice()
         for key in self.notices.keys():
             if notice_words.is_hand_key(key) and key not in wanted:
                 self.notices.clear(key)
         for key, notice in wanted.items():
             self.notices.set(key, notice)
+
+    # ---- the phone inbox and the key reminder ----------------------------------------------------------------------
+
+    def check_inbox_now(self) -> None:
+        """Ask for a check of the phone inbox at once (Check now; also for the setup panels). One at a time: a request made
+        while a check is out runs when it finishes. Nothing happens with no phone parts."""
+        if self._inbox is None:
+            return
+        self._inbox.trigger()
+        self._inbox_poll()
+
+    def _inbox_poll(self) -> None:
+        """Run what the inbox is due, and draw what it found. A link running or waiting that is no longer there (the line
+        emptied) asks for a check: the worker is idle, and shares may have come in."""
+        if self._inbox is None:
+            return
+        snapshot = self._line.snapshot()
+        busy = snapshot.current is not None or bool(snapshot.waiting)
+        if self._line_was_busy and not busy:
+            self._inbox.trigger()
+        self._line_was_busy = busy
+        outcome = self._inbox.poll(self._clock())
+        if outcome is not None:
+            self._phone_checked(outcome)
+
+    def _phone_checked(self, outcome: Outcome) -> None:
+        """What a finished check says on the screen. No inbox or no key: no phone parts at all. A problem listing: its notice
+        (one at a time), which the next check that lists clears. Items with no link, and issues not made by the inbox's
+        owner or team: one combined notice for each kind."""
+        found = outcome.collected
+        refused = found is not None and found.problem == "refused"
+        newly_refused = refused and not self._phone_was_refused
+        self._phone_was_refused = refused
+        if newly_refused:
+            self._tell_phone_refused()
+        if not outcome.route or not outcome.key or found is None:
+            self._phone_words = ""
+            self._phone_route = False
+            for key in _ITEM_NOTICES:
+                self._item_latest[key] = []
+                self._item_named[key] = []
+            for key in self.notices.keys():
+                if notice_words.is_phone_key(key):
+                    self.notices.clear(key)
+            return
+        self._phone_route = True
+        if found.problem in (None, "cant_close"):
+            self._phone_listed += 1  # the list was read (a "cant_close" check also collected what it found)
+        if found.problem is not None:
+            problem = notice_words.phone_notice(found.problem, outcome.inbox)
+            self._phone_words = problem.text  # the setup pages say the same words under Check now
+            self.notices.set("phone", problem)
+            if found.problem != "cant_close":  # the list was not read: what the last one said stands
+                return
+        else:
+            self._phone_words = ""
+            self.notices.clear("phone")
+        self._item_latest["phone:nolink"] = list(found.skipped)
+        self._item_latest["phone:outsider"] = list(found.outsiders)
+        for key in _ITEM_NOTICES:
+            self._show_items(key)
+
+    def _tell_phone_refused(self) -> None:
+        """The one tray notification for a laptop key that has newly been refused (the notice on the board stands as well).
+        The same path and the same rule as the other notifications: none while the window is in front, none with no tray."""
+        if self._tray is None:
+            return
+        event = PhoneRefused()
+        if self._notifier.should_notify(event, self._window_active()):
+            self._tray.popup(*self._notifier.words(event))
+
+    def _show_items(self, key: str) -> None:
+        """One combined notice for the items of the latest list that was read, less those the person dismissed (kept for
+        the session, so an item that leaves a short list and comes back is not said again). An item that is not in the list
+        has no part in it; a dismissal took only the three the notice named, so the rest come next."""
+        showing = [item for item in self._item_latest[key] if item[0] not in self._item_hidden[key]]
+        if not showing:
+            self._item_named[key] = []
+            self.notices.clear(key)
+            return
+        build = notice_words.no_link_notice if key == "phone:nolink" else notice_words.outsider_notice
+        self._item_named[key] = notice_words.named_numbers(showing)
+        self.notices.set(key, build(showing))
+
+    def _reminder_poll(self) -> None:
+        """The key reminder, from 14 days before the expiry date in the settings (kept up to date: it changes at local
+        midnight, and with a Save that renews the date). It does not depend on the inbox being set."""
+        found = self._key_reminder()
+        if found is None:
+            self.notices.clear("keys")
+        else:
+            self.notices.set("keys", found)
 
     # ---- drawing what the worker left in the box and the line ------------------------------------------------
 
@@ -1321,6 +1854,9 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 self._hide_to_tray()
                 return
+            if self._settings_page is not None and not self._settings_page.confirm_leave():
+                event.ignore()  # unsaved settings, and the person chose to go on editing
+                return
             self._shut_down()
         super().closeEvent(event)
 
@@ -1328,26 +1864,35 @@ class MainWindow(QMainWindow):
         replies = self._box.take_replies()
         if replies:  # the last one, but a refusal with its File it anyway is not lost to plain replies after it
             self.show_reply(next((r for r in reversed(replies) if r.again is not None), replies[-1]))
+        self._poll_switch()
+        self._poll_conversion()
         stuck = self._box.take_stuck()  # taken once: the board's notice and the tray both get it
         if stuck:
             self.notices.set("stuck", notice_words.stuck_notice())
-        backup = self._box.backup()
+        backup = self._backup_state()
         backup_notice = notice_words.backup_notice(backup, self._repo)
         if backup_notice is None:
             self.notices.clear("backup")
         else:
             self.notices.set("backup", backup_notice)
         self._hand_poll()
+        self._inbox_poll()
+        self._reminder_poll()
         self._draw_now()
         self._draw_lists()
         self._draw_since(backup)
         self._tray_poll(stuck)
 
+    def _backup_state(self) -> BackupState:
+        """What the worker last said of the backup; in a plain folder there is none, whatever the box holds."""
+        return _NO_BACKUP if self._folder_mode else self._box.backup()
+
     def _draw_since(self, backup) -> None:
         """The heading's counts (or, narrow, the counts line): filed since the last open, what needs you and what
         waits now, and the backup."""
+        from_phone = (self._line.received_since(notice_words.since_start(self._last_open)) if self._phone_route else None)
         since = notice_words.count_since(self._last_open, self._line, len(self._board.waiting),
-                                         len(self._board.failed), self.notices.count("ERROR"), backup)
+                                         len(self._board.failed), self.notices.count("ERROR"), backup, from_phone)
         now = self._wall()
         tip = notice_words.since_tip(self._last_open, now)
         if self.sinceChips.toolTip() != tip:
@@ -1383,6 +1928,8 @@ class MainWindow(QMainWindow):
 
     def _draw_now(self) -> None:
         view = progress.now_view(self._box.get(), self._box.info(), self._clock(), self._blocked)
+        if view.detail == progress.IDLE and self._phone_route:  # idle, and shares from the phone are being collected
+            view = dataclasses.replace(view, detail=progress.IDLE_PHONE)
         running = view.active is not None
         if view.chips and view.chips != self._chip_names:  # idle has no chips: the row is left as it was
             self._set_chips(view.chips)
@@ -1469,7 +2016,8 @@ class MainWindow(QMainWindow):
         shown = [(n, item.id, progress.row_title(item), progress.site_for(item),
                   progress.STEP_TAGS.get(item.step, ""), item.message,
                   item.step == "download" and item.file_path is None,  # Drop file… only on a link's download failure
-                  progress.file_note(item, now, snapshot.current)) for n, item in numbered]
+                  progress.file_note(item, now, snapshot.current),
+                  self._offers_processor(item)) for n, item in numbered]
         box.set_header(f"NEEDS YOU {len(shown)}", danger=bool(shown))
         _set_text(self._tabs["needs"], f"NEEDS YOU {len(shown)}")
         _set_property(self._tabs["needs"], "tone", "danger" if shown else "muted")
@@ -1486,7 +2034,7 @@ class MainWindow(QMainWindow):
         box.set_rows([self._needs_row(*each, slot) for each in shown], self._acted)
 
     def _needs_row(self, number: int, id: int, title_text: str, site_text: str, step_tag: str, reason_text: str,
-                   can_drop_file: bool, file_note_text: str, slot: int) -> QFrame:
+                   can_drop_file: bool, file_note_text: str, can_use_processor: bool, slot: int) -> QFrame:
         row = QFrame()
         row.setObjectName("needsRow")
         row.setProperty("rowKey", id)
@@ -1548,8 +2096,14 @@ class MainWindow(QMainWindow):
         clear = _outlined_button("clearButton", "Clear")
         clear.setAccessibleName(f"Clear number {number}")
         clear.clicked.connect(lambda _checked=False, id=id: self._clear(id))
-        for each in (retry, drop, clear):
-            buttons.addWidget(each)
+        use = None
+        if can_use_processor:  # made only for a row that offers it, so no other row gains a hidden button
+            use = _outlined_button("useProcessorButton", "Use the processor instead")
+            use.setAccessibleName(f"Use the processor instead for number {number}")
+            use.clicked.connect(lambda _checked=False, id=id: self._use_processor(id))
+        for each in (retry, use, drop, clear):
+            if each is not None:
+                buttons.addWidget(each)
         buttons.addStretch(1)
         right.addLayout(buttons)
         layout.addLayout(right, 1)
@@ -1566,8 +2120,9 @@ class MainWindow(QMainWindow):
             new = {tag for n in notes for tag in n.tags} - known
             if new:
                 self._tags = sorted(known | new)
-        shown = [(n.rel, n.title, progress.site_name(n.platform), tuple(n.tags), progress.age_text(now - n.filed_at))
-                 for n in notes]
+        # ``filing_id`` and ``captions`` are the row's own names for the subtitles kept (Task 24, the caption store's half).
+        shown = [(n.rel, n.title, progress.site_name(n.platform), tuple(n.tags), progress.age_text(now - n.filed_at),
+                  n.folder, getattr(n, "filing_id", None), getattr(n, "captions", None)) for n in notes]
         box = self._filed
         box.set_header(f"FILED TODAY {len(shown)}")
         _set_text(self._tabs["filed"], f"FILED {len(shown)}")
@@ -1576,7 +2131,8 @@ class MainWindow(QMainWindow):
         box.signature = shown
         box.set_rows([self._filed_row(*each) for each in shown])
 
-    def _filed_row(self, rel: str, title_text: str, site: str, tags: tuple[str, ...], age: str) -> QFrame:
+    def _filed_row(self, rel: str, title_text: str, site: str, tags: tuple[str, ...], age: str,
+                   folder: str | None = None, filing_id: int | None = None, captions: str | None = None) -> QFrame:
         row = QFrame()
         row.setObjectName("filedRow")
         row.setProperty("rowKey", rel)
@@ -1603,8 +2159,23 @@ class MainWindow(QMainWindow):
         open_note.setAccessibleName(f"Open note: {title_text}")
         if self._repo is None:
             open_note.hide()  # nothing to open it in (and never ``setVisible(True)`` before it has a parent)
-        open_note.clicked.connect(lambda _checked=False, rel=rel: self._open_filed_note(rel))
-        layout.addWidget(open_note, 0, Qt.AlignmentFlag.AlignVCenter)
+        elif folder is not None and folder != self._repo_key:
+            open_note.setEnabled(False)  # filed in a folder that is not the transcripts folder now: its path means nothing here
+            open_note.setToolTip(OTHER_FOLDER_TIP)
+        open_note.clicked.connect(lambda _checked=False, rel=rel, folder=folder: self._open_filed_note(rel, folder))
+        # Read beside Open note: the main button, first, in a plain folder. Off, with the same words, for a row filed in
+        # another transcripts folder.
+        read = _outlined_button("readNoteButton", "Read", accent=self._folder_mode)
+        read.setAccessibleName(f"Read: {title_text}")
+        if self._repo is None:
+            read.hide()
+        elif folder is not None and folder != self._repo_key:
+            read.setEnabled(False)
+            read.setToolTip(OTHER_FOLDER_TIP)
+        read.clicked.connect(lambda _checked=False, rel=rel, folder=folder, fid=filing_id, kept=captions:
+                             self._read_filed_note(rel, folder, fid, kept))
+        for each in ((read, open_note) if self._folder_mode else (open_note, read)):
+            layout.addWidget(each, 0, Qt.AlignmentFlag.AlignVCenter)
         return row
 
     # ---- the tray, the close question and quitting (Task 9) --------------------------------------------------
@@ -1640,7 +2211,7 @@ class MainWindow(QMainWindow):
         snapshot = self._line.snapshot()
         blocked = self._blocked
         tray.set_state(tray_state(snapshot, blocked), status_line(snapshot, self._box.get(), blocked))
-        events = self._watcher.update(snapshot, blocked, self._box.backup().state, self._clock(), self._wall(),
+        events = self._watcher.update(snapshot, blocked, self._backup_state().state, self._clock(), self._wall(),
                                       stuck)
         for event in events:
             if self._notifier.should_notify(event, self._window_active()):
@@ -1661,9 +2232,11 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def open_at(self, target: str) -> None:
-        """A click on a notification: the window, at the part that needs you when ``target`` is ``"needs"``
+        """A click on a notification: the window, with the board in front (a note being read is closed first, for any target:
+        what the notice promised is on the board, not behind it), at the part that needs you when ``target`` is ``"needs"``
         (the NEEDS YOU tab when narrow; the Needs you list scrolled to its top when wide)."""
         self._surface()
+        self._close_read()
         if target == "needs":
             if self._narrow:
                 self._select_tab("needs")

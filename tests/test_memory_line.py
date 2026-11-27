@@ -65,6 +65,25 @@ def test_next_marks_in_progress_and_counts_the_attempt(line):
     assert ln.snapshot().current.id == item.id and ln.snapshot().waiting == []
 
 
+def test_next_only_takes_the_named_waiting_row_and_leaves_the_others(line):
+    """The command's ``run`` files the links it was given and nothing else that waits in the line (Task 17)."""
+    ln = line; ln.add("https://a", ""); ln.add("https://b", ""); ln.add("https://c", "")
+    waiting = ln.snapshot().waiting
+    taken = ln.next(only=waiting[1].id)
+    assert (taken.url, taken.state, taken.attempts) == ("https://b", "in_progress", 1)
+    assert [i.url for i in ln.snapshot().waiting] == ["https://a", "https://c"]  # the others kept their places
+    assert ln.next(only=waiting[1].id) is None  # it is no longer waiting
+    assert ln.next(only=987654) is None  # no such row
+    assert ln.next().url == "https://a"  # and the plain call still takes the first
+
+
+def test_next_only_refuses_a_row_that_is_not_waiting(line):
+    ln = line; ln.add("https://a", "")
+    first = ln.next()
+    ln.fail(first.id, "download", "x")
+    assert ln.next(only=first.id) is None and ln.snapshot().failed[0].id == first.id
+
+
 def test_a_link_in_progress_counts_as_already_in_the_line(line):
     ln = line; ln.add("https://a", ""); ln.next()
     assert ln.add("https://a", "") == "already in the line"
@@ -456,3 +475,54 @@ def test_retry_with_again_marks_it_and_plain_retry_does_not(line):
     assert line.retry(a.id, again=True) is True
     assert line.retry(b.id) is True
     assert [(i.url, i.again) for i in line.snapshot().waiting] == [("https://a", 1), ("https://b", 0)]
+
+
+# ---- fix round (finding 14): a failed row records what failed and on which device --------------------------------------
+
+def engine_failed(ln, url, device="gpu"):
+    ln.add(url, "")
+    item = ln.next()
+    ln.fail(item.id, "transcribe", "The speech engine could not be used.", "engine", device)
+    return item
+
+
+def test_a_failure_carries_its_kind_and_the_device_it_was_tried_on(line):
+    engine_failed(line, "https://a", "cpu")
+    failed_item(line, "https://b")  # a failure told with only a step and a message has neither
+    a, b = line.snapshot().failed
+    assert (a.failure, a.attempted_device) == ("engine", "cpu")
+    assert (b.failure, b.attempted_device) == ("", "")
+    line.add("https://c", "")
+    assert (line.snapshot().waiting[0].failure, line.snapshot().waiting[0].attempted_device) == ("", "")
+
+
+def test_a_row_put_back_in_the_line_loses_them_whichever_way_it_goes_back(line):
+    first = engine_failed(line, "https://a")
+    engine_failed(line, "https://b")
+    engine_failed(line, "https://c")
+    assert line.retry(first.id) is True
+    assert line.add("https://b", "", again=True) == "added"  # a failed match goes back marked again
+    assert line.retry_failed() == 1  # the last one
+    waiting = {i.url: i for i in line.snapshot().waiting}
+    assert set(waiting) == {"https://a", "https://b", "https://c"}
+    assert all((i.failure, i.attempted_device) == ("", "") for i in waiting.values())
+
+
+def test_every_new_failure_replaces_the_last_one(line):
+    item = engine_failed(line, "https://a", "gpu")
+    line.retry(item.id)
+    again = line.next()
+    line.fail(again.id, "check", "some other trouble")  # the next attempt fails for another reason
+    [failed] = line.snapshot().failed
+    assert (failed.failure, failed.attempted_device, failed.step) == ("", "", "check")
+    line.retry(again.id)
+    line.next()
+    line.fail(again.id, "transcribe", "x", "engine", "cpu")
+    [failed] = line.snapshot().failed
+    assert (failed.failure, failed.attempted_device) == ("engine", "cpu")
+
+
+def test_a_cleared_row_takes_them_with_it(line):
+    item = engine_failed(line, "https://a")
+    assert line.clear(item.id).failure == "engine"
+    assert line.snapshot().failed == []

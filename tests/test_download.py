@@ -365,9 +365,11 @@ def test_download_stall_fails_with_message(tools, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_YTDLP_PROGRESS", "1024,2048")
     counts: list[int] = []
     started = time.monotonic()
-    assert failure(lambda: download(tools, URL, tmp_path, INFO, on_bytes=counts.append, stall_seconds=0.5,
+    # 3 s, not less: the limit also covers the fake yt-dlp's Python starting, which takes seconds on a cold start
+    # under load (this test failed that way on 2026-11-20 and passed alone).
+    assert failure(lambda: download(tools, URL, tmp_path, INFO, on_bytes=counts.append, stall_seconds=3,
                                     tick=0.05, kill_wait=5)) == ("download", STALL)
-    assert time.monotonic() - started < 15
+    assert time.monotonic() - started < 20
     assert counts == [1024, 2048]
     assert (tmp_path / "ytdlp-download.err").is_file()  # what yt-dlp said on stderr is kept for diagnosis
 
@@ -376,10 +378,12 @@ def test_long_conversion_after_download_not_stopped(tools, tmp_path, monkeypatch
     # No byte lines after the download is done, and the file grows for much longer than the limit.
     monkeypatch.setenv("FAKE_YTDLP_MODE", "convert")
     monkeypatch.setenv("FAKE_YTDLP_PROGRESS", "1000,2000")
+    monkeypatch.setenv("FAKE_YTDLP_CONVERT_STEPS", "45")  # 4.5 s of growth, past the 3 s limit
     counts: list[int] = []
     started = time.monotonic()
-    path = download(tools, URL, tmp_path, INFO, on_bytes=counts.append, stall_seconds=0.8, tick=0.05, kill_wait=5)
-    assert time.monotonic() - started > 0.8  # it ran past the limit, so the growth really held it off
+    # 3 s, not less: the limit also covers the fake yt-dlp's Python starting, seconds on a cold start under load.
+    path = download(tools, URL, tmp_path, INFO, on_bytes=counts.append, stall_seconds=3, tick=0.05, kill_wait=5)
+    assert time.monotonic() - started > 3  # it ran past the limit, so the growth really held it off
     assert path == tmp_path / "youtube-abc123.mp3" and path.stat().st_size > len(b"audio")
     assert counts == [1000, 2000]
 

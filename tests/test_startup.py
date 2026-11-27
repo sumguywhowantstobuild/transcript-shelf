@@ -1,30 +1,36 @@
 """The start checks: which programs are found, and what the tool then tells the person."""
 
 import json
+import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from study_transcriber import engine_setup, resources
 from study_transcriber.settings import Settings
-from study_transcriber.startup import check_tools, tools_from
+from study_transcriber.startup import check_tools, programs_found, tools_from
 
 FOUND = {
     "ffmpeg": r"C:\ff\ffmpeg.exe",
     "ffprobe": r"C:\ff\ffprobe.exe",
     "deno": r"C:\deno\deno.exe",
 }
-ENGINE_FILES = {"python/python.exe": b"exe", "libs/cublas64_12.dll": b"dll", "model/model.bin": b"model"}
+ENGINE_FILES = {"python/python.exe": b"exe", "libs/cublas64_12.dll": b"dll", "libs/cublasLt64_12.dll": b"dll2",
+                "model/model.bin": b"model"}
 
 
-def make_engine(folder: Path) -> None:
-    """A whole engine folder as the setup leaves it (small fake files and their manifest)."""
-    for rel, data in ENGINE_FILES.items():
+def make_engine(folder: Path, device: str = "gpu", legacy: bool = False) -> None:
+    """A whole engine folder as the setup leaves it (small fake files and their manifest): the graphics card's, the
+    processor's (no cuBLAS), or the legacy one of the first install (version 1, no device field)."""
+    files = {rel: data for rel, data in ENGINE_FILES.items() if device == "gpu" or not rel.startswith("libs/")}
+    for rel, data in files.items():
         (folder / rel).parent.mkdir(parents=True, exist_ok=True)
         (folder / rel).write_bytes(data)
-    manifest = {"setup_version": engine_setup.SETUP_VERSION,
-                "files": [{"path": rel, "size": len(data)} for rel, data in ENGINE_FILES.items()]}
+    listed = [{"path": rel, "size": len(data)} for rel, data in files.items()]
+    manifest = ({"setup_version": 1, "files": listed} if legacy
+                else {"setup_version": engine_setup.SETUP_VERSION, "device": device, "files": listed})
     (folder / engine_setup.MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
 
 
@@ -67,11 +73,12 @@ def test_startup_blocks_without_engine_python(tmp_path):
     (settings.engine / "python" / "python.exe").unlink()
     report = check_tools(settings, which_without())
     assert report.blocking == ["The speech engine is incomplete. Run the engine setup again."] and report.warnings == []
-    assert report.blocking == [engine_setup.engine_problem(settings.engine)]  # Task 3's message, as it is
+    assert report.blocking == [engine_setup.engine_problem(settings.engine, "gpu")]  # Task 3's message, as it is
 
 
 @pytest.mark.parametrize("damage, message", [
     (lambda e: (e / "libs" / "cublas64_12.dll").unlink(), "The speech engine is incomplete. Run the engine setup again."),
+    (lambda e: (e / "libs" / "cublasLt64_12.dll").unlink(), "The speech engine is incomplete. Run the engine setup again."),
     (lambda e: (e / "model" / "model.bin").write_bytes(b"longer than it was"),
      "The speech engine is incomplete. Run the engine setup again."),
     (lambda e: (e / engine_setup.MANIFEST).unlink(), "The speech engine is not set up. Run the engine setup."),
@@ -138,3 +145,137 @@ def test_tools_from_runs_the_helper_with_the_engines_own_isolated_python(tmp_pat
 
 def test_tools_from_keeps_a_usable_ffprobe_name_when_it_is_not_found(tmp_path):
     assert tools_from(make_settings(tmp_path), which_without("ffprobe")).ffprobe == ["ffprobe"]
+
+
+# ---- the Settings screen's list of programs found (Task 13) --------------------------------------------------------
+
+def test_programs_found_lists_each_program_and_where_it_is(tmp_path):
+    settings = make_settings(tmp_path)
+    found = programs_found(settings, lambda name: FOUND.get(name) or (r"C:\git\git.exe" if name == "git" else None))
+    assert [(p.name, p.optional) for p in found] == [
+        ("FFmpeg", False), ("FFprobe", False), ("yt-dlp", False), ("Git", False), ("Deno", True),
+        ("Speech engine", False)]
+    where = {p.name: p.where for p in found}
+    assert where == {"FFmpeg": FOUND["ffmpeg"], "FFprobe": FOUND["ffprobe"], "yt-dlp": str(settings.ytdlp),
+                     "Git": r"C:\git\git.exe", "Deno": FOUND["deno"], "Speech engine": str(settings.engine)}
+
+
+def test_programs_found_says_what_is_missing_without_touching_anything(tmp_path):
+    settings = make_settings(tmp_path)
+    settings.ytdlp.unlink()
+    (settings.engine / engine_setup.MANIFEST).unlink()
+    found = {p.name: p.where for p in programs_found(settings, which_without("ffmpeg", "deno", "git"))}
+    assert found["FFmpeg"] is None and found["Deno"] is None and found["Git"] is None
+    assert found["yt-dlp"] is None and found["Speech engine"] is None
+    assert found["FFprobe"] == FOUND["ffprobe"]
+    assert not settings.ytdlp.exists()
+
+
+def test_programs_found_agrees_with_the_start_check(tmp_path):
+    settings = make_settings(tmp_path)
+    which = which_without("ffprobe")
+    missing = {p.name for p in programs_found(settings, which) if p.where is None and not p.optional}
+    assert missing == {"FFprobe", "Git"} and len(check_tools(settings, which).blocking) == 1  # Git is not a start check
+
+
+# ---- Task 22, half 1: Git is only a library's need ---------------------------------------------------------------------
+
+def test_git_is_optional_in_folder_mode_and_says_why(tmp_path):
+    from dataclasses import replace
+
+    settings = replace(make_settings(tmp_path), keep_as="folder")
+    found = {p.name: p for p in programs_found(settings, which_without("git"))}
+    assert found["Git"].optional is True and found["Git"].where is None
+    assert found["Git"].note == "needed for a study library"
+    assert all(p.note == "" for name, p in found.items() if name != "Git")  # no other program has a reason attached
+    present = {p.name: p for p in programs_found(settings, lambda name: r"C:\git\git.exe" if name == "git" else FOUND.get(name))}
+    assert present["Git"].where == r"C:\git\git.exe" and present["Git"].optional is True
+
+
+def test_git_stays_required_in_a_library_and_has_no_note(tmp_path):
+    found = {p.name: p for p in programs_found(make_settings(tmp_path), which_without("git"))}
+    assert found["Git"].optional is False and found["Git"].note == ""
+
+
+# ---- Task 22, half 2: the engine is checked for the device the settings name ---------------------------------------------
+
+def test_a_legacy_engine_with_the_default_device_passes_the_start_check(tmp_path):
+    """Ariel's installed engine (version 1, no device field) and no ENGINE_DEVICE line: nothing changes for it."""
+    settings = make_settings(tmp_path)
+    make_engine(settings.engine, legacy=True)
+    assert settings.engine_device == "gpu"
+    assert check_tools(settings, which_without()).blocking == []
+    assert {p.name: p.where for p in programs_found(settings, which_without())}["Speech engine"] == str(settings.engine)
+
+
+def test_a_processor_engine_passes_when_the_settings_say_processor(tmp_path):
+    settings = replace(make_settings(tmp_path), engine_device="cpu")
+    shutil.rmtree(settings.engine)  # the graphics card's engine make_settings made goes
+    make_engine(settings.engine, "cpu")
+    assert check_tools(settings, which_without()).blocking == []
+    assert {p.name: p.where for p in programs_found(settings, which_without())}["Speech engine"] == str(settings.engine)
+
+
+@pytest.mark.parametrize("have, setting, words", [
+    ("gpu", "cpu", "set up for the graphics card, but the settings use the processor"),
+    ("cpu", "gpu", "set up for the processor, but the settings use the graphics card"),
+])
+def test_an_engine_for_the_other_device_blocks_in_plain_words(tmp_path, have, setting, words):
+    settings = replace(make_settings(tmp_path), engine_device=setting)
+    shutil.rmtree(settings.engine)
+    make_engine(settings.engine, have)
+    [problem] = check_tools(settings, which_without()).blocking
+    assert words in problem and problem == engine_setup.engine_problem(settings.engine, setting)
+    assert {p.name: p.where for p in programs_found(settings, which_without())}["Speech engine"] is None  # not found for this device
+
+
+def test_the_start_check_never_asks_for_git_in_either_mode(tmp_path):
+    from dataclasses import replace
+
+    asked = []
+
+    def which(name):
+        asked.append(name)
+        return FOUND.get(name)
+
+    settings = make_settings(tmp_path)
+    for each in (settings, replace(settings, keep_as="folder")):
+        assert check_tools(each, which).blocking == []
+    assert "git" not in asked  # the repo check, not the tool check, is what a library needs git for
+
+
+def test_the_start_checks_refresh_the_search_path_once_before_they_look(tmp_path):
+    events = []
+
+    def which(name):
+        events.append(f"which {name}")
+        return FOUND.get(name)
+
+    check_tools(make_settings(tmp_path), which, refresh=lambda: events.append("refresh") or [])
+    assert events.count("refresh") == 1 and events[0] == "refresh"  # first, so every look after it sees what it added
+    assert any(event.startswith("which") for event in events)
+
+
+def test_the_start_checks_and_the_setup_screen_use_the_real_search_path_refresh_by_default():
+    import inspect
+
+    from study_transcriber import search_path, setup_screen
+
+    assert inspect.signature(check_tools).parameters["refresh"].default is search_path.refresh
+    assert inspect.signature(setup_screen.SetupScreen).parameters["refresh_path"].default is search_path.refresh
+    # the Settings list of programs looks at the path as it is: it runs on the background thread, which never refreshes it
+    assert "refresh" not in inspect.signature(programs_found).parameters
+
+
+def test_a_program_added_to_the_saved_path_after_the_start_is_found_by_the_next_check(tmp_path):
+    settings = make_settings(tmp_path)
+    installed = []  # an install made while the tool was open: it shows up in the search path only at the refresh
+
+    def which(name):
+        return FOUND.get(name) if installed or name not in ("ffmpeg", "ffprobe", "deno") else None
+
+    before = check_tools(settings, which, refresh=lambda: [])
+    assert before.blocking == ["FFmpeg is not installed.", "FFprobe is not installed."] and before.warnings
+    after = check_tools(settings, which, refresh=lambda: installed.append("added") or ["C:\\ff"])
+    assert after.blocking == [] and after.warnings == []
+

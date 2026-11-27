@@ -1,6 +1,7 @@
 """What happened since the window was last opened, and the notices with their fixes: pure functions, no window."""
 
 import time
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -162,6 +163,28 @@ def test_backup_states_become_notices():
     assert "TRANSCRIPTS_REMOTE" in address.text and address.steps
 
 
+def test_a_public_or_not_github_backup_is_a_notice_that_says_why_and_offers_no_try_now():
+    """Nothing is pushed to a public repository or an address that is not GitHub. The answer is kept until the tool
+    starts again, so Try now would not change it: the steps end with opening Transcriber again."""
+    public = notices.backup_notice(BackupState("needs_you", notes=2, reason="public"), REPO)
+    assert (public.level, public.key, public.title) == ("WARN", "backup", "Backup off")
+    assert public.text == "2 notes wait. The backup repository is public, so nothing is sent to it."
+    assert not public.fix and not public.fix_label and public.stacked
+    assert "private" in public.steps[0] and public.steps[-1] == "Close Transcriber and open it again."
+    other = notices.backup_notice(BackupState("needs_you", reason="not_github"), REPO)
+    assert other.text == "The backup address is not a GitHub repository, so nothing is sent."
+    assert "https://github.com/owner/name" in other.steps[0] and not other.fix
+    assert notices.backup_chip(BackupState("needs_you", notes=2, reason="public")) == (
+        "dot", "Backup pending: 2", "Backup pending: 2 notes wait")
+
+
+def test_a_backup_that_could_not_be_shown_private_is_pending_with_its_own_words():
+    unknown = notices.backup_notice(BackupState("pending", notes=1, reason="unknown"), REPO)
+    assert unknown == Notice("WARN", "backup", "1 note waits. Can't tell yet whether the backup repository is private, "
+                             "so nothing is sent; trying again after the next batch.", "Try now", "backup_now",
+                             title="Backup pending")
+
+
 def test_backup_paused_during_merge():
     merge = notices.backup_notice(BackupState("paused", reason="merge"), REPO)
     assert (merge.level, merge.key, merge.title) == ("WARN", "backup", "Backup paused")
@@ -187,6 +210,19 @@ def test_a_run_that_could_not_be_stopped_is_recognised_by_its_own_words():
     assert notices.is_unstoppable(f"{captions.UNSTOPPABLE_MESSAGE} The audio is kept for a retry.")
     assert notices.is_unstoppable(download.UNSTOPPABLE_MESSAGE)
     assert not notices.is_unstoppable("No new data for 5 minutes, so the download was stopped.")
+
+
+def test_an_engine_for_the_other_device_is_a_notice_that_says_which_and_how_to_switch():
+    words = ("The speech engine is set up for the processor, but the settings use the graphics card. Switch it in "
+             "Settings, or run the engine setup again.")
+    [notice] = notices.startup_notices(None, [words], [], [])
+    assert notice.key == "check:engine:device" and notice.level == "ERROR"
+    assert (notice.title, notice.text) == ("The speech engine is for the other device", words)  # its own words, whole
+    assert any("Settings" in step and "switch" in step for step in notice.steps)
+    assert (notice.fix, notice.fix_label) == ("check_again", "Check again")
+    # every other speech engine problem keeps the setup notice
+    [plain] = notices.startup_notices(None, ["The speech engine is incomplete. Run the engine setup again."], [], [])
+    assert plain.key == "check:engine" and plain.title == "The speech engine needs setting up"
 
 
 def test_start_up_problems_have_titles_steps_and_check_again(tmp_path):
@@ -298,3 +334,146 @@ def test_the_hand_notice_keys_are_recognised_as_the_hand_ones():
     assert notices.is_hand_key("hand_deleted") and notices.is_hand_key("deleted_list")
     assert notices.is_hand_key("hand_changed:youtube/a.md")
     assert not any(notices.is_hand_key(k) for k in ("backup", "stuck", "info:0", "check:ffmpeg", "hand_changedx"))
+
+
+def test_a_drive_without_hard_links_is_a_titled_notice_with_a_fix():
+    from study_transcriber.repo import NO_HARD_LINKS
+
+    (found,) = notices.startup_notices(None, [NO_HARD_LINKS], [], [])
+    assert found.title == "The transcripts folder can't be used" and found.text == NO_HARD_LINKS
+    assert (found.fix, found.other) == ("check_again", "open_settings") and found.steps
+    assert any("main drive" in step for step in found.steps)
+
+
+def test_a_backup_count_that_could_not_be_read_is_a_notice_in_its_own_words():
+    """Task 22 fix round, finding 24: not "Can't reach GitHub", and not silence (the board must not say Backed up)."""
+    found = notices.backup_notice(BackupState("pending", 0, "count"), REPO)
+    assert found is not None and found.level == "WARN" and (found.fix_label, found.fix) == ("Try now", "backup_now")
+    assert "GitHub" not in found.text and "read" in found.text
+    assert notices.backup_chip(BackupState("pending", 0, "count")) == ("dot", "Backup pending", "Backup pending")
+
+
+# ---- the phone inbox's notices and the key reminder (Task 14) -------------------------------------------------------------
+
+@pytest.mark.parametrize("problem, text", [
+    ("offline", "Phone inbox: can't reach GitHub. Trying again in 5 minutes."),
+    ("refused", "Phone inbox: the laptop key was refused. Make a new one (setup guide, renewing keys)."),
+    ("unreachable", "Phone inbox: the key can't reach owner/inbox. Check the inbox name in settings and the key's "
+                    "permission."),
+    ("busy", "Phone inbox: GitHub isn't answering. Trying again in 5 minutes."),
+])
+def test_each_phone_problem_has_its_words_and_a_check_now_button(problem, text):
+    found = notices.phone_notice(problem, "owner/inbox")
+    assert found.text == text and found.key == "phone" and found.level == "WARN"
+    assert (found.fix_label, found.fix) == ("Check now", "check_inbox")
+    assert not found.stacked  # a one-line row, like the other one-button notices
+
+
+def test_the_inbox_name_in_a_phone_notice_is_plain_text_and_only_that_one_notice_has_it():
+    found = notices.phone_notice("unreachable", "owner/in.box_1")
+    assert "owner/in.box_1" in found.text
+    for problem in ("offline", "refused", "busy"):
+        assert "owner" not in notices.phone_notice(problem, "owner/in.box_1").text
+
+
+def test_a_phone_problem_this_does_not_know_is_refused():  # (the list of them: offline refused unreachable busy public cant_close)
+    with pytest.raises(ValueError):
+        notices.phone_notice("whatever", "owner/inbox")
+
+
+def test_a_public_inbox_and_a_key_that_cannot_close_have_their_words():
+    public = notices.phone_notice("public", "owner/inbox")
+    assert public.text == "Phone inbox: owner/inbox is public, so nothing is collected from it. Make it private on GitHub."
+    assert (public.level, public.key, public.fix_label, public.fix) == ("WARN", "phone", "Check now", "check_inbox")
+    cant = notices.phone_notice("cant_close", "owner/inbox")
+    assert cant.text == ("Phone inbox: shares were picked up, but GitHub wouldn't close them. Give the laptop key Issues: "
+                         "Read and write.")
+    assert (cant.key, cant.fix) == ("phone", "check_inbox") and "owner" not in cant.text
+
+
+@pytest.mark.parametrize("items, text", [
+    ([(900, 12)], "Phone inbox: item #12 has no link; close it on GitHub"),
+    ([(901, 5), (900, 3)], "Phone inbox: items #3 and #5 have no link; close them on GitHub"),  # ascending by number
+    ([(900, 8), (901, 3), (902, 5)], "Phone inbox: items #3, #5 and #8 have no link; close them on GitHub"),
+    ([(n, n) for n in (9, 3, 5, 8)], "Phone inbox: items #3, #5, #8 and 1 more have no link; close them on GitHub"),
+    ([(n, n) for n in range(10, 15)], "Phone inbox: items #10, #11, #12 and 2 more have no link; close them on GitHub"),
+    ([(n, n) for n in range(1, 201)], "Phone inbox: items #1, #2, #3 and 197 more have no link; close them on GitHub"),
+])
+def test_items_with_no_link_are_one_notice_with_numbers_only(items, text):
+    found = notices.no_link_notice(items)
+    assert found.text == text and found.key == "phone:nolink" and found.level == "INFO"
+    assert (found.fix_label, found.fix) == ("Dismiss", "dismiss") and not found.stacked
+    assert all(notices.is_phone_key(k) for k in ("phone", "phone:nolink"))
+    assert not any(notices.is_phone_key(k) for k in ("backup", "keys", "phonex", "phone:", "phone:nolink:7", "info:0"))
+
+
+def test_no_items_no_notice_words():
+    with pytest.raises(ValueError):
+        notices.no_link_notice([])
+    with pytest.raises(ValueError):
+        notices.outsider_notice([])
+
+
+@pytest.mark.parametrize("items, text", [
+    ([(900, 12)], "Phone inbox: item #12 wasn't made by you; it was left open. Close it on GitHub."),
+    ([(901, 5), (900, 3)], "Phone inbox: items #3 and #5 weren't made by you; they were left open. Close them on GitHub."),
+    ([(900, 8), (901, 3), (902, 5)],
+     "Phone inbox: items #3, #5 and #8 weren't made by you; they were left open. Close them on GitHub."),
+    ([(n, n) for n in (9, 3, 5, 8)],
+     "Phone inbox: items #3, #5, #8 and 1 more weren't made by you; they were left open. Close them on GitHub."),
+    ([(n, n) for n in range(1, 201)],
+     "Phone inbox: items #1, #2, #3 and 197 more weren't made by you; they were left open. Close them on GitHub."),
+])
+def test_items_not_made_by_you_are_one_notice_with_numbers_only(items, text):
+    found = notices.outsider_notice(items)
+    assert found.text == text and found.key == "phone:outsider" and found.level == "WARN"
+    assert (found.fix_label, found.fix) == ("Dismiss", "dismiss") and not found.stacked
+    assert notices.is_phone_key("phone:outsider") and not notices.is_phone_key("phone:outsider:7")
+
+
+def at(year, month, day, hour=12, minute=0):
+    return time.mktime((year, month, day, hour, minute, 0, 0, 0, -1))
+
+
+EXPIRY = date(2026, 12, 9)
+
+
+@pytest.mark.parametrize("now, words, level", [
+    (at(2026, 11, 24), "Your phone and laptop keys expire on 9 December 2026, in 15 days. Renew both.", None),  # too early
+    (at(2026, 11, 25), "Your phone and laptop keys expire on 9 December 2026, in 14 days. Renew both.", "INFO"),
+    (at(2026, 12, 7), "Your phone and laptop keys expire on 9 December 2026, in 2 days. Renew both.", "INFO"),
+    (at(2026, 12, 8), "Your phone and laptop keys expire on 9 December 2026, in 1 day. Renew both.", "INFO"),
+    (at(2026, 12, 9, 0, 1), "Your phone and laptop keys expire on 9 December 2026, today. Renew both.", "WARN"),
+    (at(2026, 12, 9, 23, 59), "Your phone and laptop keys expire on 9 December 2026, today. Renew both.", "WARN"),
+    (at(2026, 12, 10, 0, 1), "Your phone and laptop keys expired on 9 December 2026. Renew both.", "WARN"),
+    (at(2027, 3, 1), "Your phone and laptop keys expired on 9 December 2026. Renew both.", "WARN"),
+])
+def test_reminder_from_14_days(now, words, level):
+    found = notices.key_reminder_notice(EXPIRY, now)
+    if level is None:
+        assert found is None
+        return
+    assert found.text == words and found.level == level and found.key == "keys"
+    assert (found.fix_label, found.fix) == ("Renew…", "renew_keys")
+    assert not found.stacked
+
+
+def test_the_reminders_day_count_follows_the_local_calendar_across_midnight():
+    """The same twelve minutes either side of midnight: the count drops by one day when the local date changes, and not
+    before (whole local days, not 24-hour spans)."""
+    before = notices.key_reminder_notice(EXPIRY, at(2026, 12, 7, 23, 56))
+    after = notices.key_reminder_notice(EXPIRY, at(2026, 12, 8, 0, 4))
+    assert "in 2 days" in before.text and "in 1 day." in after.text
+    late = notices.key_reminder_notice(EXPIRY, at(2026, 12, 8, 23, 59))
+    assert "in 1 day." in late.text and "today" in notices.key_reminder_notice(EXPIRY, at(2026, 12, 9, 0, 1)).text
+
+
+@pytest.mark.parametrize("day, said", [(date(2026, 1, 1), "1 January 2026"), (date(2026, 3, 9), "9 March 2026"),
+                                       (date(2027, 12, 31), "31 December 2027"), (date(2026, 9, 30), "30 September 2026")])
+def test_the_date_is_day_month_name_year_in_english(day, said):
+    found = notices.key_reminder_notice(day, at(day.year, day.month, day.day))
+    assert f"on {said}," in found.text
+
+
+def test_no_reminder_when_there_is_no_date():
+    assert notices.key_reminder_notice(None, at(2026, 12, 9)) is None

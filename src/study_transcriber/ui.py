@@ -4,11 +4,15 @@
 import html
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QAbstractButton, QLabel, QLineEdit
+from PySide6.QtWidgets import QAbstractButton, QLabel, QLineEdit, QTextEdit
 
 
-def plain(widget: QLabel | QLineEdit | QAbstractButton, text: str) -> None:
-    """Set ``text`` on a label (as plain text, whatever format it had), a field or a button."""
+def plain(widget: QLabel | QLineEdit | QAbstractButton | QTextEdit, text: str) -> None:
+    """Set ``text`` on a label (as plain text, whatever format it had), a field, a button or the Read panel's text view
+    (which ``setPlainText`` fills with the characters, never reading them as markup)."""
+    if isinstance(widget, QTextEdit):
+        widget.setPlainText(text)
+        return
     if isinstance(widget, QLabel):
         widget.setTextFormat(Qt.TextFormat.PlainText)
     widget.setText(text)

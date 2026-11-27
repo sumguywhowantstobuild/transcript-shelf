@@ -1,0 +1,3 @@
+# The scaffold is copied byte for byte into people's transcripts folders, and a later version compares against it,
+# so its files keep the same bytes on every checkout and every build.
+src/study_transcriber/scaffold/* -text

@@ -208,6 +208,7 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_ENGINE_ORDER_LOG", str(log))
     monkeypatch.setenv("HF_HUB_OFFLINE", "0")  # so the helper's own setting is what the test sees
     monkeypatch.setenv("ORT_DISABLE_TELEMETRY", "0")
+    monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", "gpu")  # the tool sets it on every run; a test changes it where it matters
     work = tmp_path / "engine-folder"
     work.mkdir()
     monkeypatch.chdir(work)
@@ -284,8 +285,10 @@ def test_helper_writes_part_then_renames(engine, monkeypatch):
         spying.setattr(os, "replace", spy_replace)
         spying.setattr(engine_helper, "progress_line", spy_progress)
         assert engine.run() == 0
-    [(src, dst, text_then, existed)] = replaced
-    assert (src.name, dst.name) == ("captions.srt.part", "captions.srt") and existed is False
+    assert [(src.name, dst.name) for src, dst, _, _ in replaced] == [
+        ("subtitles.srt.part", "subtitles.srt"), ("captions.srt.part", "captions.srt")]  # the short lines go first
+    src, dst, text_then, existed = replaced[1]
+    assert existed is False
     final = (engine.out_dir / "captions.srt").read_bytes().decode("utf-8")
     assert final == text_then and not (engine.out_dir / "captions.srt.part").exists()
     assert not final.startswith("﻿") and "\r" not in final
@@ -314,6 +317,7 @@ def test_helper_with_no_speech_leaves_an_empty_captions_file_and_prints_nothing(
     monkeypatch.setenv("FAKE_ENGINE_SEGMENTS", "[]")
     assert engine.run() == 0
     assert (engine.out_dir / "captions.srt").read_bytes() == b"" and capsys.readouterr().out == ""
+    assert not (engine.out_dir / "subtitles.srt").exists()  # nothing was said, so there are no short lines to write
 
 
 def test_helper_skips_an_empty_segment_and_numbers_the_rest_in_order(engine, monkeypatch, capsys):
@@ -367,7 +371,7 @@ def test_helper_gives_the_engine_the_settings_buzz_passed_and_no_others(engine, 
     assert model == {"device": "cuda", "compute_type": "default", "cpu_threads": 8}
     [options] = engine.calls("transcribe ")
     assert options == {"samples": 16000, "temperature": 0, "initial_prompt": "Claude Code.", "language": None,
-                       "no_speech_threshold": 0.4, "task": "transcribe", "word_timestamps": False}
+                       "no_speech_threshold": 0.4, "task": "transcribe", "word_timestamps": True}  # the one new setting
     assert engine.events().index("BatchedInferencePipeline") < engine.events().index(
         next(e for e in engine.events() if e.startswith("transcribe ")))
 
@@ -471,8 +475,11 @@ runpy.run_path(helper, run_name="__main__")
 """
 
 
-def run_helper(*args, fail=None):
+def run_helper(*args, fail=None, device="gpu"):
     env = {**os.environ}
+    env.pop("STUDY_TRANSCRIBER_DEVICE", None)
+    if device is not None:
+        env["STUDY_TRANSCRIBER_DEVICE"] = device
     if fail:
         env["FAKE_ENGINE_FAIL"] = fail
     return subprocess.run([sys.executable, "-I", "-c", LAUNCHER, str(MODULES), str(HELPER), *args],
@@ -491,3 +498,354 @@ def test_a_real_self_check_process_exits_30_on_an_engine_failure():
 def test_a_real_process_with_wrong_arguments_exits_2():
     result = run_helper("only-one")
     assert result.returncode == 2 and result.stderr.startswith("usage:")
+
+
+# -- the device (Task 22): the tool sets STUDY_TRANSCRIBER_DEVICE on every run ------------------------------------
+
+
+@pytest.mark.parametrize("value", [None, "", "GPU", "Cpu", "cuda", "tpu", "gpu ", " cpu", "gpu,cpu", "cpu\n", "0"])
+@pytest.mark.parametrize("argv", [None, ["--self-check"]], ids=["transcribe", "self-check"])
+def test_helper_device_from_environment_unset_exits_2(engine, monkeypatch, capsys, value, argv):
+    if value is None:
+        monkeypatch.delenv("STUDY_TRANSCRIBER_DEVICE")
+    else:
+        monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", value)
+    assert engine.run(argv) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.startswith("usage:") and captured.err.count("\n") == 1
+    assert engine.events() == []  # nothing of the engine was imported, no model loaded, no audio decoded
+    assert not (engine.out_dir / "captions.srt.part").exists() and not (engine.out_dir / "captions.srt").exists()
+
+
+@pytest.mark.parametrize("value", [None, "", "tpu", "GPU"])
+def test_a_real_process_without_a_valid_device_exits_2(value):
+    for args in (("--self-check",), ("talk.mp3", "out", "Claude Code.")):
+        result = run_helper(*args, device=value)
+        assert result.returncode == 2 and result.stderr.startswith("usage:"), args
+
+
+@pytest.mark.parametrize("cpus, threads", [(16, 8), (8, 4), (2, 1), (1, 1), (None, 1)])
+def test_helper_cpu_loads_int8_on_processor(engine, monkeypatch, cpus, threads):
+    """The processor's engine: ``device="cpu"``, ``compute_type="int8"``, half the processors, the same batched pipeline.
+    The engine is the fake one: only what the helper asks of it is looked at."""
+    monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", "cpu")
+    monkeypatch.setattr(os, "cpu_count", lambda: cpus)
+    assert engine.run() == 0
+    [model] = engine.calls("WhisperModel ")
+    assert Path(model.pop("path")) == Path.cwd() / "model"
+    assert model == {"device": "cpu", "compute_type": "int8", "cpu_threads": threads}
+    events = engine.events()
+    assert events.index("BatchedInferencePipeline") < events.index(next(e for e in events if e.startswith("transcribe ")))
+    [options] = engine.calls("transcribe ")
+    assert options == {"samples": 16000, "temperature": 0, "initial_prompt": "Claude Code.", "language": None,
+                       "no_speech_threshold": 0.4, "task": "transcribe", "word_timestamps": True}
+    assert (engine.out_dir / "captions.srt").is_file()
+
+
+def test_the_self_check_loads_the_model_on_the_device_the_tool_names(engine, monkeypatch):
+    monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", "cpu")
+    assert engine.run(["--self-check"]) == 0
+    assert engine.calls("WhisperModel ")[0]["device"] == "cpu" and engine.calls("WhisperModel ")[0]["compute_type"] == "int8"
+    assert "encode" in engine.events()  # the same real encode of one block, on the processor
+
+
+def test_the_graphics_card_loads_exactly_as_before(engine):
+    assert engine.run() == 0
+    [model] = engine.calls("WhisperModel ")
+    model.pop("path")
+    assert model["device"] == "cuda" and model["compute_type"] == "default" and set(model) == {
+        "device", "compute_type", "cpu_threads"}
+
+
+def test_a_failure_on_the_processor_is_still_exit_30_before_the_first_caption(engine, monkeypatch):
+    monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", "cpu")
+    monkeypatch.setenv("FAKE_ENGINE_FAIL", "model_load")
+    assert engine.run() == 30
+
+
+def test_dash_leading_word_list_still_accepted(engine, monkeypatch):
+    """The argument list is unchanged by the device variable: a word list that starts with a dash is words, not an option."""
+    for device in ("gpu", "cpu"):
+        monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", device)
+        assert parse_args(["a.mp3", "out", "-x"]).word_list == "-x"
+        for leftover in list(engine.out_dir.glob("*")):  # a second run in a folder that holds the first's files is refused
+            leftover.unlink()
+        assert engine.run(["talk.mp3", str(engine.out_dir), "--self-check"]) == 0
+        assert engine.calls("transcribe ")[-1]["initial_prompt"] == "--self-check"
+    assert parse_args(["--self-check"]).self_check is True
+    with pytest.raises(SystemExit):
+        parse_args(["a.mp3", "--out", "x"])  # the audio and the out folder are still never option-shaped
+
+
+# -- the short lines (design 2026-11-26, section 1): subtitles.srt beside captions.srt -----------------------------
+
+
+# Three captions with their words, the way the real engine gives them (a leading space on each word).
+THREE = [
+    [0.0, 4.0, "Hello and welcome.", [[0.0, 1.0, " Hello"], [1.0, 2.0, " and"], [2.0, 4.0, " welcome."]]],
+    [4.0, 9.5, "Today we use Claude Code.", [[4.0, 5.0, " Today"], [5.0, 5.5, " we"], [5.5, 6.0, " use"],
+                                             [6.0, 7.0, " Claude"], [7.0, 9.5, " Code."]]],
+    [10.0, 12.0, "Third one.", [[10.0, 11.0, " Third"], [11.0, 12.0, " one."]]],
+]
+LONG_THREE = "".join(srt_block(number, start, end, text) for number, (start, end, text, _) in enumerate(THREE, 1))
+SHORT_THREE = ("1\n00:00:00,000 --> 00:00:04,000\nHello and welcome.\n\n"
+               "2\n00:00:04,000 --> 00:00:09,916\nToday we use Claude Code.\n\n"  # 84 ms before the third starts
+               "3\n00:00:10,000 --> 00:00:12,500\nThird one.\n\n")  # half a second after its last word, in 20 s of audio
+
+
+def with_words(monkeypatch, segments=THREE):
+    monkeypatch.setenv("FAKE_ENGINE_SEGMENTS", json.dumps(segments))
+
+
+def only_the_long_captions(engine, capsys, segments=THREE):
+    """Exit 0 and the long captions are there whole, no short lines, one progress line per caption."""
+    assert (engine.out_dir / "captions.srt").read_bytes().decode("utf-8") == "".join(
+        srt_block(number, start, end, text) for number, (start, end, text, *_) in enumerate(segments, 1))
+    assert not (engine.out_dir / "subtitles.srt").exists()
+    assert len(capsys.readouterr().out.splitlines()) == len(segments)
+
+
+def test_helper_writes_both_files_and_renames_the_short_lines_first(engine, monkeypatch):
+    with_words(monkeypatch)
+    real_replace, seen = os.replace, []
+
+    def spy(src, dst):
+        seen.append((Path(src).name, Path(dst).name, Path(src).read_bytes().decode("utf-8"),
+                     (engine.out_dir / "subtitles.srt").exists(), (engine.out_dir / "captions.srt").exists()))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy)
+    assert engine.run() == 0
+    assert [(a, b) for a, b, *_ in seen] == [("subtitles.srt.part", "subtitles.srt"),
+                                             ("captions.srt.part", "captions.srt")]
+    assert seen[0][3:] == (False, False) and seen[1][3:] == (True, False)  # the short lines are in place first
+    assert seen[0][2] == SHORT_THREE and seen[1][2] == LONG_THREE
+    short = (engine.out_dir / "subtitles.srt").read_bytes()
+    assert short.decode("utf-8") == SHORT_THREE and not short.startswith(b"\xef\xbb\xbf") and b"\r" not in short
+    assert (engine.out_dir / "captions.srt").read_bytes().decode("utf-8") == LONG_THREE
+    assert sorted(path.name for path in engine.out_dir.iterdir()) == ["captions.srt", "subtitles.srt"]  # no .part left
+    assert [cue.text for cue in parse_srt(short.decode("utf-8"))] == [text for _, _, text, _ in THREE]
+
+
+def test_helper_writes_short_lines_from_the_engines_words_in_the_default_run(engine):
+    assert engine.run() == 0  # the fake's default captions, with words split evenly out of their text
+    cues = parse_srt((engine.out_dir / "subtitles.srt").read_text(encoding="utf-8"))
+    assert [cue.text for cue in cues] == ["Hello and welcome.", "Today we use Claude Code to build a small tool."]
+
+
+def test_helper_asks_the_engine_for_word_times(engine):
+    assert engine.run() == 0
+    assert engine.calls("transcribe ")[0]["word_timestamps"] is True  # without it the fake (like the engine) gives no words
+
+
+def test_the_language_the_engine_detected_sets_the_line_limit(engine, monkeypatch):
+    words = [[0.0, 0.5, "あいうえおかきくけこさしす"], [0.5, 1.0, "せそたちつてとなにぬねのは"]]
+    monkeypatch.setenv("FAKE_ENGINE_SEGMENTS", json.dumps([[0.0, 1.0, "あいうえおかきくけこさしすせそたちつてとなにぬねのは", words]]))
+    monkeypatch.setenv("FAKE_ENGINE_LANGUAGE", "ja")
+    assert engine.run() == 0
+    assert (engine.out_dir / "subtitles.srt").read_text(encoding="utf-8").splitlines()[2:4] == [
+        "あいうえおかきくけこさしす", "せそたちつてとなにぬねのは"]  # two lines of 13, no space between
+
+
+def test_a_failure_collecting_the_words_of_one_caption_between_two_good_ones_keeps_the_long_captions(engine, monkeypatch,
+                                                                                                    capsys):
+    with_words(monkeypatch)
+    monkeypatch.setenv("FAKE_ENGINE_WORDS_FAIL", "2")
+    assert engine.run() == 0
+    only_the_long_captions(engine, capsys)
+    assert not list(engine.out_dir.glob("*.part"))
+
+
+def test_a_caption_the_engine_gave_no_words_for_keeps_the_long_captions(engine, monkeypatch, capsys):
+    segments = [THREE[0], [*THREE[1][:3], None], THREE[2]]
+    with_words(monkeypatch, segments)
+    assert engine.run() == 0
+    only_the_long_captions(engine, capsys, segments)
+
+
+def test_words_that_do_not_join_to_the_captions_text_keep_the_long_captions(engine, monkeypatch, capsys):
+    segments = [THREE[0], [4.0, 9.5, "Today we use Claude Code.", [[4.0, 9.5, " Something else."]]], THREE[2]]
+    with_words(monkeypatch, segments)
+    assert engine.run() == 0  # the builder's own check refuses the whole file
+    only_the_long_captions(engine, capsys, segments)
+    assert not list(engine.out_dir.glob("*.part"))
+
+
+def test_a_failure_building_the_short_lines_keeps_the_long_captions(engine, monkeypatch, capsys):
+    with_words(monkeypatch)
+
+    def broken(captions, language, audio_end):
+        raise RuntimeError("the builder broke")
+
+    monkeypatch.setattr(engine_helper, "short_lines", broken)
+    assert engine.run() == 0
+    only_the_long_captions(engine, capsys)
+    assert not list(engine.out_dir.glob("*.part"))
+
+
+def test_a_failure_writing_the_short_lines_keeps_the_long_captions_and_removes_the_part(engine, monkeypatch, capsys):
+    with_words(monkeypatch)
+
+    def broken(number, start_ms, end_ms, lines):
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(engine_helper, "short_block", broken)
+    assert engine.run() == 0
+    only_the_long_captions(engine, capsys)
+    assert not list(engine.out_dir.glob("*.part"))
+
+
+def test_a_failure_renaming_the_short_lines_keeps_the_long_captions_and_removes_the_part(engine, monkeypatch, capsys):
+    with_words(monkeypatch)
+    real_replace = os.replace
+
+    def replace(src, dst):
+        if Path(dst).name == "subtitles.srt":
+            raise OSError("another program holds it")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    assert engine.run() == 0
+    only_the_long_captions(engine, capsys)
+    assert not list(engine.out_dir.glob("*.part"))
+
+
+class Unclosable:
+    """The short lines' file, which writes but whose close fails (after it has really closed, as a full disk would
+    when the last bytes cannot be flushed)."""
+
+    def __init__(self, handle):
+        self.handle = handle
+
+    def write(self, text):
+        return self.handle.write(text)
+
+    def flush(self):
+        self.handle.flush()
+
+    def close(self):
+        self.handle.close()
+        raise OSError("the close failed")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        self.close()
+
+
+def unclosable_short_part(monkeypatch):
+    real_open = open
+
+    def opened(file, *args, **kwargs):
+        handle = real_open(file, *args, **kwargs)
+        return Unclosable(handle) if Path(file).name == "subtitles.srt.part" else handle
+
+    monkeypatch.setattr(engine_helper, "open", opened, raising=False)
+
+
+def test_a_failure_closing_the_short_lines_keeps_the_long_captions_and_removes_the_part(engine, monkeypatch, capsys):
+    with_words(monkeypatch)
+    unclosable_short_part(monkeypatch)
+    assert engine.run() == 0
+    only_the_long_captions(engine, capsys)
+    assert not list(engine.out_dir.glob("*.part"))
+
+
+def test_a_part_that_can_neither_be_closed_nor_removed_is_left_and_the_run_still_succeeds(engine, monkeypatch, capsys):
+    with_words(monkeypatch)
+    unclosable_short_part(monkeypatch)
+    real_remove = os.remove
+
+    def remove(path, *args, **kwargs):
+        if Path(path).name == "subtitles.srt.part":
+            raise PermissionError("in use")
+        real_remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "remove", remove)
+    assert engine.run() == 0
+    only_the_long_captions(engine, capsys)  # the tool never reads a .part file, so one left behind is ignored
+    assert [path.name for path in engine.out_dir.glob("*.part")] in ([], ["subtitles.srt.part"])
+
+
+def test_a_failed_short_lines_run_leaves_the_same_long_captions_as_a_good_one(engine, monkeypatch):
+    with_words(monkeypatch)
+    assert engine.run() == 0
+    good = (engine.out_dir / "captions.srt").read_bytes()
+    for leftover in list(engine.out_dir.glob("*")):
+        leftover.unlink()
+    monkeypatch.setenv("FAKE_ENGINE_WORDS_FAIL", "1")
+    assert engine.run() == 0
+    assert (engine.out_dir / "captions.srt").read_bytes() == good
+
+
+@pytest.mark.parametrize("name", ["captions.srt", "subtitles.srt", "captions.srt.part", "subtitles.srt.part"])
+def test_a_direct_run_is_refused_when_an_output_name_is_already_in_the_folder(engine, capsys, name):
+    engine.out_dir.mkdir(exist_ok=True)
+    (engine.out_dir / name).write_bytes(b"older run")
+    assert engine.run() == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.startswith("usage:") and captured.err.count("\n") == 1
+    assert engine.events() == []  # nothing of the engine was imported, no model loaded, no audio decoded
+    assert [path.name for path in engine.out_dir.iterdir()] == [name]
+    assert (engine.out_dir / name).read_bytes() == b"older run"
+
+
+def test_a_direct_run_is_not_refused_for_other_files_such_as_the_tools_engine_err(engine, monkeypatch):
+    with_words(monkeypatch)
+    engine.out_dir.mkdir(exist_ok=True)
+    (engine.out_dir / "engine.err").write_bytes(b"the tool's own file")
+    assert engine.run() == 0
+    assert (engine.out_dir / "engine.err").read_bytes() == b"the tool's own file"
+    assert (engine.out_dir / "captions.srt").is_file() and (engine.out_dir / "subtitles.srt").is_file()
+
+
+@pytest.mark.parametrize("name", ["captions.srt", "subtitles.srt", "captions.srt.part", "subtitles.srt.part"])
+def test_a_real_process_is_refused_with_exit_2_when_an_output_name_is_already_there(tmp_path, name):
+    (tmp_path / name).write_bytes(b"older run")
+    result = run_helper("talk.mp3", str(tmp_path), "Claude Code.")
+    assert result.returncode == 2 and result.stderr.startswith("usage:") and result.stderr.count("\n") == 1
+    assert [path.name for path in tmp_path.iterdir()] == [name]
+
+
+class BrokenStderr:
+    """A standard error that cannot be written (the tool's ``engine.err`` on a full disk)."""
+
+    def write(self, text):
+        raise OSError("no space left on device")
+
+    def flush(self):
+        raise OSError("no space left on device")
+
+
+def test_a_failing_diagnostic_write_never_turns_a_subtitle_failure_into_a_failed_run(engine, monkeypatch, capsys):
+    with_words(monkeypatch)
+
+    def broken(captions, language, audio_end):
+        raise RuntimeError("the builder broke")
+
+    monkeypatch.setattr(engine_helper, "short_lines", broken)
+    monkeypatch.setattr(sys, "stderr", BrokenStderr())  # the subtitle failure and its diagnostic fail together
+    assert engine.run() == 0
+    only_the_long_captions(engine, capsys)
+    assert not list(engine.out_dir.glob("*.part"))
+
+
+def test_a_failing_diagnostic_write_never_turns_a_word_collection_failure_into_a_failed_run(engine, monkeypatch, capsys):
+    with_words(monkeypatch)
+    monkeypatch.setenv("FAKE_ENGINE_WORDS_FAIL", "2")
+    monkeypatch.setattr(sys, "stderr", BrokenStderr())
+    assert engine.run() == 0
+    only_the_long_captions(engine, capsys)
+
+
+def test_a_real_timing_rejection_by_the_final_check_keeps_the_long_captions(engine, monkeypatch, capsys):
+    # two captions that overlap in time, with words that join to their texts: only the final check can refuse them
+    overlapping = [
+        [0.0, 3.0, "Hello there.", [[0.0, 1.0, " Hello"], [1.0, 3.0, " there."]]],
+        [2.0, 5.0, "And more.", [[2.0, 3.0, " And"], [3.0, 5.0, " more."]]],
+    ]
+    with_words(monkeypatch, overlapping)
+    assert engine.run() == 0
+    only_the_long_captions(engine, capsys, overlapping)
+    assert not list(engine.out_dir.glob("*.part"))

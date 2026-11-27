@@ -36,6 +36,7 @@ class Progress:
     of: float | None = None  # the audio's length (seconds) as the engine reports it
     route: str = "video"  # "post": a written X post (the chips Get post, File); "file": a video file from the disk
     #                       (the chips Transcribe, File); a link ending clears it with the rest
+    device: str | None = None  # "gpu" or "cpu": the device the engine step runs on (set on the transcribe step only)
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,9 @@ class Reply:
     note: Path | None = None  # set: the reply line shows an "Open note" button that opens this path
     again: tuple[str, str] | None = None  # (url, topic): the reply line shows "File it anyway", which adds them again
     again_file: str | None = None  # with ``again``, for a refused dropped file: File it anyway adds this file again
+    # With ``note``: what the row says about the subtitles kept for this filing (the ``Outcome``'s own), for the reply's Read.
+    filing_id: int | None = None  # the ``links`` row id; names the kept captions file
+    captions: str | None = None  # "short", "kept", "failed" or "none"; None when the outcome does not say
 
 
 @dataclass(frozen=True)
@@ -64,8 +68,10 @@ CHIPS_FOR = {"video": CHIPS, "post": ("GET POST", "FILE"), "file": ("TRANSCRIBE"
 POST_DETAIL = "Text as given by X's embed; may be cut short."
 FILE_DETAILS = "looking up the link's details"  # a file with a link: the site is asked about the link first
 IDLE = "Idle."
+IDLE_PHONE = "Idle. New shares from your phone start on their own."  # the window's, while a phone route exists
 IDLE_BLOCKED = "Waiting for the problem above to be fixed."
 
+_ON_DEVICE = {"gpu": "the graphics card", "cpu": "the processor"}
 _SITES = {"tiktok": "TikTok", "youtube": "YouTube", "facebook": "Facebook", "instagram": "Instagram", "x": "X"}
 _OTHER_SITE = "Other site"
 
@@ -95,6 +101,16 @@ class ProgressBox:
         self._stuck = False
         self._hand_changes: HandChanges | None = None
         self._deleted_list_problem = False
+        self._device: str | None = None
+
+    def set_device(self, device: str) -> None:
+        """The device the running link's engine step will use (``gpu`` or ``cpu``), said by the worker as the link starts."""
+        with self._lock:
+            self._device = device
+
+    def device(self) -> str | None:
+        with self._lock:
+            return self._device
 
     def set_hand_changes(self, changes: HandChanges) -> None:
         """The notes a person deleted or changed by hand, as the worker last found them. A scan that could not ask git
@@ -209,7 +225,8 @@ def step_reporter(box: ProgressBox, clock: Callable[[], float] = time.monotonic)
         else:
             route = "post" if step == "details" or (before is not None and before.route == "post") else "video"
         same = before is not None and before.route == route and _chip(before.step, route) == _chip(step, route)
-        box.set(Progress(step, before.started if same else clock(), seconds, route=route))
+        device = box.device() if step == "transcribe" else None  # only the engine step runs on a device
+        box.set(Progress(step, before.started if same else clock(), seconds, route=route, device=device))
     return report
 
 
@@ -232,14 +249,16 @@ def finished_reporter(box: ProgressBox, today: Callable[[], date] = date.today) 
         if outcome is None:
             return
         site = site_name(outcome.platform)
+        # ``filing_id`` and ``captions`` are the outcome's own names for the subtitles kept (Task 24, the caption store's half).
+        kept = {"filing_id": getattr(outcome, "filing_id", None), "captions": getattr(outcome, "captions", None)}
         if outcome.kind == "filed":
-            box.reply(Reply("ok", f"Filed: {outcome.title} ({site})", outcome.note))
+            box.reply(Reply("ok", f"Filed: {outcome.title} ({site})", outcome.note, **kept))
         elif outcome.kind == "deleted" and outcome.deleted_on is not None:
             when = deleted_on_words(outcome.deleted_on, today())
             box.reply(Reply("plain", f"You deleted this on {when}: {outcome.title} ({site}).",
                             again=(outcome.url, outcome.topic), again_file=outcome.file_path))
         else:
-            box.reply(Reply("plain", f"Already filed: {outcome.title} ({site})", outcome.note))
+            box.reply(Reply("plain", f"Already filed: {outcome.title} ({site})", outcome.note, **kept))
     return finished
 
 
@@ -288,7 +307,10 @@ def now_view(progress: Progress | None, info: tuple[str, str], now: float, block
     chip = _chip(progress.step, progress.route)
     chips = CHIPS_FOR.get(progress.route, CHIPS)
     title, site = info
-    elapsed = f"{chips[chip].lower()} · {clock_text(now - progress.started)}"
+    name = chips[chip].lower()
+    if progress.step == "transcribe" and progress.device in _ON_DEVICE:
+        name += f" on {_ON_DEVICE[progress.device]}"  # the engine step names where it runs, for the whole step
+    elapsed = f"{name} · {clock_text(now - progress.started)}"
     fraction: float | None = None
     percent = ""
     if progress.route == "post":
@@ -362,11 +384,13 @@ def _number_reply(command: Command, line: Line, typed: "Board | None", now: "Boa
 
 
 def add_reply(text: str, line: Line, blocked: bool, running_title: str,
-              board: "Board | None" = None, drawn: "Board | None" = None) -> tuple[Reply | None, str | None]:
+              board: "Board | None" = None, drawn: "Board | None" = None, *,
+              source: str = "paste") -> tuple[Reply | None, str | None]:
     """The add box's Enter or Add: act on the text and say what happened. Returns the reply and an action
     (``"quit"`` or None). A link is added even while a start-up problem blocks the worker: it is kept. ``board`` is
     the one the person was looking at when they began to type; typed numbers are read against it. ``drawn`` is the
-    board on screen now: a number that means another link there is refused (see ``_number_reply``)."""
+    board on screen now: a number that means another link there is refused (see ``_number_reply``). ``source`` is the
+    new row's ``source`` (the command says ``command``; the paste bar's is ``paste``)."""
     parsed = parse_line(text)
     if parsed is None:
         return Reply("plain", EMPTY_BOX), None
@@ -385,7 +409,7 @@ def add_reply(text: str, line: Line, blocked: bool, running_title: str,
     assert isinstance(parsed, Entry)
     if parsed.file is not None:
         return _add_file(parsed, line, blocked), None
-    result = line.add(parsed.url, parsed.topic, again=parsed.again)
+    result = line.add(parsed.url, parsed.topic, source=source, again=parsed.again)
     if result == "added":
         number = _place(line, parsed.url)
         if blocked:
@@ -489,7 +513,9 @@ def site_for(item) -> str:
 
 def row_sub(item) -> str:
     """The line under a waiting row's title. A link: its site, then its tags when the topic has any, with
-    ``filed again on purpose`` after the site when it was added marked again. A file: ``<Site> link · your file``, or
+    ``filed again on purpose`` after the site when it was added marked again, ``from your phone`` when it came from
+    the phone's inbox and ``from a command`` when the command added it (a pasted link has no word of its own; a command's
+    link marked again says both). A file: ``<Site> link · your file``, or
     ``no link, filed under other · your file`` with no link; the tags follow."""
     tags = tags_from_text(item.topic)
     after = f" · {', '.join(tags)}" if tags else ""
@@ -498,9 +524,13 @@ def row_sub(item) -> str:
             return "no link, filed under other · your file" + after
         site = site_for(item)
         return ("Link" if site == _OTHER_SITE else f"{site} link") + " · your file" + after
-    if getattr(item, "again", 0):
-        return site_for(item) + " · filed again on purpose" + after
-    return site_for(item) + after
+    source = getattr(item, "source", "")
+    if source == "phone":  # shared from the phone's inbox; a pasted link has no word of its own
+        return site_for(item) + " · from your phone" + after
+    again = " · filed again on purpose" if getattr(item, "again", 0) else ""
+    if source == "command":  # added by ``transcriber add``
+        return site_for(item) + " · from a command" + again + after
+    return site_for(item) + again + after
 
 
 def file_note(failed_item, board_: "Board", running) -> str:

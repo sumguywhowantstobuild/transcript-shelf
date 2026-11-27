@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 
+import pid_guard
 import pytest
 
 from study_transcriber import proc
@@ -36,6 +37,9 @@ _kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
 
 
 def open_process(pid: int):
+    """Only for a process known to be running now (its number just came from it, and it is waiting): the handle then
+    holds that very process. A number read later from a file goes through ``pid_guard`` instead, since Windows may have
+    given it to another process by then."""
     return _kernel32.OpenProcess(_SYNCHRONIZE | _PROCESS_TERMINATE, 0, pid)
 
 
@@ -91,12 +95,13 @@ def test_run_timeout_kills_and_reports():
 def test_run_timeout_kills_a_child_that_holds_the_output_pipes(tmp_path):
     pid_file = tmp_path / "pid"
     started = time.monotonic()
-    result = run([sys.executable, "-c", HOLDS_PIPES + "time.sleep(30)", str(pid_file)], timeout=1)
+    # START_ROOM: the limit runs from the start, and the child must have started its grandchild before it is reached.
+    result = run([sys.executable, "-c", HOLDS_PIPES + "time.sleep(30)", str(pid_file)], timeout=START_ROOM)
     elapsed = time.monotonic() - started
-    grandchild = open_process(int(pid_file.read_text()))
+    grandchild = pid_guard.open_one(pid_file)
     try:
         assert result.timed_out is True
-        assert elapsed < 4  # a plain subprocess.run would wait the grandchild's 30 s
+        assert elapsed < 12  # the 3 s limit, the tree kill and room for load; a plain subprocess.run would wait 30 s
         assert grandchild is None or wait_until_gone(grandchild, 3)
     finally:
         stop_and_close(grandchild)
@@ -106,14 +111,21 @@ def test_run_timeout_gives_up_on_a_grandchild_that_outlives_its_parent(monkeypat
     monkeypatch.setattr(proc, "_DRAIN_SECONDS", 1)
     pid_file = tmp_path / "pid"
     started = time.monotonic()
-    # The child exits at once; the grandchild keeps the pipes open and is out of reach of the tree kill.
-    result = run([sys.executable, "-c", HOLDS_PIPES, str(pid_file)], timeout=1)
+    # The child exits at once; the grandchild keeps the pipes open and is out of reach of the tree kill. The limit gets
+    # START_ROOM: it runs from the start, and the child must be up and have started its grandchild before it ends.
+    result = run([sys.executable, "-c", HOLDS_PIPES, str(pid_file)], timeout=START_ROOM)
     elapsed = time.monotonic() - started
-    stop_and_close(open_process(int(pid_file.read_text())))
-    assert result.timed_out is True and elapsed < 6
+    stop_and_close(pid_guard.open_one(pid_file))
+    assert result.timed_out is True
+    assert elapsed < 12  # the 3 s limit, the 1 s drain and room for load; waiting for the pipes would take 30 s
 
 
 # -- run_watched: a program that is stopped when it goes quiet ---------------------------------------
+
+# The limit runs from the start, so it also covers the fake program's Python starting up, which takes several
+# seconds on a cold start under load (seen 2026-11-20: these tests failed twice that way and passed alone). A limit
+# meant to be reached after the program's first lines gets this much room.
+START_ROOM = 3.0
 
 
 def watch(tmp_path, *args, on_line=None, stall=1.0, tick=0.05, kill_wait=5.0, python=None, **extra):
@@ -158,16 +170,16 @@ def test_watched_progress_resets_the_limit(tmp_path):
 
 
 def test_watched_silent_child_stopped(tmp_path):
-    result, seen, elapsed = watch(tmp_path, "silent", "2", on_line=lambda line: True, stall=0.5)
+    result, seen, elapsed = watch(tmp_path, "silent", "2", on_line=lambda line: True, stall=START_ROOM)
     assert seen == ["line 1", "line 2"]
     assert result.stalled is True and result.unstoppable is False and result.code is not None
-    assert elapsed < 8
+    assert elapsed < 15
 
 
 def test_watched_rubbish_lines_do_not_count(tmp_path):
-    result, seen, elapsed = watch(tmp_path, "rubbish", on_line=lambda line: False, stall=0.5)
+    result, seen, elapsed = watch(tmp_path, "rubbish", on_line=lambda line: False, stall=START_ROOM)
     assert result.stalled is True and result.unstoppable is False
-    assert len(seen) > 20 and elapsed < 8  # many lines came, and none of them held the limit off
+    assert len(seen) > 20 and elapsed < 15  # many lines came, and none of them held the limit off
 
 
 def test_watched_repeated_value_does_not_count(tmp_path):
@@ -180,9 +192,9 @@ def test_watched_repeated_value_does_not_count(tmp_path):
             return True
         return False
 
-    result, seen, elapsed = watch(tmp_path, "repeat", "7", on_line=only_a_bigger_value, stall=0.5)
+    result, seen, elapsed = watch(tmp_path, "repeat", "7", on_line=only_a_bigger_value, stall=START_ROOM)
     assert result.stalled is True and result.unstoppable is False
-    assert len(seen) > 20 and elapsed < 8  # the same value again and again is not progress
+    assert len(seen) > 20 and elapsed < 15  # the same value again and again is not progress
 
 
 def test_watched_a_flood_faster_than_the_callback_is_stopped_with_bounded_buffering(tmp_path, monkeypatch):
@@ -203,9 +215,9 @@ def test_watched_a_flood_faster_than_the_callback_is_stopped_with_bounded_buffer
         time.sleep(0.001)  # slower than the program prints, so the lines pile up
         return False
 
-    result, seen, elapsed = watch(tmp_path, "flood", on_line=slow, stall=0.5, kill_wait=10)
+    result, seen, elapsed = watch(tmp_path, "flood", on_line=slow, stall=START_ROOM, kill_wait=10)
     assert result.stalled is True and result.unstoppable is False and result.code is not None
-    assert elapsed < 10  # stopped at the limit although it never stopped printing
+    assert elapsed < 20  # stopped at the limit although it never stopped printing
     assert 0 < biggest[0] <= bound  # nothing past the bound was ever held
     assert len(seen) > bound
 
@@ -223,8 +235,9 @@ def test_the_reader_gives_up_a_put_once_the_runner_is_stopping():
 def test_watched_kills_children_too(tmp_path):
     pid_file = tmp_path / "pid"
     # The base interpreter has no launcher, so the grandchild's pid is that of the program itself.
-    result, seen, _ = watch(tmp_path, "tree", str(pid_file), on_line=lambda line: True, stall=0.5, python=str(BASE_PYTHON))
-    grandchild = open_process(int(pid_file.read_text()))
+    result, seen, _ = watch(tmp_path, "tree", str(pid_file), on_line=lambda line: True, stall=START_ROOM,
+                            python=str(BASE_PYTHON))
+    grandchild = pid_guard.open_one(pid_file)
     try:
         assert result.stalled is True and result.unstoppable is False and result.code is not None
         assert grandchild is None or wait_until_gone(grandchild, 3)
@@ -243,10 +256,12 @@ def test_watched_clock_jump_counts_one_tick(tmp_path):
 
 def test_watched_unstoppable_when_child_holds_stdout(tmp_path):
     pid_file = tmp_path / "pid"
-    result, _, elapsed = watch(tmp_path, "orphan", str(pid_file), stall=0.3, kill_wait=0.5, python=str(BASE_PYTHON))
-    stop_and_close(open_process(int(pid_file.read_text())))
+    # START_ROOM: the limit runs from the start, and the program must have started its child before it is reached.
+    result, _, elapsed = watch(tmp_path, "orphan", str(pid_file), stall=START_ROOM, kill_wait=0.5,
+                               python=str(BASE_PYTHON))
+    stop_and_close(pid_guard.open_one(pid_file))
     assert result == proc.WatchedResult(0, True, True)  # the program had exited; its child kept stdout open
-    assert elapsed < 6  # and the runner still came back, within the kill bound plus the limit
+    assert elapsed < 15  # the runner came back: the 3 s limit, the kill wait and room for load, not the child's minute
 
 
 def test_watched_stderr_goes_to_file_and_never_blocks(tmp_path):
@@ -304,7 +319,7 @@ def test_watched_a_failing_on_line_stops_the_program(tmp_path):
 
     with pytest.raises(RuntimeError):
         watch(tmp_path, "tree", str(pid_file), on_line=explode, python=str(BASE_PYTHON))
-    grandchild = open_process(int(pid_file.read_text()))
+    grandchild = pid_guard.open_one(pid_file)
     try:
         assert grandchild is None or wait_until_gone(grandchild, 3)  # nothing is left running
     finally:

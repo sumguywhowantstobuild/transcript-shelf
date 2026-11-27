@@ -125,6 +125,11 @@ class StillWorking:
     """The window was hidden to the tray while links run or wait."""
 
 
+@dataclass(frozen=True)
+class PhoneRefused:
+    """The phone inbox's check has newly turned to "the laptop key was refused" (the one before it was not)."""
+
+
 _SCHEME = re.compile(r"^https?://", re.IGNORECASE | re.ASCII)
 _WHOLE_LINK = re.compile(r"https?://\S*", re.IGNORECASE | re.ASCII)
 _HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,78}[a-z0-9])?", re.ASCII)
@@ -136,6 +141,7 @@ _STUCK_BODY = "Transcribe stopped: no new text for 10 minutes. The audio is kept
 UNSTOPPABLE_BODY = ("A run could not be stopped. Close Transcriber and open it again; if links still fail, restart "
                     "the laptop.")
 _STILL_WORKING_BODY = "Transcriber keeps going in the tray and tells you when all is done."
+_PHONE_REFUSED_BODY = "The laptop key was refused, so shares are not being collected. They are safe on GitHub."
 _TITLE_LIMIT = 60  # Windows shows about 255 characters of a notification
 _REASON_LIMIT = 120
 _STALL_START = captions.STALL_MESSAGE.partition("{")[0]  # "No new text for "
@@ -172,10 +178,10 @@ def _cut(text: str, limit: int) -> str:
 
 
 class Notifier:
-    """Whether a notification is told, and its words. Only these four events are ever told (nothing for a filed link
+    """Whether a notification is told, and its words. Only these five events are ever told (nothing for a filed link
     on its own), and none while the window is in front: the board already shows it."""
 
-    _EVENTS = (Emptied, NewNeed, Stuck, StillWorking)
+    _EVENTS = (Emptied, NewNeed, Stuck, StillWorking, PhoneRefused)
 
     def should_notify(self, event: object, window_active: bool) -> bool:
         return isinstance(event, self._EVENTS) and not window_active
@@ -190,6 +196,8 @@ class Notifier:
             return "A link needs you", UNSTOPPABLE_BODY if event.unstoppable else _STUCK_BODY, "needs"
         if isinstance(event, StillWorking):
             return "Still working", _STILL_WORKING_BODY, "board"
+        if isinstance(event, PhoneRefused):
+            return "Phone inbox", _PHONE_REFUSED_BODY, "needs"
         raise TypeError(f"no words for {event!r}")
 
     @staticmethod
@@ -376,7 +384,7 @@ class TrayIcon(QSystemTrayIcon):
         self.statusAction.setFont(theme.mono(12))
         self.openAction = QAction("Open Transcriber", self._menu)
         self.openAction.setFont(theme.sans(13, QFont.Weight.DemiBold))
-        self.quitAction = QAction("Quit (carries on next time)", self._menu)
+        self.quitAction = QAction("Quit", self._menu)
         self.quitAction.setFont(theme.sans(13))
         for action in (self.statusAction, self.openAction, self.quitAction):
             self._menu.addAction(action)

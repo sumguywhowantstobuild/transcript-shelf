@@ -16,10 +16,22 @@ A video on the deleted list (``deleted.py``) is refused once its details are kno
 filing a note takes its video off the list, and the changed list goes on the outbox beside the note. At start and after
 each batch the worker also looks for notes a person deleted or changed by hand and tells the window; it never stages,
 commits or restores them.
+
+A video or a dropped file also keeps captions for its filing right after the note is written (``captions_store``, named by
+the link row's id): the helper's short lines (``subtitles.srt``) when the store's check accepts them, which records
+``short``, else the engine's own long ``captions.srt``, which records ``kept`` or ``failed``. A copy that fails never fails
+the link. A written X post and a duplicate have none.
+
+In folder mode (``settings.keep_as``) none of the git parts exist: no outbox row is made, nothing is committed or pushed,
+there is no privacy check, no hand-change scan and no deleted-list lookup, and a deleted note's link simply files again.
+The worker makes no git call at all, and a note is written only through ``note_path``. The mode follows ``ctx.live`` when the
+window gave the worker one (Make it a study library tells it when a conversion is done): the next link is filed as a
+library's, and the loop starts the backup it did not have.
 """
 
 import hashlib
 import math
+import os
 import re
 import shutil
 import threading
@@ -29,11 +41,12 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
-from study_transcriber import net
-from study_transcriber.captions import transcribe
-from study_transcriber.checker import check_note, inside
+from study_transcriber import background, net
+from study_transcriber.captions import CAPTIONS_NAME, Cue, EngineUnusable, parse_srt, transcribe
+from study_transcriber.captions_store import keep_captions
+from study_transcriber.checker import check_note
 from study_transcriber.commit import (
-    CHANGED_WHY, BackupState, HandChanges, flush_outbox, hand_changes, is_note_path, push_backup,
+    CHANGED_WHY, BackupState, HandChanges, PrivacyGate, flush_outbox, hand_changes, is_note_path, push_backup,
 )
 from study_transcriber.deleted import FILE as DELETED_LIST
 from study_transcriber.deleted import ListNotUpdated, find_deleted, read_deleted, take_off
@@ -41,19 +54,22 @@ from study_transcriber.download import (
     NoVideo, StepFailed, VideoInfo, check_length, fetch_info, probe_duration, update_ytdlp,
 )
 from study_transcriber.download import download as download_audio
-from study_transcriber.line import FiledNote, Item, Line
+from study_transcriber.gate import WorkerGate
+from study_transcriber.line import ENGINE_FAILURE, FiledNote, Item, Line, folder_key
 from study_transcriber.engine_helper import FORMAT_WHITELIST
 from study_transcriber.linkline import NETWORK_REFUSED, is_network_path, tags_from_text, valid_file_path
 from study_transcriber.links import clean_page_url, platform_for_host
 from study_transcriber.note import note_rel, render_note, render_post_note
+from study_transcriber.notetext import MAX_BYTES
 from study_transcriber.paragraphs import group
 from study_transcriber.proc import Result, run
-from study_transcriber.repo import find_by_url, find_existing, repo_problem, write_new
-from study_transcriber.settings import Settings
+from study_transcriber.repo import find_by_url, find_existing, note_path, repo_problem, write_new
+from study_transcriber.settings import LiveSettings, Settings
 from study_transcriber.startup import Tools
 from study_transcriber.xpost import XPostError, fetch_post, post_title, status_id
 
 _IDLE_SECONDS = 0.2
+SUBTITLES_NAME = "subtitles.srt"  # the helper's short lines, beside ``captions.srt`` (the tool never imports the helper)
 
 
 def _ignore(*args) -> None:
@@ -75,6 +91,10 @@ class Context:
     backup: Callable[[BackupState], None] = _ignore  # the backup's state, each time it changes
     wants_backup: Callable[[], bool] = _never  # the window's "Try now": True once per press, taken when idle
     git: Callable[..., Result] = run  # replaced in tests
+    # The words and the backup address as Settings last saved them (the window writes, the worker reads); None in tests.
+    live: LiveSettings | None = None
+    github: Callable[..., net.Response] = net.github  # the backup's privacy check asks it (replaced in tests)
+    submit: Callable[..., object] = background.submit  # where that check runs: the one background thread
     on_bytes: Callable[[int], None] = _ignore  # bytes the download has fetched so far, each time it grows
     on_progress: Callable[[float, float], None] = _ignore  # how far through the audio the engine is, and its length
     on_info: Callable[[str, str], None] = _ignore  # (title, platform) right after the details, before the duplicate check
@@ -86,6 +106,9 @@ class Context:
     # Notes a person deleted or changed by hand, found at start and after each batch (Task 12).
     on_hand_changes: Callable[[HandChanges], None] = _ignore
     on_deleted_list: Callable[[str | None], None] = _ignore  # why deleted.json cannot be read, or None when it can
+    # The window's hold on the worker (Task 22): while it is paused no link is taken, and it cannot be paused while a link runs.
+    gate: WorkerGate | None = None
+    on_device: Callable[[str], None] = _ignore  # the device ("gpu" or "cpu") the link now starting will transcribe on
 
 
 @dataclass(frozen=True)
@@ -100,12 +123,34 @@ class Outcome:
     topic: str = ""
     deleted_on: date | None = None  # "deleted" only: the day the list says it was deleted
     file_path: str | None = None  # "deleted" only, for a dropped file: the file File it anyway adds again
+    # "filed" only, for a video or a dropped file: the link row's id (its caption file is ``captions\<id>.srt``) and what
+    # became of the copy: "short" (the helper's short lines), "kept" (the long captions) or "failed". A written X post and a duplicate keep the defaults: no id, "none".
+    filing_id: int | None = None
+    captions: str = "none"
+
+
+def _current(ctx: Context) -> Context:
+    """``ctx`` with the word list, the backup address, the device and the way the transcripts are kept that the window last
+    gave the worker (``ctx.live``), when it has any; the rest of the settings are the ones the worker started with."""
+    if ctx.live is None:
+        return ctx
+    words, remote = ctx.live.get()
+    device = ctx.live.device()
+    keep_as = ctx.live.keep_as()
+    settings = ctx.settings
+    if (words == settings.word_list and remote == settings.transcripts_remote and device == settings.engine_device
+            and keep_as == settings.keep_as):
+        return ctx
+    return replace(ctx, settings=replace(settings, word_list=words, transcripts_remote=remote, engine_device=device,
+                                         keep_as=keep_as))
 
 
 def process(item: Item, ctx: Context) -> Outcome:
     """File one link. Raises ``StepFailed`` naming the step that failed; a bug in a step is reported the
     same way, so one bad link never stops the worker."""
     reached = {"step": "download"}
+    ctx = _current(ctx)  # the words saved in Settings since the last link are used by this one
+    ctx.on_device(ctx.settings.engine_device)  # and the device this one will transcribe on; a switch later does not change it
     try:
         return _file(item, ctx, reached)
     except StepFailed:
@@ -149,7 +194,8 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     audio, run_dir, info = _audio(item, ctx, info)
 
     step("transcribe", info.duration_seconds or None)
-    cues = transcribe(tools, settings, audio, run_dir / f"engine-{item.attempts}", on_progress=ctx.on_progress)
+    engine_dir = run_dir / f"engine-{item.attempts}"
+    cues = transcribe(tools, settings, audio, engine_dir, on_progress=ctx.on_progress)
     paragraphs = group(cues)
     today = ctx.today()
     rel = note_rel(info, today)
@@ -157,14 +203,66 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     text = render_note(info, tags, paragraphs, today, item.url, words)
 
     _check_and_write(ctx, step, rel, text)
+    captions = _keep_captions(ctx, item, engine_dir, cues)
     _take_off_the_list(ctx, info.platform, info.video_id, info.title)
-    return Outcome("filed", repo / rel, f"Filed {rel}", info.title, info.platform, tuple(tags))
+    return Outcome("filed", repo / rel, f"Filed {rel}", info.title, info.platform, tuple(tags), filing_id=item.id,
+                   captions=captions)
+
+
+def _same_speech(cues: list[Cue]) -> Callable[[bytes], bool]:
+    """The check the caption store runs on the helper's ``subtitles.srt`` before it is filed (Task 24b, design 2026-11-26
+    section 3): no more than ``MAX_BYTES``, strict UTF-8, accepted by ``parse_srt``, and holding the same speech as the long
+    captions the run already read (``cues``): all the cues' texts joined, with every run of white space removed, are equal.
+    So a short file missing a cue or a cue's words is refused. Anything that goes wrong is a refusal."""
+    wanted = _squeezed(cues)
+
+    def check(data: bytes) -> bool:
+        try:
+            if len(data) > MAX_BYTES:
+                return False
+            return _squeezed(parse_srt(data.decode("utf-8"))) == wanted
+        except Exception:  # not UTF-8, not captions, or a cue-less file: all one answer
+            return False
+
+    return check
+
+
+def _squeezed(cues: list[Cue]) -> str:
+    return "".join("".join(cue.text.split()) for cue in cues)
+
+
+def _keep_captions(ctx: Context, item: Item, engine_dir: Path, cues: list[Cue]) -> str:
+    """Keep this filing's captions, right after its note is written (the row records the result with the note, before the
+    run folder can be removed). The helper's ``subtitles.srt`` is tried first, through the store's check against ``cues``
+    (the long captions this run read): kept, it is ``"short"``. When it is missing, or is refused, or cannot be kept, the
+    engine's own ``captions.srt`` is kept as before: ``"kept"`` or ``"failed"``. Whatever goes wrong here never fails the
+    link: the note is already written and safe."""
+    home = ctx.settings.home
+    try:
+        if os.path.lexists(engine_dir / SUBTITLES_NAME):  # (a link is asked about too: the store refuses it itself)
+            if keep_captions(home, item.id, engine_dir / SUBTITLES_NAME, check=_same_speech(cues)) == "kept":
+                return "short"
+    except Exception:
+        pass
+    try:
+        return keep_captions(home, item.id, engine_dir / CAPTIONS_NAME)
+    except Exception:
+        return "failed"
+
+
+def _in_folder_mode(ctx: Context) -> bool:
+    """Whether the transcripts are kept as a plain folder now: what the window last told the worker (a finished conversion
+    to a library), else what the worker started with."""
+    if ctx.live is not None:
+        return ctx.live.keep_as() == "folder"
+    return getattr(ctx.settings, "keep_as", "library") == "folder"  # (a test may run the loop with no settings at all)
 
 
 def _refused_as_deleted(item: Item, ctx: Context, platform: str, video_id: str, title: str) -> Outcome | None:
     """The link ends here, like a duplicate, when the video is on the deleted list and the link was not marked
-    ``again``. The reply line carries the refusal and its File it anyway button (the design's, not a Needs-you row)."""
-    if item.again:
+    ``again``. The reply line carries the refusal and its File it anyway button (the design's, not a Needs-you row). A
+    folder has no deleted list: a note deleted there is gone, and its link files again."""
+    if item.again or _in_folder_mode(ctx):
         return None
     entry = find_deleted(ctx.settings.transcripts, platform, video_id)
     if entry is None:
@@ -178,7 +276,9 @@ def _take_off_the_list(ctx: Context, platform: str, video_id: str, title: str) -
     """A note was filed, or the video ended as Already filed: its video comes off the deleted list, and the changed
     list goes on the outbox in the same step as the note's own row. Never fails the link: the note is already written
     and safe. A rewrite that fails is said once (the entry stays and is tried again the next time the video is filed);
-    any other trouble here is left unsaid."""
+    any other trouble here is left unsaid. Nothing in a folder: it has no deleted list."""
+    if _in_folder_mode(ctx):
+        return
     try:
         sha = take_off(ctx.settings.transcripts, platform, video_id)
         if sha is not None:
@@ -278,7 +378,8 @@ def _file_from_disk(item: Item, ctx: Context, step: Callable[..., None]) -> Outc
     ctx.line.set_audio(item.id, str(copy))  # recorded only once it has passed: a retry reuses it
     seconds = measured if measured is not None else (info.duration_seconds if info is not None else None)
     step("transcribe", seconds or None)
-    cues = transcribe(tools, settings, copy, run_dir / f"engine-{item.attempts}", on_progress=ctx.on_progress)
+    engine_dir = run_dir / f"engine-{item.attempts}"
+    cues = transcribe(tools, settings, copy, engine_dir, on_progress=ctx.on_progress)
     paragraphs = group(cues)
 
     today = ctx.today()
@@ -291,11 +392,13 @@ def _file_from_disk(item: Item, ctx: Context, step: Callable[..., None]) -> Outc
     text = render_note(made, tags, paragraphs, today, item.url, source_file=None if item.url else source.name,
                        stamp_links=info is not None)
     _check_and_write(ctx, step, rel, text)
+    captions = _keep_captions(ctx, item, engine_dir, cues)
     if info is not None:
         _take_off_the_list(ctx, info.platform, info.video_id, title)
     if item.url:
         _clear_link_rows(ctx.line, item.url)
-    return Outcome("filed", repo / rel, f"Filed {rel}", title, platform, tuple(tags))
+    return Outcome("filed", repo / rel, f"Filed {rel}", title, platform, tuple(tags), filing_id=item.id,
+                   captions=captions)
 
 
 def _file_title(source: Path) -> str:
@@ -412,22 +515,30 @@ def _file_post(item: Item, ctx: Context, step: Callable[..., None], sid: str) ->
 
 def _check_and_write(ctx: Context, step: Callable[..., None], rel: str, text: str) -> None:
     """The check and write steps, the same for a video's note and a written post's: the note is checked as it will be
-    filed, written only inside the repo and never over a file, and put on the outbox in the same step."""
+    filed, written only inside the folder and never over a file, and (in a library) put on the outbox in the same step."""
     repo = ctx.settings.transcripts
+    folder_mode = _in_folder_mode(ctx)
     step("check")
     problems = check_note(rel, text)
     if problems:
         raise StepFailed("check", f"{rel}: {problems[0]}")
 
     step("write")
-    if inside(repo, rel) is None:  # the text check cannot see a folder that is a junction or link out of the repo
-        raise StepFailed("write", f"{rel} would be written outside the transcripts repo, so nothing was written.")
+    # The text check cannot see a folder that is a junction or link. In both modes the write goes through ``note_path``
+    # (no link in the path, a real place inside the folder): the commit step reads the same path the same way, so a note
+    # is never reported as filed that the backup could not take.
+    target = note_path(repo, rel)
+    if target is None:
+        where = "folder" if folder_mode else "repo"
+        raise StepFailed("write", f"{rel} would be written outside the transcripts {where}, so nothing was written.")
     try:
-        write_new(repo / rel, text)
+        write_new(target, text)
     except FileExistsError:
         raise StepFailed("write", f"A note named {rel} already exists, so nothing was written.") from None
     except OSError:
         raise StepFailed("write", f"The note could not be written to {rel}.") from None
+    if folder_mode:
+        return  # no outbox row: nothing in a folder is ever committed
     # In the same step as the write, so a note on disk has its row. (A crash between the two lines leaves one
     # note uncommitted but safe; parked in the design amendment.)
     ctx.line.outbox_add(rel, hashlib.sha256(text.encode("utf-8")).hexdigest())
@@ -490,12 +601,22 @@ def work_one(ctx: Context, finished: Callable[[Outcome | None], None]) -> bool:
     """Take the next link and file it. ``finished`` hears how it ended: the outcome, or None for a failure.
     Returns False when the line was empty, or when the app is quitting (``Context.quitting``): then nothing is
     taken, a link taken in the gap goes straight back, and the end of a link in hand is not recorded at all, so a
-    deliberate quit never leaves a failure behind."""
+    deliberate quit never leaves a failure behind. With ``ctx.gate`` the link is taken through the gate, which says no while
+    the window holds the engine (nothing is taken, as for an empty line) and counts the link as running until it is over."""
     if _is_quitting(ctx):
         return False
-    item = ctx.line.next()
+    gate = ctx.gate
+    item = ctx.line.next() if gate is None else gate.claim(ctx.line.next)
     if item is None:
         return False
+    try:
+        return _work_item(ctx, item, finished)
+    finally:
+        if gate is not None:
+            gate.release()
+
+
+def _work_item(ctx: Context, item: Item, finished: Callable[[Outcome | None], None]) -> bool:
     if _is_quitting(ctx):  # the quit came between the check above and the take: the window put nothing back
         ctx.line.put_back(item.id)
         return False
@@ -504,7 +625,10 @@ def work_one(ctx: Context, finished: Callable[[Outcome | None], None]) -> bool:
     except StepFailed as failure:
         if _is_quitting(ctx):
             return False
-        ctx.line.fail(item.id, failure.step, failure.message)
+        # The row keeps what failed and on which device, in the same write as the failure (the window offers "Use the
+        # processor instead" from it, and a restart does not lose it); any other failure replaces it with nothing.
+        kind, device = (ENGINE_FAILURE, failure.device) if isinstance(failure, EngineUnusable) else ("", "")
+        ctx.line.fail(item.id, failure.step, failure.message, kind, device)
         ctx.on_failed(item.url, failure.step, failure.message)
         finished(None)
     else:
@@ -512,7 +636,9 @@ def work_one(ctx: Context, finished: Callable[[Outcome | None], None]) -> bool:
             return False
         if outcome.kind == "filed" and outcome.note is not None:
             rel = outcome.note.relative_to(ctx.settings.transcripts).as_posix()
-            ctx.line.done(item.id, FiledNote(rel, outcome.title, outcome.platform, outcome.tags, time.time()))
+            ctx.line.done(item.id, FiledNote(rel, outcome.title, outcome.platform, outcome.tags, time.time(),
+                                             folder_key(ctx.settings.transcripts), outcome.filing_id,
+                                             outcome.captions))
         else:
             ctx.line.done(item.id)
         finished(outcome)
@@ -541,11 +667,36 @@ class _Backup:
         self._ctx = ctx
         self._told: dict[str, str | None] = {"commit": None, "push": None, "read": None}
         self._state = BackupState("unknown")
+        # A private or public answer stands for the address until it changes or the tool starts again (this lives as
+        # long as the worker); an unknown one is asked again before the next push.
+        # The check runs on the background thread and the worker never waits for it: it goes on taking links and sends
+        # at its first settle after the answer is in (``retry_due``). The probe runs in the transcripts repo.
+        self._privacy = PrivacyGate(ctx.github, ctx.git, ctx.submit, ctx.settings.transcripts)
+        self._tried_for: object | None = None  # the finished check the last retry was made for
+        live = ctx.live
+        self._seen_changes = live.address_changes() if live is not None else 0  # the address changes this has seen
+
+    def retry_due(self) -> bool:
+        """A privacy check has finished since the last settle, so what it held back can be sent now. Once for each finished
+        check: when the push cannot use the answer (``origin`` is no longer the address that was checked) the check stays
+        unread, and asking again for it every idle moment would run git again and again for nothing."""
+        ticket = self._privacy.finished()
+        if ticket is None or ticket is self._tried_for:
+            return False
+        self._tried_for = ticket
+        return True
 
     def settle(self, at_start: bool = False, asked: bool = False) -> None:
         """Commit what the outbox holds, then push after a commit that worked and once at start. ``asked`` is the
         window's Try now: it pushes like a start does and says how it went."""
-        ctx = self._ctx
+        live = self._ctx.live
+        changes = live.address_changes() if live is not None else 0  # read first: an address saved after is seen at the push
+        ctx = _current(self._ctx)  # the backup address Settings saved last
+        if changes != self._seen_changes:
+            # The address was cleared, set or switched since the last settle (also when it came back to the same text): what
+            # was learned about it (a private verdict, a check still out) is out of date.
+            self._privacy.forget()
+            self._seen_changes = changes
         committed = False
         paused = None
         looked = False  # the repo's state was read this time (an error leaves a pause standing as it was)
@@ -581,7 +732,8 @@ class _Backup:
             self._report(BackupState("pushing", notes))
 
         try:
-            pushed = push_backup(ctx.settings, ctx.git, on_sending=going_out)
+            pushed = push_backup(ctx.settings, ctx.git, on_sending=going_out, privacy=self._privacy,
+                                 still_wanted=(None if live is None else (lambda: live.address_changes() == changes)))
         except Exception as error:
             self._report(before)  # not left saying "Backing up" after a push that never answered
             self._tell("push", f"backup: something unexpected went wrong ({type(error).__name__}). "
@@ -590,7 +742,10 @@ class _Backup:
                 ctx.say(_STILL_WAITS)
             return
         self._tell("push", None)  # pending and needs-you are the window's notice now, not a message
-        self._report(BackupState(_PUSHED.get(pushed.state, "pending"), pushed.notes, pushed.reason))
+        state = _PUSHED.get(pushed.state, "pending")
+        if pushed.state == "pushed" and pushed.ahead:
+            state = "after_line"  # a commit made while the push ran is not on the backup yet: the next batch sends it
+        self._report(BackupState(state, pushed.notes, pushed.reason))
         if asked:
             if pushed.state == "pushed":
                 notes = sending["notes"]
@@ -636,31 +791,44 @@ def worker_loop(ctx: Context, finished: Callable[[Outcome | None], None], sleep=
     outcome, and pushed when that worked. After each of those settles (and the first, at start) the notes a person
     deleted or changed by hand are looked for."""
     update_ytdlp(ctx.tools)
-    backup = _Backup(ctx)
+    # A folder has no backup at all: no commit, push, privacy check, hand-change scan or deleted-list lookup, so no git call.
+    backup = None if _in_folder_mode(ctx) else _Backup(ctx)
     # While the app is going down no commit or push may start: ``work_one`` also answers False for a quit, which is
     # not an empty line, so the quit is looked at right before every settle.
     if _is_quitting(ctx):
         return
-    backup.settle(at_start=True)
-    _scan_hand_changes(ctx)
+    if backup is not None:
+        backup.settle(at_start=True)
+        _scan_hand_changes(ctx)
     busy = False
     while stop is None or not stop.is_set():
         if _is_quitting(ctx):
             return
+        if backup is None and not _in_folder_mode(ctx):
+            # A folder was made a library while the worker ran (Make it a study library): from here the next links are filed as
+            # a library's, so the backup starts, with its first settle and look, as it would have at the start.
+            backup = _Backup(ctx)
+            backup.settle(at_start=True)
+            _scan_hand_changes(ctx)
         if work_one(ctx, finished):
             busy = True
-            try:
-                backup.filed()
-            except Exception:  # only the chip's words: never a reason to stop taking links
-                pass
+            if backup is not None:
+                try:
+                    backup.filed()
+                except Exception:  # only the chip's words: never a reason to stop taking links
+                    pass
             continue
         if _is_quitting(ctx):
             return
         if busy:
             busy = False
-            backup.settle()
-            _scan_hand_changes(ctx)
-        elif ctx.wants_backup():
-            backup.settle(asked=True)
-            _scan_hand_changes(ctx)
+            if backup is not None:
+                backup.settle()
+                _scan_hand_changes(ctx)
+        elif ctx.wants_backup():  # taken either way; in a folder a request has nothing to ask for
+            if backup is not None:
+                backup.settle(asked=True)
+                _scan_hand_changes(ctx)
+        elif backup is not None and backup.retry_due():  # the privacy check came back while links were filed or idle
+            backup.settle(at_start=True)
         sleep(_IDLE_SECONDS)

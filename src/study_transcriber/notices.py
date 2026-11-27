@@ -11,11 +11,14 @@ again without "1" was closed unexpectedly (a crash, a power cut, Task Manager): 
 import math
 import re
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date, datetime
 from pathlib import Path
 
 from study_transcriber.commit import BackupState
 from study_transcriber.progress import is_unstoppable  # noqa: F401  (part of what this module answers)
+from study_transcriber.repo import NO_HARD_LINKS
 
 ERROR_NOTE = "Links you add or share are kept, and start once this is fixed."
 _DENO_NOTE = "Links still run; a YouTube link may fail until Deno is installed."
@@ -29,7 +32,8 @@ _WEEK = 6 * 86400  # within this, a time is named by its weekday; older, by its 
 @dataclass(frozen=True)
 class Notice:
     """One notice. ``fix`` and ``other`` name what their buttons do: "check_again" (the start-up checks again),
-    "backup_now" (the backup's Try now), "dismiss" (take the notice away) or "open_settings" (the settings file).
+    "backup_now" (the backup's Try now), "dismiss" (take the notice away), "open_settings" (the settings file),
+    "check_inbox" (the phone inbox's Check now) or "renew_keys" (the key reminder's Renew…).
     ``steps`` are shown inside the notice by its "How to fix" button. A notice with steps, a muted note or a second
     button is drawn as a box of its own; one with a single button as a one-line row."""
 
@@ -60,7 +64,7 @@ class LastOpen:
 class Since:
     opened_at: float | None
     closed: str
-    from_phone: int | None  # None: no phone route, so no chip (the phone inbox arrives in Task 14)
+    from_phone: int | None  # None: no phone route (no inbox set, or no key stored), so no chip
     filed: int  # notes filed since the last open (this open, for a first one)
     need_you: int  # the links under Needs you now, and the error notices standing
     waiting: int  # the links waiting now
@@ -69,12 +73,13 @@ class Since:
 
 @dataclass(frozen=True)
 class Recheck:
-    """What Check again found: the start-up notices that still stand, whether links are still held back, and the
-    transcripts repo once the settings can be read."""
+    """What Check again found: the start-up notices that still stand, whether links are still held back, the transcripts
+    folder once the settings can be read, and how it is kept (``keep_as``; None while the settings cannot be read)."""
 
     notices: list[Notice]
     blocked: bool
     repo: Path | None
+    keep_as: str | None = None
 
 
 # ---- the last open -------------------------------------------------------------------------------------------------
@@ -104,9 +109,14 @@ def mark_closed_cleanly(line) -> None:
 
 # ---- the counts and their words ------------------------------------------------------------------------------------
 
+def since_start(last: LastOpen) -> float:
+    """The time the heading's counts run from: the last open, or this one for a first open."""
+    return last.at if last.at is not None else last.opened_now
+
+
 def count_since(last: LastOpen, line, waiting: int, failed: int, errors: int, backup: BackupState,
                 from_phone: int | None = None) -> Since:
-    start = last.at if last.at is not None else last.opened_now
+    start = since_start(last)
     return Since(last.at, last.closed, from_phone, line.filed_since(start), failed + errors, waiting, backup)
 
 
@@ -167,7 +177,7 @@ def backup_chip(state: BackupState) -> tuple[str, str, str] | None:
 def narrow_words(since: Since, last: LastOpen, now: float) -> tuple[str, str, str, str]:
     """The narrow window's counts line: the lead (SINCE and the time), the need-you count, the rest, and the
     backup's full sentence ("" when there is none)."""
-    at = last.at if last.at is not None else last.opened_now
+    at = since_start(last)
     lead = f"SINCE {time_words(at, now)}" + (" · closed unexpectedly" if last.closed == "unexpectedly" else "")
     need = f"{since.need_you} need{'s' if since.need_you == 1 else ''} you"
     rest = f"· {since.waiting} waiting"
@@ -185,8 +195,30 @@ def backup_notice(state: BackupState, repo: Path | None) -> Notice | None:
     here = f"Open a terminal in {repo}." if repo is not None else "Open a terminal in the transcripts folder."
     waiting = f"{_wait(state.notes)}. " if state.notes else ""  # no "0 notes wait" when none were counted
     if state.state == "pending":
+        if state.reason == "checking":  # on its way by itself: the worker sends once the answer is in
+            return Notice("INFO", "backup", f"{waiting}Checking that the backup repository is private; nothing is sent "
+                          "until it has been shown to be.", title="Backup pending")
+        if state.reason == "count":  # the repo's history could not be read, so what the backup lacks is not known
+            return Notice("WARN", "backup", "The transcripts repo's history could not be read just now, so the backup's state "
+                          "is not known; trying again after the next batch.", "Try now", "backup_now",
+                          title="Backup pending")
+        if state.reason == "unknown":  # the repository could not be shown to be private, so nothing is sent
+            return Notice("WARN", "backup", f"{waiting}Can't tell yet whether the backup repository is private, so "
+                          "nothing is sent; trying again after the next batch.", "Try now", "backup_now",
+                          title="Backup pending")
         return Notice("WARN", "backup", f"{waiting}Can't reach GitHub; trying again after the next batch.",
                       "Try now", "backup_now", title="Backup pending")
+    if state.state == "needs_you" and state.reason in ("public", "not_github"):
+        # No Try now: the answer is kept until the tool starts again, so the person fixes it, then opens it again.
+        if state.reason == "public":
+            text = f"{waiting}The backup repository is public, so nothing is sent to it."
+            steps = ("Make the repository private on GitHub (its Settings, Danger Zone, Change visibility), or put "
+                     "the address of a private repository in Settings.", "Close Transcriber and open it again.")
+        else:
+            text = f"{waiting}The backup address is not a GitHub repository, so nothing is sent."
+            steps = ("Open Settings and enter it as https://github.com/owner/name or git@github.com:owner/name.git, "
+                     "or leave it empty to turn the backup off.", "Close Transcriber and open it again.")
+        return Notice("WARN", "backup", text, title="Backup off", steps=steps)
     if state.state == "needs_you":
         if state.reason == "no_origin":
             why = "The transcripts repo has no 'origin' to send to."
@@ -255,6 +287,10 @@ def _blocking_notice(message: str, index: int) -> Notice:
                       ("Download yt-dlp.exe from github.com/yt-dlp/yt-dlp/releases.",
                        f"Put it at {where}, or set YTDLP_PATH in settings.env to where it is.", "Press Check again."),
                       other=True)
+    if message.startswith("The speech engine is set up for "):  # an engine for the other device: its words say which
+        return _check("ERROR", "check:engine:device", "The speech engine is for the other device", message,
+                      ("Open Settings (the gear) and, under Speech engine, switch to the device you want.",
+                       "Press Check again."))
     if message.startswith("The speech engine "):
         return _check("ERROR", "check:engine", "The speech engine needs setting up",
                       "It is missing, or older than this version needs.", _ENGINE_STEPS)
@@ -263,6 +299,10 @@ def _blocking_notice(message: str, index: int) -> Notice:
         return _check("ERROR", "check:repo", "The transcripts folder was not found",
                       f"at {found.group(1)}. If you moved it, set the new place in settings.env (TRANSCRIPTS_PATH).",
                       ("Open the settings file and set TRANSCRIPTS_PATH to the folder's new place.",
+                       "Save it, then press Check again."), other=True)
+    if message == NO_HARD_LINKS:  # a drive (FAT32, exFAT) that cannot hold the way the tool saves a note
+        return _check("ERROR", "check:repo:links", "The transcripts folder can't be used", message,
+                      ("Open the settings file and set TRANSCRIPTS_PATH to a folder on your main drive.",
                        "Save it, then press Check again."), other=True)
     if message.startswith("The transcripts folder"):
         return _check("ERROR", f"check:repo:{index}", "The transcripts folder can't be used", message,
@@ -333,3 +373,90 @@ def is_hand_key(key: str) -> bool:
 def hand_rel(notice: Notice) -> str:
     """The note's path a ``hand_changed`` notice names (its key after the prefix)."""
     return notice.key.removeprefix(_HAND_CHANGED)
+
+
+# ---- the phone inbox and the keys' expiry (Task 14) ------------------------------------------------------------------------
+# Words from the task-steps design (tasks 16 and 32). The inbox name is the only text of the person's in a phone notice, and an
+# issue's own words are never in one: only its number.
+
+_PHONE = "phone"
+_NO_LINK = "phone:nolink"
+_OUTSIDER = "phone:outsider"
+_NAMED = 3  # the numbers a combined notice names; the rest are counted
+_REMINDER_DAYS = 14
+_MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+                "November", "December")
+_PHONE_PROBLEMS = {
+    "offline": "Phone inbox: can't reach GitHub. Trying again in 5 minutes.",
+    "refused": "Phone inbox: the laptop key was refused. Make a new one (setup guide, renewing keys).",
+    "unreachable": "Phone inbox: the key can't reach {inbox}. Check the inbox name in settings and the key's permission.",
+    "busy": "Phone inbox: GitHub isn't answering. Trying again in 5 minutes.",
+    "public": "Phone inbox: {inbox} is public, so nothing is collected from it. Make it private on GitHub.",
+    "cant_close": "Phone inbox: shares were picked up, but GitHub wouldn't close them. Give the laptop key Issues: Read and "
+                  "write.",
+}
+
+
+def phone_notice(problem: str, inbox: str) -> Notice:
+    """The one notice for what stopped the last check (``inbox.Collected.problem``), a row with Check now. ``inbox`` is
+    the ``owner/name`` the check asked for."""
+    if problem not in _PHONE_PROBLEMS:
+        raise ValueError("not a problem the phone inbox reports")
+    return Notice("WARN", _PHONE, _PHONE_PROBLEMS[problem].format(inbox=inbox), "Check now", "check_inbox")
+
+
+def no_link_notice(items: Sequence[tuple[int, int]]) -> Notice:
+    """One notice for every item in the inbox with no link (made by hand there, left open): ``items`` are
+    ``(issue id, issue number)``. Their numbers, ascending: one, two or three are all named, more are the first three and
+    "N more", so the notice stays a line however many there are."""
+    return _items_notice("INFO", _NO_LINK, items, "item #{} has no link; close it on GitHub",
+                         "items {} have no link; close them on GitHub")
+
+
+def outsider_notice(items: Sequence[tuple[int, int]]) -> Notice:
+    """The same for issues in the inbox that were not made by its owner or team: never collected, left open there."""
+    return _items_notice("WARN", _OUTSIDER, items, "item #{} wasn't made by you; it was left open. Close it on GitHub.",
+                         "items {} weren't made by you; they were left open. Close them on GitHub.")
+
+
+def named_numbers(items: Sequence[tuple[int, int]]) -> list[int]:
+    """The issue ids of the (at most three) items a combined notice for ``items`` names, in the order it names them."""
+    return [issue_id for issue_id, _ in sorted(items, key=lambda item: item[1])[:_NAMED]]
+
+
+def _items_notice(level: str, key: str, items: Sequence[tuple[int, int]], one: str, several: str) -> Notice:
+    if not items:
+        raise ValueError("a notice for items needs at least one")
+    numbers = sorted(number for _, number in items)
+    if len(numbers) == 1:
+        text = "Phone inbox: " + one.format(numbers[0])
+    else:
+        if len(numbers) <= _NAMED:
+            named = ", ".join(f"#{n}" for n in numbers[:-1]) + f" and #{numbers[-1]}"
+        else:
+            named = ", ".join(f"#{n}" for n in numbers[:_NAMED]) + f" and {len(numbers) - _NAMED} more"
+        text = "Phone inbox: " + several.format(named)
+    return Notice(level, key, text, "Dismiss", "dismiss")
+
+
+def is_phone_key(key: str) -> bool:
+    """Whether a notice key is one of the phone inbox's (the ones a check may take away or replace)."""
+    return key in (_PHONE, _NO_LINK, _OUTSIDER)
+
+
+def key_reminder_notice(expires: date | None, now: float) -> Notice | None:
+    """From 14 days before ``expires`` (local days, the day itself included): the keys expire, and after it, expired.
+    None before that and when no date is set. Days are whole local calendar days of ``now``, so the count changes at local
+    midnight."""
+    if expires is None:
+        return None
+    days = (expires - datetime.fromtimestamp(now).date()).days
+    if days > _REMINDER_DAYS:
+        return None
+    on = f"{expires.day} {_MONTH_NAMES[expires.month - 1]} {expires.year}"
+    if days < 0:
+        text = f"Your phone and laptop keys expired on {on}. Renew both."
+    else:
+        when = "today" if days == 0 else "in 1 day" if days == 1 else f"in {days} days"
+        text = f"Your phone and laptop keys expire on {on}, {when}. Renew both."
+    return Notice("WARN" if days <= 0 else "INFO", "keys", text, "Renew…", "renew_keys")

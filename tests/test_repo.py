@@ -13,7 +13,10 @@ from study_transcriber.download import VideoInfo
 from study_transcriber.note import note_rel, render_note
 from study_transcriber.paragraphs import Paragraph
 from study_transcriber.proc import Result
-from study_transcriber.repo import MARKER, existing_tags, find_by_url, find_existing, repo_problem, write_new
+from study_transcriber import repo as repo_module
+from study_transcriber.repo import (
+    MARKER, existing_tags, find_by_url, find_existing, note_path, repo_problem, write_new,
+)
 from study_transcriber.settings import Settings
 
 TODAY = date(2026, 11, 2)
@@ -228,6 +231,46 @@ def test_write_new_leftover_temp_linked_to_the_note_does_not_change_it(tmp_path)
     assert path.read_bytes() == b"mine"
 
 
+def test_write_new_never_deletes_or_truncates_somebody_elses_temporary_file(tmp_path, monkeypatch):
+    """Review finding 8: the temporary name is fresh and made exclusively; a file under any name it could have is untouched,
+    including the old predictable one, and only the file this call made is removed."""
+    path = tmp_path / "youtube" / "n.md"
+    path.parent.mkdir()
+    others = {path.with_name(f"n.md.tmp-{os.getpid()}"): b"somebody's data", path.with_name("n.md.tmp-t0"): b"a synced copy",
+              path.with_name("n.md.tmp-t1"): b"another writer's temp"}
+    for other, data in others.items():
+        other.write_bytes(data)
+    feed = iter(["t0", "t1", "t2"])  # the first two names are taken: the third is the write's own
+    monkeypatch.setattr(repo_module.secrets, "token_hex", lambda n=None: next(feed))
+    write_new(path, "the note\n")
+    assert path.read_bytes() == b"the note\n"
+    assert {other: other.read_bytes() for other in others} == others  # nobody's file was deleted or truncated
+    assert sorted(p.name for p in path.parent.iterdir()) == sorted(["n.md", *(o.name for o in others)])
+
+
+def test_write_new_gives_up_when_every_temporary_name_is_taken_and_touches_nothing(tmp_path, monkeypatch):
+    path = tmp_path / "n.md"
+    taken = path.with_name("n.md.tmp-same")
+    taken.write_bytes(b"theirs")
+    monkeypatch.setattr(repo_module.secrets, "token_hex", lambda n=None: "same")
+    with pytest.raises(OSError):
+        write_new(path, "x")
+    assert taken.read_bytes() == b"theirs" and not path.exists()
+
+
+def test_write_new_makes_its_temporary_file_exclusively(tmp_path, monkeypatch):
+    made = []
+    real_open = open
+
+    def watch(file, mode="r", *a, **k):
+        made.append((Path(file).name, mode))
+        return real_open(file, mode, *a, **k)
+
+    monkeypatch.setattr(repo_module, "open", watch, raising=False)
+    write_new(tmp_path / "a.md", "1")
+    assert len(made) == 1 and made[0][0].startswith("a.md.tmp-") and "x" in made[0][1]
+
+
 # -- repo_problem --------------------------------------------------------------------------------
 
 
@@ -292,11 +335,19 @@ def test_repo_path_in_another_letter_case_accepted(tmp_path):
     assert repo_problem(make_settings(tmp_path, shouted)) is None
 
 
-def test_unwritable_folder_refused(tmp_path):
+def test_unwritable_folder_refused(tmp_path, monkeypatch):
     repo = git_init(tmp_path / "transcripts")
-    (repo / f".write-probe-{os.getpid()}").mkdir()  # the probe file cannot be created over a folder
+    real_open = open
+
+    def refuse(file, mode="r", *args, **kwargs):  # a read-only folder: a file cannot be created in it
+        if "x" in mode or "w" in mode:
+            raise PermissionError("read-only")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(repo_module, "open", refuse, raising=False)
     message = repo_problem(make_settings(tmp_path, repo))
     assert "transcripts folder" in message and "cannot be written to" in message
+    assert list(repo.glob(".write-probe*")) == []
 
 
 def test_git_that_cannot_run_refused(tmp_path):
@@ -491,4 +542,294 @@ def test_a_note_that_resolves_outside_the_repo_is_not_read(tmp_path, monkeypatch
 def test_a_note_with_windows_line_ends_and_a_byte_order_mark_is_read(tmp_path):
     put(tmp_path, "youtube/a.md", b"\xef\xbb\xbf" + front("[crlf]").replace("\n", "\r\n").encode("utf-8"))
     assert existing_tags(tmp_path) == ["crlf"]
+
+
+# -- Task 22, half 1: folder mode (no git), the probes, the marker, note_path ------------------------------------------
+
+NO_LINKS = ("Notes can't be saved on this drive (it doesn't support the way the tool saves files safely). "
+            "Pick a folder on your main drive.")
+
+
+def folder_settings(tmp_path: Path, folder: Path) -> Settings:
+    from dataclasses import replace
+
+    return replace(make_settings(tmp_path, folder), keep_as="folder")
+
+
+def plain_folder(path: Path, marker: bool = True) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    if marker:
+        (path / MARKER).write_bytes(b"")
+    return path
+
+
+class GitMustNotRun:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, command, **kwargs):
+        self.calls.append(command)
+        raise AssertionError("folder mode must not run git")
+
+
+def test_folder_mode_accepts_a_plain_folder_with_the_marker_and_runs_no_git(tmp_path):
+    folder = plain_folder(tmp_path / "Transcripts")  # not a git repository
+    spy = GitMustNotRun()
+    assert repo_problem(folder_settings(tmp_path, folder), git=spy) is None
+    assert spy.calls == [] and list(folder.glob(".write-probe*")) == []
+    assert "not a git repository" in repo_problem(make_settings(tmp_path, folder))  # a library still needs the repo
+
+
+def test_folder_mode_refuses_a_missing_folder_and_a_folder_without_the_marker(tmp_path):
+    spy = GitMustNotRun()
+    message = repo_problem(folder_settings(tmp_path, tmp_path / "nowhere"), git=spy)
+    assert message == f"The transcripts folder was not found at {tmp_path / 'nowhere'}."
+    bare = plain_folder(tmp_path / "bare", marker=False)
+    message = repo_problem(folder_settings(tmp_path, bare), git=spy)
+    assert message == f"The transcripts folder at {bare} is not a transcripts folder (no {MARKER} file)."
+    assert spy.calls == [] and list(bare.iterdir()) == []  # nothing was written to it, not even a probe
+
+
+def test_folder_inside_another_repo_accepted_in_folder_mode(tmp_path):
+    outer = git_init(tmp_path / "somebody-elses-repo")
+    folder = plain_folder(outer / "Documents" / "Transcripts")  # inside another repo, not its top
+    spy = GitMustNotRun()
+    assert repo_problem(folder_settings(tmp_path, folder), git=spy) is None and spy.calls == []
+    assert "top folder" in repo_problem(make_settings(tmp_path, folder))  # a library would refuse it
+
+
+def test_the_marker_in_a_parent_folder_does_not_count_in_folder_mode(tmp_path):
+    parent = plain_folder(tmp_path / "parent")
+    child = plain_folder(parent / "child", marker=False)
+    assert "no .study-transcriber-repo file" in repo_problem(folder_settings(tmp_path, child))
+
+
+def link_to_a_file(link: Path, target: Path) -> None:
+    try:
+        os.symlink(target, link)
+    except OSError:
+        pytest.skip("a file link needs a privilege this account does not have")
+
+
+@pytest.mark.parametrize("mode", ["folder", "library"])
+def test_marker_must_be_a_regular_file_at_the_top(tmp_path, mode, monkeypatch):
+    def settings_for(path: Path) -> Settings:
+        return folder_settings(tmp_path, path) if mode == "folder" else make_settings(tmp_path, path)
+
+    def made(name: str) -> Path:
+        return git_init(tmp_path / name, marker=False) if mode == "library" else plain_folder(tmp_path / name, marker=False)
+
+    wrong = f"is not a transcripts {'folder' if mode == 'folder' else 'repo'} (no {MARKER} file)."
+    as_folder = made("marker-is-a-folder")
+    (as_folder / MARKER).mkdir()
+    assert repo_problem(settings_for(as_folder)).endswith(wrong)
+    real_target = tmp_path / "somewhere-else.txt"
+    real_target.write_bytes(b"")
+    as_link = made("marker-is-a-link")
+    try:
+        os.symlink(real_target, as_link / MARKER)
+    except OSError:
+        pass  # this account may not make a link: the next case judges a link the way the system says it is one
+    else:
+        assert repo_problem(settings_for(as_link)).endswith(wrong)
+    on_the_system_says = made("system-says-link")  # where a link cannot be made: the link check decides
+    (on_the_system_says / MARKER).write_bytes(b"")
+    real = os.path.islink
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "islink", lambda p: Path(p).name == MARKER and "system-says-link" in str(p) or real(p))
+        assert repo_problem(settings_for(on_the_system_says)).endswith(wrong)
+    fine = made("marker-is-a-file")
+    (fine / MARKER).write_bytes(b"")
+    assert repo_problem(settings_for(fine)) is None
+
+
+def test_probe_never_touches_an_existing_file(tmp_path, monkeypatch):
+    """A file under every name the probe could pick keeps its bytes, and what the probe made is all it removes."""
+    tokens = [f"t{i}" for i in range(40)]
+    for mode in ("folder", "library"):
+        folder = git_init(tmp_path / f"{mode}-all-taken") if mode == "library" else plain_folder(tmp_path / f"{mode}-all-taken")
+        settings = folder_settings(tmp_path, folder) if mode == "folder" else make_settings(tmp_path, folder)
+        taken = {}
+        for token in tokens:
+            path = folder / f".write-probe-{token}"
+            path.write_bytes(f"mine {token}".encode())
+            taken[path] = path.read_bytes()
+        feed = iter(tokens * 3)
+        with monkeypatch.context() as patch:
+            patch.setattr(repo_module.secrets, "token_hex", lambda n=None: next(feed))
+            message = repo_problem(settings)
+        assert message is not None and "cannot be written to" in message  # every name was taken: nothing could be made
+        assert {path: path.read_bytes() for path in folder.glob(".write-probe*")} == taken  # all kept their bytes
+    folder = plain_folder(tmp_path / "some-taken")
+    occupied = {folder / ".write-probe-t0": b"keep zero", folder / ".write-probe-t1": b"keep one",
+                folder / ".write-probe-t3": b"the link's name"}
+    for path, data in occupied.items():
+        path.write_bytes(data)
+    feed = iter(tokens)  # t0 and t1 are taken (file name), t2 is made, t3 is taken (link name), t4 is the link's
+    monkeypatch.setattr(repo_module.secrets, "token_hex", lambda n=None: next(feed))
+    assert repo_problem(folder_settings(tmp_path, folder)) is None
+    assert {p: p.read_bytes() for p in folder.glob(".write-probe*")} == occupied  # the probe's own two files are gone
+
+
+def test_each_probe_picks_its_own_random_name(tmp_path, monkeypatch):
+    folder = plain_folder(tmp_path / "Transcripts")
+    seen = []
+    real_open = open
+
+    def watch(file, mode="r", *args, **kwargs):
+        if "x" in mode:
+            seen.append(Path(file).name)
+        return real_open(file, mode, *args, **kwargs)
+
+    tokens = iter(["aaaa1111", "bbbb2222"])
+    asked = []
+    linked = []
+    real_link = os.link
+    monkeypatch.setattr(repo_module, "open", watch, raising=False)
+    monkeypatch.setattr(repo_module.secrets, "token_hex", lambda n=None: asked.append(n) or next(tokens))
+    monkeypatch.setattr(os, "link", lambda a, b, *r, **k: linked.append((Path(a).name, Path(b).name)) or real_link(a, b))
+    assert repo_problem(folder_settings(tmp_path, folder)) is None
+    # two deterministic tokens: the probe asks for a random name twice (the file, then the link) and uses both
+    assert len(asked) == 2 and seen == [".write-probe-aaaa1111"]
+    assert linked == [(".write-probe-aaaa1111", ".write-probe-bbbb2222")]
+
+
+@pytest.mark.parametrize("mode", ["folder", "library"])
+def test_folder_without_hard_links_refused_in_plain_words(tmp_path, mode, monkeypatch):
+    folder = git_init(tmp_path / "t") if mode == "library" else plain_folder(tmp_path / "t")
+    settings = folder_settings(tmp_path, folder) if mode == "folder" else make_settings(tmp_path, folder)
+    made = []
+
+    def no_link(source, destination, *args, **kwargs):
+        made.append((source, destination))
+        raise OSError(1, "Incorrect function")  # what FAT32 and exFAT answer
+
+    monkeypatch.setattr(os, "link", no_link)
+    assert repo_problem(settings) == NO_LINKS
+    assert made and list(folder.glob(".write-probe*")) == []  # the probe's own file is removed all the same
+
+
+def test_a_hard_link_probe_that_works_leaves_nothing(tmp_path):
+    folder = plain_folder(tmp_path / "t")
+    assert repo_problem(folder_settings(tmp_path, folder)) is None
+    assert sorted(p.name for p in folder.iterdir()) == [MARKER]
+
+
+SHAPES_REFUSED = [
+    "", "a.md", "youtube", "youtube/", "/youtube/a.md", "youtube//a.md", "youtube/a.txt", "youtube/a.md/", "youtube/.md",
+    "youtube/sub/a.md", "../youtube/a.md", "youtube/../a.md", "youtube/..", "./youtube/a.md", "unknown/a.md",
+    "YOUTUBE/a.md", "youtube\\a.md", "youtube/..\\a.md", "C:/x/a.md", "youtube/C:a.md", "youtube/a:b.md",
+    "youtube/a.md:stream.md", "youtube/a\x00.md", "youtube/a\nb.md", "youtube/a*.md", "youtube/a?.md",
+    "youtube/a|b.md", "youtube/a\"b.md", "\\\\host\\share\\youtube\\a.md",
+]
+
+
+@pytest.mark.parametrize("rel", SHAPES_REFUSED)
+def test_note_path_refuses_a_shape_that_is_not_platform_slash_name_md(tmp_path, rel):
+    assert note_path(tmp_path, rel) is None
+
+
+def test_note_path_reads_long_and_odd_input_fast(tmp_path):
+    """The shape check is a pattern over outside text: many inputs, the slowest measured in CPU time."""
+    import time
+
+    inputs = ["youtube/" + "a" * 500_000, "youtube/" + ".md" * 100_000, "youtube/" + "a." * 200_000 + "txt",
+              "x" * 1_000_000, "youtube/" + "\\" * 100_000 + ".md", "youtube/" + "é" * 200_000 + ".md",
+              "youtube/" + "a/" * 100_000 + ".md", "/" * 1_000_000]
+    inputs += ["youtube/" + "a" * n + ".md" for n in (1, 10, 100, 1000)] * 5
+    slowest = 0.0
+    for text in inputs:
+        started = time.thread_time()
+        note_path(tmp_path, text)
+        slowest = max(slowest, time.thread_time() - started)
+    assert len(inputs) > 20 and slowest < 0.5
+
+
+@pytest.mark.parametrize("rel", [None, 5, b"youtube/a.md", Path("youtube/a.md")])
+def test_note_path_refuses_what_is_not_text(tmp_path, rel):
+    assert note_path(tmp_path, rel) is None
+
+
+@pytest.mark.parametrize("rel", ["youtube/2026-11-02-a-talk-abc123.md", "x/2026-11-02-x-1234567890123.md",
+                                 "other/a note with spaces and é.md", "tiktok/2026-11-02-a.b-c.md"])
+def test_note_path_gives_the_path_for_a_note_that_is_not_there_yet(tmp_path, rel):
+    assert note_path(tmp_path, rel) == tmp_path / rel
+
+
+def test_note_path_refuses_a_platform_folder_that_is_a_link_or_junction(tmp_path):
+    root = plain_folder(tmp_path / "root")
+    inside_root = root / "kept"
+    inside_root.mkdir()
+    make_dir_link(root / "youtube", inside_root)  # inside the folder, but still a link
+    outside = tmp_path / "unrelated"
+    outside.mkdir()
+    make_dir_link(root / "tiktok", outside)
+    assert note_path(root, "youtube/a.md") is None and note_path(root, "tiktok/a.md") is None
+    assert note_path(root, "other/a.md") == root / "other" / "a.md"  # a plain folder (not made yet) is fine
+
+
+def test_note_path_refuses_a_note_that_is_a_link(tmp_path):
+    root = plain_folder(tmp_path / "root")
+    outside = put(tmp_path / "unrelated", "secret.md", "x")
+    (root / "youtube").mkdir()
+    link_to_a_file(root / "youtube" / "linked.md", outside)
+    assert note_path(root, "youtube/linked.md") is None
+
+
+def test_note_path_refuses_what_the_system_says_is_a_link_without_resolving_it(tmp_path, monkeypatch):
+    root = plain_folder(tmp_path / "root")
+    put(root, "youtube/linked.md", "x")
+    put(root, "youtube/plain.md", "x")
+    real = os.path.islink
+    monkeypatch.setattr(os.path, "islink", lambda p: Path(p).name == "linked.md" or real(p))
+    resolved = []
+    real_real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: resolved.append(Path(p).name) or real_real(p, *a, **k))
+    assert note_path(root, "youtube/linked.md") is None
+    assert "linked.md" not in resolved  # refused before it was resolved (a share behind a link is never touched)
+    assert note_path(root, "youtube/plain.md") == root / "youtube" / "plain.md"
+
+
+def test_note_path_refuses_a_path_whose_real_place_is_outside_the_folder(tmp_path, monkeypatch):
+    root = plain_folder(tmp_path / "root")
+    put(root, "youtube/odd.md", "x")
+    real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: tmp_path / "elsewhere" / Path(p).name
+                        if Path(p).name == "odd.md" else real(p, *a, **k))
+    assert note_path(root, "youtube/odd.md") is None
+
+
+def test_find_existing_skips_links_and_junctions(tmp_path, monkeypatch):
+    outside = tmp_path / "unrelated"
+    file_note(outside, info())  # outside/youtube/<note>
+    root = tmp_path / "root"
+    root.mkdir()
+    make_dir_link(root / "youtube", outside / "youtube")
+    assert find_existing(root, "youtube", "abc123") is None  # the linked platform folder is not offered
+    touched = []
+    real_glob = Path.glob
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "glob", lambda self, *a, **k: touched.append(self) or real_glob(self, *a, **k))
+        assert find_existing(root, "youtube", "abc123") is None
+    assert root / "youtube" not in touched  # not even listed
+    # a note that is a link (where one cannot be made: as the system says) is not opened, and one resolving outside is not used
+    plain = tmp_path / "plain"
+    good = file_note(plain, info(video_id="zzz1"))
+    linked = plain / "youtube" / "2026-11-02-linked-abc123.md"
+    linked.write_bytes(good.read_bytes().replace(b"zzz1", b"abc123"))
+    real_islink = os.path.islink
+    opened = []
+    real_open = Path.open
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "islink", lambda p: Path(p).name == linked.name or real_islink(p))
+        patch.setattr(Path, "open", lambda self, *a, **k: opened.append(self.name) or real_open(self, *a, **k))
+        assert find_existing(plain, "youtube", "abc123") is None
+    assert linked.name not in opened
+    real_real = os.path.realpath
+    odd = file_note(tmp_path / "odd-root", info(video_id="odd1"))
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "realpath", lambda p, *a, **k: tmp_path / "elsewhere" / Path(p).name
+                      if Path(p).name == odd.name else real_real(p, *a, **k))
+        assert find_existing(tmp_path / "odd-root", "youtube", "odd1") is None
+    assert find_existing(plain, "youtube", "zzz1") == good  # an ordinary note is still found
 

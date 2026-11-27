@@ -3,7 +3,9 @@
 Small project. The numbered requirements, success measures and out-of-scope list live in the design documents:
 [2026-10-29 design](design/2026-10-29-study-transcriber-design.md) (Requirements, Success measures, Goals and
 non-goals), changed by the [2026-11-01 transcripts repo amendment](design/2026-11-01-transcripts-repo-design.md) and
-the [2026-11-02 engine amendment](design/2026-11-02-engine-without-buzz-design.md). This page holds the problem, size
+the [2026-11-02 engine amendment](design/2026-11-02-engine-without-buzz-design.md), and the
+[2026-11-20 amendment](design/2026-11-20-anyone-can-use-it-design.md) (usable without Ariel's setup). This page holds
+the problem, size
 and the tasks people come to do (added 2026-11-09).
 
 ## Problem
@@ -12,8 +14,12 @@ goes back to them. Getting what a video says into notes by hand takes about 2 to
 a week (an estimate, timed at the live check).
 
 ## Who it's for
-Ariel alone, on Ariel's own laptop and Android phone; Ariel decides. The code is to be open-sourced, so other people
-may run their own copies, each with its own repos and keys.
+Ariel first, on Ariel's own laptop and Android phone; Ariel decides. It is also a portfolio piece with its own landing
+page and download link (Ariel, 2026-11-19), so a stranger must be able to use it without Ariel's setup: no NVIDIA
+graphics card, no Git, no Obsidian. They get a plain folder of transcripts and the text in the window, and can choose
+the study library later
+([2026-11-20 amendment](design/2026-11-20-anyone-can-use-it-design.md)). Each person runs their own copy, with their
+own folders and keys.
 
 ## Expected size
 One person; about 100 items a week, mostly 2 to 3 minute videos, some an hour or more; a burst of shares or pastes
@@ -29,7 +35,8 @@ Approved by Ariel 2026-11-09. ✅ works today · 🔨 planned · ❓ a gap waiti
 
 **Setting up**
 1. First setup on a laptop: programs, speech engine, transcripts repo, phone inbox and its laptop key, settings,
-   shortcut, a test link; for Ariel, or a stranger from the open-source guide. 🔨 partly
+   shortcut, a test link; for Ariel, or a stranger from the open-source guide. A stranger needs no NVIDIA card (the
+   processor is used) and no Git (a plain folder). 🔨 partly
 2. Set up the phone: install the share app, add its key, put "Send to transcriber" in the Share menu, try one share. 🔨
 3. Change a setting, or add a word that keeps coming out wrong. ✅ by editing a file
 
@@ -70,6 +77,7 @@ Approved by Ariel 2026-11-09. ✅ works today · 🔨 planned · ❓ a gap waiti
 28. Ask a question across all transcripts and get answers naming the videos. 🔨
 29. Tag the transcripts that have no tags, with Claude suggesting. 🔨
 30. Ask what connects to a video, or whether it has anything for my setup. 🔨
+33. Read a transcript in the window, copy it, or save it as text or subtitles. 🔨 (added 2026-11-20)
 
 **Upkeep**
 31. Keep the programs up to date, or move to a new laptop. 🔨 partly
