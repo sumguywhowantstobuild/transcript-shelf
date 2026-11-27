@@ -2820,9 +2820,8 @@ def test_captions_kept_and_row_records_result_before_run_removed(ctx, line, repo
     assert work_one(ctx, lambda outcome: events.append(("finished", outcome))) is True
     assert [event[0] for event in events] == ["keep", "done", "finished"]  # the copy, then the row, then the window
     assert events[0][1:] == (1, DEFAULT_SRT, [])  # read from the engine's own file, with no filed row yet
-    [run_dir] = list((home / "runs").iterdir())
-    assert (run_dir / "engine-1" / "captions.srt").read_bytes() == DEFAULT_SRT  # and the run folder is still there
-    assert (home / CAPTIONS_DIR / "1.srt").read_bytes() == DEFAULT_SRT
+    assert list((home / "runs").iterdir()) == []  # the run folder went only after the row was written (Task 18)
+    assert (home / CAPTIONS_DIR / "1.srt").read_bytes() == DEFAULT_SRT  # the kept copy is what outlives it
     assert caption_file(home, 1) == home / CAPTIONS_DIR / "1.srt"
     [row] = line.filed_today()
     assert (row.rel, row.filing_id, row.captions) == (NOTE, 1, "kept")
@@ -2983,8 +2982,7 @@ def test_a_valid_short_file_is_kept_as_the_filings_subtitles_and_the_row_says_sh
     assert kept_names(home) == ["1.srt"]  # one file, no temporary file
     [row] = line.filed_today()
     assert (row.rel, row.filing_id, row.captions) == (NOTE, 1, "short")
-    [run_dir] = list((home / "runs").iterdir())
-    assert (run_dir / "engine-1" / "captions.srt").read_bytes() == DEFAULT_SRT  # the long file is untouched in the run
+    assert list((home / "runs").iterdir()) == []  # the run folder, long file and all, goes once the link is filed (Task 18)
 
 
 def test_the_short_file_is_tried_first_with_the_check_and_the_long_one_only_when_it_is_not_kept(ctx, line, repo, home,
@@ -3256,3 +3254,196 @@ def test_end_to_end_a_short_file_one_byte_over_the_limit_files_as_kept_and_read_
         assert asked[0][0] == "Save subtitles"  # the same file one byte smaller is the short one
         assert written.stat().st_size == MAX_BYTES and written.read_bytes() == (home / CAPTIONS_DIR / "1.srt").read_bytes()
     assert kept_names(home) == ["1.srt"]  # no temporary file of the big one
+
+
+# ---- Task 18: a filed link's run folder goes once its row is written, a failed link's stays -----------------------------
+
+
+@pytest.fixture
+def removals(monkeypatch, line):
+    """Each call the worker makes to ``remove_run`` (the real one still runs), with what the folder held and what the line
+    already said at that moment: how many links were done, and the filed rows as ``(filing_id, captions)``."""
+    seen = []
+    real = worker.remove_run
+
+    def spy(home, run_dir):
+        folder = Path(run_dir) if run_dir else None
+        files = sorted(p.name for p in folder.iterdir()) if folder is not None and folder.is_dir() else None
+        seen.append({"run_dir": run_dir, "files": files, "done": line.snapshot().done,
+                     "filed": list(line._conn().execute("SELECT filing_id, captions FROM filed"))})
+        return real(home, run_dir)
+
+    monkeypatch.setattr(worker, "remove_run", spy)
+    return seen
+
+
+def fail_in_the_engine(ctx, line, monkeypatch, url=LINK) -> Path:
+    """A link that fails at transcribe, keeping its run folder (with the audio in it); returns that folder."""
+    monkeypatch.setenv("FAKE_ENGINE_MODE", "exit7")
+    line.add(url, "")
+    assert work_one(ctx, lambda outcome: None) is True
+    monkeypatch.delenv("FAKE_ENGINE_MODE")
+    failed = line.snapshot().failed[-1]
+    folder = Path(failed.run_dir)
+    assert folder.is_dir() and Path(failed.audio).is_file()
+    return folder
+
+
+def test_filed_run_removed(ctx, line, repo, home, removals):
+    line.add(LINK, "")
+    finished = []
+    assert work_one(ctx, finished.append) is True
+    (call,) = removals
+    assert "engine-1" in call["files"] and len(call["files"]) >= 2  # the audio and the engine's folder were there to remove
+    assert call["done"] == 1 and call["filed"] == [(1, "kept")]  # the row, with its captions result, came first
+    assert not Path(call["run_dir"]).exists() and runs_of(home) == []
+    assert (repo / NOTE).is_file() and line.snapshot().done == 1 and [o.kind for o in finished] == ["filed"]
+    assert [row.filing_id for row in line.filed_today()] == [1]  # the line's rows are not touched
+
+
+def test_failed_run_kept(ctx, line, home, removals, monkeypatch):
+    folder = fail_in_the_engine(ctx, line, monkeypatch)
+    assert removals == [] and runs_of(home) == [folder]
+    (failed,) = line.snapshot().failed
+    assert line.retry(failed.id) is True
+    assert work_one(ctx, lambda outcome: None) is True  # the retry files from the kept audio, and only then the folder goes
+    assert [call["run_dir"] for call in removals] == [str(folder)] and not folder.exists()
+
+
+def test_a_duplicates_run_folder_is_kept_and_no_other_is_touched(ctx, line, home, removals, monkeypatch):
+    """A duplicate files no row, so no captions result is recorded for its folder: only a filed link's folder goes at once
+    (the sweep takes the other after 7 days if no link refers to it)."""
+    kept = fail_in_the_engine(ctx, line, monkeypatch)
+    line.add("https://youtu.be/abc123?si=x", "")  # the same video, from another link: this one files it
+    assert work_one(ctx, lambda outcome: None) is True
+    assert len(removals) == 1 and kept.is_dir() and runs_of(home) == [kept]  # the filed link's folder went, the failed one's did not
+    (failed,) = line.snapshot().failed
+    assert line.retry(failed.id) is True
+    finished = []
+    assert work_one(ctx, finished.append) is True
+    assert [o.kind for o in finished] == ["duplicate"]
+    assert len(removals) == 1 and runs_of(home) == [kept] and (kept / "engine-1").is_dir()  # nothing more was removed
+    assert line.snapshot().done == 2
+
+
+def test_a_deleted_outcomes_run_folder_is_kept(ctx, line, repo, home, removals, monkeypatch):
+    kept = fail_in_the_engine(ctx, line, monkeypatch)
+    _write_deleted(repo, [_DELETED_ENTRY])  # the video is now on the deleted list
+    (failed,) = line.snapshot().failed
+    assert line.retry(failed.id) is True
+    finished = []
+    assert work_one(ctx, finished.append) is True
+    assert [o.kind for o in finished] == ["deleted"]
+    assert removals == [] and kept.is_dir() and (kept / "engine-1").is_dir() and line.snapshot().done == 1
+
+
+class _Stopped(BaseException):
+    """The tool stopped (not an ``Exception``: nothing in the worker catches it)."""
+
+
+def test_a_stop_before_the_captions_are_copied_leaves_the_folder_to_the_recovered_duplicate(ctx, line, repo, home,
+                                                                                            removals, monkeypatch):
+    """The note is written, then the tool stops before its captions are copied. After recovery the link finds its own note and
+    ends as a duplicate; the engine's captions in the run folder are still the only copy, so the folder must stay."""
+    stopped = []
+
+    def stop(*args, **kwargs):
+        stopped.append(True)
+        raise _Stopped()
+
+    monkeypatch.setattr(worker, "keep_captions", stop)
+    line.add(LINK, "")
+    with pytest.raises(_Stopped):
+        work_one(ctx, lambda outcome: None)
+    assert stopped and (repo / NOTE).is_file() and line.snapshot().done == 0
+    (folder,) = runs_of(home)
+    line.recover()  # the next start: the link is back in the line
+    finished = []
+    assert work_one(ctx, finished.append) is True
+    assert [o.kind for o in finished] == ["duplicate"] and line.snapshot().done == 1
+    assert removals == [] and (folder / "engine-1" / "captions.srt").is_file()  # the engine's captions, and the audio, are still there
+    assert any(path.suffix == ".mp3" for path in folder.iterdir())
+
+
+def test_the_unfinished_folder_of_a_retry_is_never_deleted_through_a_junctioned_runs_folder(ctx, line, home, tmp_path):
+    """``runs`` is a junction to a folder outside the working folder, which holds the folder the row records. The retry that
+    replaces an unfinished run folder goes through the guarded removal, which refuses a ``runs`` that is a link."""
+    outside = tmp_path / "outside"
+    old = outside / "1-20261101-100000"
+    old.mkdir(parents=True)
+    (old / "sentinel.txt").write_text("not yours to delete")
+    make_junction(home / "runs", outside)
+    item = start(line)
+    line.set_run_dir(item.id, str(home / "runs" / old.name))  # recorded, with no finished download: the retry replaces it
+    process(current(line), ctx)
+    assert (old / "sentinel.txt").read_text() == "not yours to delete"
+
+
+def test_a_dropped_files_copy_goes_and_the_file_itself_is_never_touched(ctx, line, repo, home, removals, video_file):
+    before = fingerprint(video_file)
+    line.add("", "", source="file", file_path=str(video_file), file_id=FILE_ID)
+    finished = []
+    assert work_one(ctx, finished.append) is True and [o.kind for o in finished] == ["filed"]
+    (call,) = removals
+    assert any(name.startswith("file-copy") for name in call["files"]) and runs_of(home) == []
+    assert fingerprint(video_file) == before
+
+
+def test_the_run_folder_is_still_there_if_done_raises(ctx, line, home, removals, monkeypatch):
+    import sqlite3
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    line.add(LINK, "")
+    monkeypatch.setattr(line, "done", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        work_one(ctx, lambda outcome: None)
+    (folder,) = runs_of(home)
+    assert removals == [] and (folder / "engine-1").is_dir()  # the note is written but the row is not: the folder stays
+    assert line.snapshot().done == 0
+
+
+def test_nothing_is_removed_when_the_app_is_quitting(ctx, line, home, removals):
+    quitting = threading.Event()
+    stopping = replace(ctx, quitting=quitting, on_step=lambda step, seconds: quitting.set() if step == "write" else None)
+    line.add(LINK, "")
+    assert work_one(stopping, lambda outcome: None) is False  # the quit came while the link was in hand
+    (folder,) = runs_of(home)
+    assert removals == [] and (folder / "engine-1").is_dir() and line.snapshot().done == 0
+
+
+@pytest.mark.parametrize("how", ["raises", "leaves it"])
+def test_a_removal_that_fails_does_not_fail_the_link(ctx, line, home, monkeypatch, how):
+    if how == "raises":
+        def broken(home, run_dir):
+            raise OSError("access denied")
+
+        monkeypatch.setattr(worker, "remove_run", broken)
+    else:  # a file in use: the folder cannot go and ``remove_run`` says so (its answer is not raised)
+        monkeypatch.setattr(worker.shutil, "rmtree", lambda path, *args, **kwargs: None)
+    line.add(LINK, "")
+    finished = []
+    assert work_one(ctx, finished.append) is True
+    assert [o.kind for o in finished] == ["filed"] and line.snapshot().done == 1 and line.snapshot().failed == []
+    assert len(runs_of(home)) == 1  # left for the sweep at the next start
+
+
+def test_the_run_folder_comes_back_from_done_and_the_queue_is_not_read_for_it(ctx, line, home, monkeypatch):
+    asked = []
+    real = line.snapshot
+    monkeypatch.setattr(line, "snapshot", lambda: asked.append(True) or real())
+    line.add(LINK, "")
+    line.add("https://youtu.be/other1", "")  # a longer line costs the filing of the first nothing extra
+    assert work_one(ctx, lambda outcome: None) is True
+    assert asked == [] and len(runs_of(home)) == 0
+
+
+def test_the_run_folder_is_taken_from_the_line_not_from_the_item_taken_before_the_download(ctx, line, home, removals):
+    """The link's row got its folder while it was running; the copy handed to the worker at the take has none."""
+    line.add(LINK, "")
+    taken = line.next()
+    assert taken.run_dir is None
+    line.put_back(taken.id)
+    assert work_one(ctx, lambda outcome: None) is True
+    assert len(removals) == 1 and removals[0]["run_dir"] is not None and runs_of(home) == []

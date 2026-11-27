@@ -24,6 +24,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from study_transcriber import engine_setup, theme
+from study_transcriber.cleanup import sweep
 from study_transcriber.gate import WindowReservation, WorkerGate
 from study_transcriber.inbox import InboxChecks
 from study_transcriber.instance import InstanceServer, ask_first_to_show, server_name
@@ -294,6 +295,17 @@ def _tags_of(checks: _Checks) -> Callable[[], list[str]]:
     return tags
 
 
+def _sweep_old_runs(home: Path, line) -> None:
+    """Remove the run folders older than 7 days that no link needs (``cleanup.sweep``), once at start. The folders the line
+    still points to (waiting, in progress, failed, or filed with no captions result yet) are kept. Done inline: old folders are
+    few. Never stops the app from starting: with no list of what to keep nothing is swept, and a folder that will not go is left
+    for the next start."""
+    try:
+        sweep(home / "runs", line.run_dirs_to_keep(), time.time())
+    except Exception:
+        pass
+
+
 def main_window(argv: list[str] | None = None) -> int:
     """Start the desktop app and run it until the window closes. Returns 0 (also for a second launch that brought
     the first copy to the front) or 1 (a box said why it did not open)."""
@@ -331,6 +343,8 @@ def main_window(argv: list[str] | None = None) -> int:
         quitting = threading.Event()  # the window sets it when quitting; the worker looks at it
         gate = WorkerGate()  # the worker takes its links through it; the window pauses it to change the speech engine
         checks = _Checks(home, line, box, ([damaged] if damaged else []) + line.recover(), quitting, gate)
+        if not damaged:  # a line that could not be read was replaced by an empty one: it would call every old folder unneeded
+            _sweep_old_runs(home, line)  # after recover (what a stop left is in its place), before the worker can take a link
         switcher = DeviceSwitcher(home, lambda: _engine_folder(home, checks), gate,
                                   lambda device: checks.apply_saved({"ENGINE_DEVICE": device}))
         # Links already in the line stay saved and wait for a start that works.

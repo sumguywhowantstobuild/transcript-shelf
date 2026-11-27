@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import sys
 import threading
+import time
 import types
 import uuid
 from datetime import date
@@ -1044,6 +1045,96 @@ def test_a_link_stopped_twice_goes_to_needs_you_and_is_not_carried_on(start, qap
     assert window.replies == []
     assert [n.text for n in window.notices] == ["1 link(s) were stopped twice and are now under Needs you."]
     assert waiting(tmp_path) == []
+
+
+def old_run_folder(home: Path, name: str, days: float = 30) -> Path:
+    """A run folder (with a file in it) last changed ``days`` ago."""
+    folder = home / "runs" / name
+    folder.mkdir(parents=True)
+    (folder / "audio.mp3").write_bytes(b"sound")
+    stamp = time.time() - days * 24 * 60 * 60
+    os.utime(folder, (stamp, stamp))
+    return folder
+
+
+def test_old_run_folders_nobody_needs_are_swept_at_start(start, qapp, tmp_path):
+    unreferenced = old_run_folder(tmp_path, "9-20261101-100000")
+    waiting, failed = old_run_folder(tmp_path, "1-20261101-100000"), old_run_folder(tmp_path, "2-20261101-100000")
+    recent = old_run_folder(tmp_path, "8-20261101-100000", days=2)
+    unrelated = old_run_folder(tmp_path, "my-notes")  # not a name the tool makes: never swept, whatever its age
+    saved, _ = open_line(tmp_path / "line.db")
+    saved.add("https://made-up.invalid/1", "")
+    saved.add("https://made-up.invalid/2", "")
+    saved.set_run_dir(1, str(waiting))
+    saved.set_run_dir(2, str(failed))
+    saved.next(only=2)
+    saved.fail(2, "transcribe", "made-up failure")
+    saved.close()
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert not unreferenced.exists()
+    assert (waiting / "audio.mp3").is_file() and (failed / "audio.mp3").is_file() and (recent / "audio.mp3").is_file()
+    assert (unrelated / "audio.mp3").is_file()
+
+
+def test_the_sweep_runs_after_recover_and_before_the_worker_can_take_a_link(start, qapp, monkeypatch, tmp_path):
+    from study_transcriber.linestore import LineStore
+
+    order, calls = [], []
+    real_recover = LineStore.recover
+
+    def recover(self):
+        order.append("recover")
+        return real_recover(self)
+
+    def sweep(runs, keep, now, *args, **kwargs):
+        order.append("sweep")
+        calls.append((runs, keep, now))
+        return []
+
+    monkeypatch.setattr(LineStore, "recover", recover)
+    monkeypatch.setattr(app, "sweep", sweep)
+    monkeypatch.setattr(app, "worker_loop", lambda ctx, finished: order.append("worker") or start.worker_started.set())
+    before = time.time()
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert order == ["recover", "sweep", "worker"]
+    ((runs, keep, now),) = calls
+    assert runs == tmp_path / "runs" and keep == set() and before <= now <= time.time()
+
+
+@pytest.mark.parametrize("fault", [OSError("no access"), RuntimeError("a bug")])
+def test_a_sweep_that_fails_never_stops_the_app_from_starting(start, qapp, monkeypatch, tmp_path, fault):
+    old = old_run_folder(tmp_path, "9-20261101-100000")
+
+    def broken(*args, **kwargs):
+        raise fault
+
+    monkeypatch.setattr(app, "sweep", broken)
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert start.window.shown is True and (old / "audio.mp3").is_file()
+
+
+def test_nothing_is_swept_when_the_line_cannot_say_what_to_keep(start, qapp, monkeypatch, tmp_path):
+    from study_transcriber.linestore import LineStore
+
+    old = old_run_folder(tmp_path, "9-20261101-100000")
+
+    def unreadable(self):
+        raise RuntimeError("the line could not be read")
+
+    monkeypatch.setattr(LineStore, "run_dirs_to_keep", unreadable)
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert (old / "audio.mp3").is_file()  # no list of what to keep, so nothing is judged old
+
+
+def test_a_start_with_a_damaged_line_sweeps_nothing(start, qapp, tmp_path):
+    """A line that could not be read is replaced by an empty one, which would say that no run folder is needed: the folders hold
+    the audio of the links the old line had, so this start leaves every one of them."""
+    old = old_run_folder(tmp_path, "9-20261101-100000")
+    (tmp_path / "line.db").write_bytes(b"this is not a database " * 200)
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert any(path.name.startswith("line.db.damaged-") for path in tmp_path.iterdir())  # the damage was found and said
+    assert any("could not be read" in notice.text for notice in start.window.notices)
+    assert (old / "audio.mp3").is_file()
 
 
 def test_carrying_on_is_not_said_while_a_problem_holds_the_link_back(start, qapp, monkeypatch, tmp_path):

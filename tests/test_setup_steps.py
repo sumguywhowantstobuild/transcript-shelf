@@ -744,6 +744,20 @@ def test_try_clip_passes_and_fails(home, settings, monkeypatch):
     assert len(seen) == 6
 
 
+def test_the_clips_run_folder_has_a_name_the_sweep_at_start_would_remove(home, settings, monkeypatch):
+    from study_transcriber.cleanup import is_run_folder_name
+
+    names: list[str] = []
+
+    def fake_transcribe(tools, used, audio, out_dir, **more):
+        names.append(out_dir.parent.name)
+        return [Cue(0.0, 1.0, "a test")]
+
+    monkeypatch.setattr(captions, "transcribe", fake_transcribe)
+    assert steps.try_clip(home, settings, "cpu").ok
+    assert len(names) == 1 and names[0].startswith("setup-clip-") and is_run_folder_name(names[0]), names
+
+
 def test_try_clip_reads_the_word_test_whatever_its_case(home, settings, monkeypatch):
     monkeypatch.setattr(captions, "transcribe", lambda *a, **k: [Cue(0.0, 1.0, "this is a TEST.")])
     assert steps.try_clip(home, settings, "cpu").ok
