@@ -1717,6 +1717,80 @@ def test_a_resumed_run_that_fails_before_the_commit_leaves_the_earlier_git_alone
     assert steps.make_library(home, used, preview_of(home, used), WorkerGate()).ok
 
 
+# ---- Task 17, parked finding 12 of Task 16: a leftover record of a library that is already finished ------------------------
+
+def finished_library_with_a_leftover_record(home, notes_folder):
+    """A conversion that did finish (the library is committed and ``KEEP_AS=library`` is saved for its folder) whose record was
+    never removed (the process ended between the save and the removal)."""
+    used, folder, rels = notes_folder
+    assert steps.make_library(home, used, preview_of(home, used), WorkerGate()).ok
+    assert steps.save_values(home, {"TRANSCRIPTS_PATH": str(folder)}) is None  # the settings name the folder, as a real one does
+    steps._write_record(home, folder, "leftover-record-id")
+    assert (home / steps.CONVERSION_RECORD).is_file()
+    return folder
+
+
+def test_a_record_whose_folder_is_already_a_committed_library_is_finished_and_removed(home, notes_folder, with_identity):
+    finished_library_with_a_leftover_record(home, notes_folder)
+    assert steps.conversion_running(home) is False
+    assert not (home / steps.CONVERSION_RECORD).exists()  # removed by this first reader
+    assert steps.conversion_running(home) is False  # and stays answered
+
+
+def test_a_record_pointing_at_another_folder_still_answers_true_and_stays(home, notes_folder, with_identity, tmp_path):
+    finished_library_with_a_leftover_record(home, notes_folder)  # the folder the settings name is a finished library...
+    steps._write_record(home, tmp_path / "somewhere else", "other-id")  # ...but the record is another folder's conversion
+    assert steps.conversion_running(home) is True
+    assert (home / steps.CONVERSION_RECORD).is_file()
+
+
+def test_a_record_stays_while_the_mode_saved_is_not_library_yet(home, notes_folder, with_identity):
+    """Committed, but the settings still say folder (the crash was before ``KEEP_AS`` was written): the record is the resume."""
+    folder = finished_library_with_a_leftover_record(home, notes_folder)
+    assert steps.save_values(home, {"KEEP_AS": "folder"}) is None
+    assert steps.conversion_running(home) is True and (home / steps.CONVERSION_RECORD).is_file()
+    assert (folder / ".git").is_dir()
+
+
+def test_a_record_stays_while_nothing_is_committed_on_main(home, notes_folder, with_identity):
+    used, folder, rels = notes_folder
+    git(folder, "init", "-q", "-b", "main")  # a repository with no commit yet, the marker there but not committed
+    assert steps.save_values(home, {"TRANSCRIPTS_PATH": str(folder), "KEEP_AS": "library"}) is None
+    steps._write_record(home, folder, "an-id")
+    assert steps.conversion_running(home) is True and (home / steps.CONVERSION_RECORD).is_file()
+
+
+def test_a_record_stays_when_the_marker_is_not_in_the_commit(home, notes_folder, with_identity):
+    used, folder, rels = notes_folder
+    git(folder, "init", "-q", "-b", "main")
+    git(folder, "add", "--", rels[0])
+    git(folder, "commit", "-q", "-m", "a note only")  # main has a commit, but the marker is not in it
+    assert steps.save_values(home, {"TRANSCRIPTS_PATH": str(folder), "KEEP_AS": "library"}) is None
+    steps._write_record(home, folder, "an-id")
+    assert steps.conversion_running(home) is True and (home / steps.CONVERSION_RECORD).is_file()
+
+
+def test_a_record_stays_when_git_cannot_be_asked(home, notes_folder, with_identity):
+    finished_library_with_a_leftover_record(home, notes_folder)
+
+    def no_git(cmd, **kwargs):
+        raise OSError("git is not installed")
+
+    assert steps.conversion_running(home, git=no_git) is True and (home / steps.CONVERSION_RECORD).is_file()
+    assert steps.conversion_running(home) is False  # asked again with a git, it is finished
+
+
+def test_no_record_means_no_conversion_and_no_git_call(home):
+    spy = Spy()
+    assert steps.conversion_running(home, git=spy) is False and spy.calls == []
+
+
+def test_a_record_that_cannot_be_read_still_answers_true(home, notes_folder, with_identity):
+    finished_library_with_a_leftover_record(home, notes_folder)
+    (home / steps.CONVERSION_RECORD).write_text("not json", encoding="utf-8")
+    assert steps.conversion_running(home) is True and (home / steps.CONVERSION_RECORD).is_file()
+
+
 def pathspec_reader(seen: dict[str, list[set[str]]]):
     """A Spy handler that reads the NUL-separated path file an ``add`` or a ``commit`` is given, at the moment it is given."""
 

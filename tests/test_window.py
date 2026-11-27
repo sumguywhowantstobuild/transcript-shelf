@@ -699,6 +699,24 @@ def test_remove_button_removes_that_link_and_says_how_to_put_it_back(make_fake, 
     assert [i.id for i in fake.snapshot().waiting] == [first.id, third.id]
 
 
+def test_refresh_draws_the_line_now_and_says_from_a_command(make_fake, qtbot, fake):
+    """The command sent ``refresh`` after adding links (Task 17): the window reads the line again at once, not at its next
+    timer tick, and a row the command added says so."""
+    window = make_fake(poll_ms=3_600_000)  # drawn once; the timer will not redraw during the test
+    assert waiting_rows(window) == []
+    fake.seed("https://www.tiktok.com/a", "python", source="command")
+    assert waiting_rows(window) == []  # nothing has asked the window to look
+    window.refresh()
+    assert [waiting_texts(r)[1:] for r in waiting_rows(window)] == [["tiktok.com/a", "TikTok · from a command · python"]]
+
+
+def test_refresh_does_not_bring_the_window_to_the_front_or_say_anything(make_fake, qtbot, fake):
+    window = make_fake(poll_ms=3_600_000)
+    before = window.replyLine.text()
+    window.refresh()
+    assert window.replyLine.text() == before  # "Already open: brought to the front." is the show word's, not this one's
+
+
 def test_buttons_act_on_the_row_id_never_on_its_number(make_fake, qtbot, fake):
     """The lists are drawn, then the line changes behind the window (the worker takes one, the person removes one by
     typing). A button on the old drawing must hit its own link or nothing, never another one."""

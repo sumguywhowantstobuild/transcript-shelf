@@ -1414,6 +1414,11 @@ class MainWindow(QMainWindow):
         self._surface()  # also from the tray: a hidden window is shown, a minimised one restored
         self.show_reply(Reply("plain", "Already open: brought to the front."))
 
+    def refresh(self) -> None:
+        """The command added links to the line and said so (the pipe's ``refresh``): read the line and draw it now, the way
+        the timer does every tick, without surfacing the window or saying anything."""
+        self._poll()
+
     def show_reply(self, reply: Reply) -> None:
         self._reply_note = reply.note
         # What the reply's Open note will use: the folder as it is now and the note's name in it (None when the note is not

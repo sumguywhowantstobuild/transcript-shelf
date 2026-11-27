@@ -294,16 +294,24 @@ class LineStore:
     def has_receipt(self, issue_id: int) -> bool:
         return self._conn().execute("SELECT 1 FROM inbox_receipts WHERE id = ?", (issue_id,)).fetchone() is not None
 
+    def data_version(self) -> int:
+        """SQLite's ``data_version`` for this connection: it changes when another connection has committed since it was last
+        read, and never for this connection's own commits, so a reader that keeps a copy of the rows knows when it is stale."""
+        return self._conn().execute("PRAGMA data_version").fetchone()[0]
+
     def received_since(self, at: float) -> int:
         """How many phone shares were recorded at ``at`` or later (the heading's "from phone" count)."""
         return self._conn().execute("SELECT count(*) FROM inbox_receipts WHERE received_at >= ?", (at,)).fetchone()[0]
 
-    def next(self) -> Item | None:
+    def next(self, only: int | None = None) -> Item | None:
         if self._conn().execute("SELECT 1 FROM links WHERE state = ? LIMIT 1", (WAITING,)).fetchone() is None:
             return None  # the idle worker asks often; do not take the write lock for nothing
         with self._write() as c:
-            row = c.execute(f"SELECT {_COLUMNS} FROM links WHERE state = ? ORDER BY added_at, id LIMIT 1",
-                            (WAITING,)).fetchone()
+            if only is None:
+                row = c.execute(f"SELECT {_COLUMNS} FROM links WHERE state = ? ORDER BY added_at, id LIMIT 1",
+                                (WAITING,)).fetchone()
+            else:
+                row = c.execute(f"SELECT {_COLUMNS} FROM links WHERE state = ? AND id = ?", (WAITING, only)).fetchone()
             if row is None:
                 return None
             item = replace(Item(*row), state=IN_PROGRESS, step="", attempts=row[8] + 1)

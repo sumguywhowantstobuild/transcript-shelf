@@ -42,6 +42,7 @@ class FakeWindow:
         self.kwargs = kwargs
         self.shown = False
         self.front = 0
+        self.refreshed = 0
         self.replies: list[Reply] = []
         self.attached = None
         FakeWindow.instances.append(self)
@@ -51,6 +52,9 @@ class FakeWindow:
 
     def bring_to_front(self):
         self.front += 1
+
+    def refresh(self):
+        self.refreshed += 1
 
     def show_reply(self, reply):
         self.replies.append(reply)
@@ -276,6 +280,40 @@ def test_no_answer_shows_error_box(start, qapp, holder):
     assert box["buttons"] == QMessageBox.StandardButton.Ok  # OK only: it stays until OK
     assert box["format"] == Qt.TextFormat.RichText and box["text"] == f"<b>{NOT_ANSWERING}</b>"
     assert box["more"] == NOT_ANSWERING_MORE
+
+
+COMMAND_FILING = "A transcriber command is filing links right now. Open Transcriber again when it has finished."
+
+
+def test_a_window_opened_while_a_command_holds_the_lock_says_so_and_never_asks_the_pipe(start, qapp, monkeypatch, tmp_path,
+                                                                                         holder):
+    """Task 17 review finding 11: the command has no ``show`` listener, so asking would end in "isn't answering" and advice
+    to end Transcriber in Task Manager, which would stop a healthy run."""
+    from study_transcriber import lock
+
+    lock.mark_command(tmp_path)
+    monkeypatch.setattr(app, "ask_first_to_show", lambda name: pytest.fail("a command does not answer the pipe"))
+    assert app.main_window([]) == 1
+    assert FakeWindow.instances == [] and start.ctx is None
+    (box,) = start.boxes
+    assert box["title"] == "Transcriber" and box["icon"] == QMessageBox.Icon.Critical
+    assert box["buttons"] == QMessageBox.StandardButton.Ok and box["format"] == Qt.TextFormat.RichText
+    assert box["text"] == f"<b>{COMMAND_FILING}</b>" and box["more"] == ""
+    assert "Task Manager" not in box["text"] + box["more"]
+
+
+def test_a_window_still_asks_the_pipe_when_the_lock_is_held_and_no_command_marked_it(start, qapp, monkeypatch, holder):
+    asked = []
+    monkeypatch.setattr(app, "ask_first_to_show", lambda name: asked.append(name) or True)
+    assert app.main_window([]) == 0 and len(asked) == 1 and start.boxes == []
+
+
+def test_a_command_mark_left_by_a_run_that_died_is_cleared_when_the_window_takes_the_lock(start, qapp, tmp_path):
+    from study_transcriber import lock
+
+    lock.mark_command(tmp_path)
+    assert run(qapp) == 0 and FakeWindow.instances
+    assert lock.command_holds(tmp_path) is False
 
 
 def test_the_ask_is_made_with_this_users_pipe_name(start, qapp, monkeypatch, holder):
@@ -676,10 +714,11 @@ def test_the_server_is_closed_when_the_window_closes_and_listens_for_the_window(
     real = app.InstanceServer
 
     class Kept(real):  # kept alive here, so only an explicit close can end it
-        def __init__(self, name, on_show):
-            super().__init__(name, on_show)
+        def __init__(self, name, on_show, *, on_refresh=None):
+            super().__init__(name, on_show, on_refresh=on_refresh)
             self.closed = 0
             self.on_show = on_show
+            self.on_refresh = on_refresh
             made.append(self)
 
         def close(self):
@@ -692,6 +731,9 @@ def test_the_server_is_closed_when_the_window_closes_and_listens_for_the_window(
     assert server.closed == 1
     server.on_show()
     assert start.window.front == 1  # what the pipe calls is the window's own bring_to_front
+    assert start.window.refreshed == 0
+    server.on_refresh()  # and its refresh word (the command's) is the window's own refresh
+    assert start.window.refreshed == 1 and start.window.front == 1
 
 
 def test_the_lock_is_let_go_even_when_the_window_cannot_be_built(start, qapp, monkeypatch, tmp_path):
@@ -729,7 +771,7 @@ def test_the_pipe_is_listened_on_while_the_window_runs(start, qapp, monkeypatch,
 
 def test_a_pipe_that_cannot_be_taken_does_not_stop_the_window(start, qapp, monkeypatch):
     class Refusing:
-        def __init__(self, name, on_show):
+        def __init__(self, name, on_show, *, on_refresh=None):
             pass
 
         def listen(self):
@@ -752,6 +794,74 @@ def test_main_runs_the_window_with_the_arguments_after_the_program_name(monkeypa
     with pytest.raises(SystemExit) as ended:
         runpy.run_module("study_transcriber", run_name="__main__")
     assert ended.value.code == 7 and seen == [["--one", "two"]]
+
+
+@pytest.mark.parametrize("command", ["add", "run", "check"])
+def test_the_command_words_reach_the_command_and_open_no_window(monkeypatch, command):
+    from study_transcriber import cli
+
+    seen, windows = [], []
+    monkeypatch.setattr(cli, "main", lambda argv: seen.append(argv) or 5)
+    monkeypatch.setattr(app, "main_window", lambda argv: windows.append(argv) or 0)
+    monkeypatch.setattr(sys, "argv", ["study_transcriber", command, "--", "-x", "https://a.example/v"])
+    with pytest.raises(SystemExit) as ended:
+        runpy.run_module("study_transcriber", run_name="__main__")
+    assert ended.value.code == 5 and seen == [[command, "--", "-x", "https://a.example/v"]] and windows == []
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_a_help_flag_as_the_first_word_reaches_the_commands_help_and_opens_no_window(monkeypatch, flag):
+    from study_transcriber import cli
+
+    seen, windows = [], []
+    monkeypatch.setattr(cli, "main", lambda argv: seen.append(argv) or 0)
+    monkeypatch.setattr(app, "main_window", lambda argv: windows.append(argv) or 7)
+    monkeypatch.setattr(sys, "argv", ["study_transcriber", flag])
+    with pytest.raises(SystemExit) as ended:
+        runpy.run_module("study_transcriber", run_name="__main__")
+    assert ended.value.code == 0 and seen == [[flag]] and windows == []
+
+
+@pytest.mark.parametrize("argv", [["x", "--help"], ["-hh"], ["--helpme"], ["--Help"], ["-H"], ["--", "-h"]])
+def test_only_the_exact_help_flag_as_the_first_word_is_the_commands_help(monkeypatch, argv):
+    from study_transcriber import cli
+
+    seen, windows = [], []
+    monkeypatch.setattr(cli, "main", lambda args: seen.append(args) or 0)
+    monkeypatch.setattr(app, "main_window", lambda args: windows.append(args) or 7)
+    monkeypatch.setattr(sys, "argv", ["study_transcriber", *argv])
+    with pytest.raises(SystemExit) as ended:
+        runpy.run_module("study_transcriber", run_name="__main__")
+    assert ended.value.code == 7 and seen == [] and windows == [argv]  # anything else unknown keeps opening the window
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_python_dash_m_with_a_help_flag_prints_the_usage_and_loads_no_qt_widgets(flag):
+    code = ("import runpy, sys\n"
+            f"sys.argv = ['study_transcriber', '{flag}']\n"
+            "try:\n"
+            "    runpy.run_module('study_transcriber', run_name='__main__')\n"
+            "except SystemExit as ended:\n"
+            "    print('CODE', ended.code, 'QtWidgets' in ' '.join(sys.modules), 'study_transcriber.app' in sys.modules,\n"
+            "          file=sys.stderr)\n")
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                            timeout=60)  # a window that opened would run until this stops it
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("usage: transcriber") and "add" in result.stdout and "check" in result.stdout
+    assert result.stderr.split() == ["CODE", "0", "False", "False"]
+
+
+@pytest.mark.parametrize("argv", [[], ["addx"], ["--add"], ["Add"], ["https://a.example/v"], ["--", "add"]])
+def test_anything_but_the_exact_command_words_still_opens_the_window(monkeypatch, argv):
+    from study_transcriber import cli
+
+    seen, windows = [], []
+    monkeypatch.setattr(cli, "main", lambda argv: seen.append(argv) or 5)
+    monkeypatch.setattr(app, "main_window", lambda args: windows.append(args) or 7)
+    monkeypatch.setattr(sys, "argv", ["study_transcriber", *argv])
+    with pytest.raises(SystemExit) as ended:
+        runpy.run_module("study_transcriber", run_name="__main__")
+    assert ended.value.code == 7 and windows == [argv] and seen == []
 
 
 def test_the_open_outside_flag_runs_the_helper_before_the_app_or_qt_is_imported():

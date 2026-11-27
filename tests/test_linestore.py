@@ -25,6 +25,21 @@ def db(tmp_path):
     return tmp_path / "line.db"
 
 
+def test_data_version_changes_for_another_connections_commit_and_not_for_its_own(db):
+    """The command keeps a copy of the waiting rows while it adds a list and drops it when this says someone else wrote."""
+    mine, other = LineStore(db), LineStore(db)
+    try:
+        before = mine.data_version()
+        mine.add("https://a", "")
+        assert mine.data_version() == before  # its own commit
+        other.add("https://b", "")
+        after = mine.data_version()
+        assert after != before and mine.data_version() == after  # another connection's commit, once
+    finally:
+        mine.close()
+        other.close()
+
+
 def test_waiting_links_survive_reopen(db):
     first = LineStore(db)
     first.add("https://a", "python"); first.add("https://b", "")

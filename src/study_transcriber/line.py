@@ -87,7 +87,9 @@ class Line(Protocol):
     # replaced when one is given) and a waiting or running match is marked again.
     def add(self, url: str, topic: str, *, source: str = "paste", file_path: str | None = None,
             file_id: str | None = None, again: bool = False) -> str: ...
-    def next(self) -> Item | None: ...  # marks it in_progress, attempts += 1
+    # Marks the first waiting row in_progress, attempts += 1. ``only`` names one row: that row is taken if it is waiting, and
+    # nothing else is (the command's ``run`` files the links it was given and leaves the rest of the line alone).
+    def next(self, only: int | None = None) -> Item | None: ...
     def set_step(self, id: int, step: str) -> None: ...
     def set_info(self, id: int, title: str, platform: str) -> None: ...
     def done(self, id: int, filed: FiledNote | None = None) -> None: ...  # the filed row goes in with it
@@ -151,11 +153,11 @@ class MemoryLine:
             self._queue.append(item.id)
             return "added"
 
-    def next(self) -> Item | None:
+    def next(self, only: int | None = None) -> Item | None:
         with self._lock:
-            if not self._queue:
+            if not self._queue or (only is not None and only not in self._queue):
                 return None
-            item = self._items[self._queue.pop(0)]
+            item = self._items[self._queue.pop(0 if only is None else self._queue.index(only))]
             item = replace(item, state=IN_PROGRESS, step="", attempts=item.attempts + 1)
             self._items[item.id] = item
             return item

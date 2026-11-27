@@ -41,7 +41,7 @@ from study_transcriber.engine_setup import SetupStep
 from study_transcriber.gate import WindowReservation, WorkerGate
 from study_transcriber.line import Line
 from study_transcriber.repo import MARKER, _is_link, _probe_problem, note_path, repo_problem
-from study_transcriber.settings import FileChanged, Settings, SettingsError, file_stamp, write_values
+from study_transcriber.settings import FileChanged, Settings, SettingsError, file_stamp, load_settings, write_values
 from study_transcriber.startup import tools_from
 
 # ---- names the screens and the command share ----------------------------------------------------------------------------
@@ -885,9 +885,41 @@ class _Plan:
     id: str | None  # the record's id when this resumes a conversion
 
 
-def conversion_running(home: Path) -> bool:
-    """A conversion was started and not finished (its record is there). Filing from the command is refused while it is."""
-    return os.path.lexists(Path(home) / CONVERSION_RECORD)
+def conversion_running(home: Path, git=proc.run, environ: Mapping[str, str] | None = None) -> bool:
+    """A conversion was started and not finished (its record is there). Filing from the command is refused while it is.
+
+    A record whose folder is already a finished library is not a conversion that is running: the process ended between
+    writing ``KEEP_AS`` and removing the record (Task 16 finding 12). The first reader finds that out and removes the
+    record. It is finished only when all of these hold: the record names the folder the settings name now, ``KEEP_AS`` is
+    ``library`` for it, it is the top of its own git repository holding the marker, and ``main`` has a commit that holds the
+    marker. A record that cannot be read, or anything that cannot be shown (git cannot be run, the settings cannot be read),
+    still answers True: the record is then the resume's."""
+    if not os.path.lexists(Path(home) / CONVERSION_RECORD):
+        return False
+    if _finished_library(Path(home), git, os.environ if environ is None else environ):
+        try:
+            (Path(home) / CONVERSION_RECORD).unlink(missing_ok=True)
+        except OSError:
+            pass  # it is finished all the same: the next reader tries the removal again
+        return False
+    return True
+
+
+def _finished_library(home: Path, git, environ: Mapping[str, str]) -> bool:
+    record = _read_record(home)
+    if record is None:
+        return False
+    try:
+        settings = load_settings(home, environ)
+    except SettingsError:
+        return False
+    folder = settings.transcripts
+    if settings.keep_as != "library" or os.path.normcase(record["folder"]) != _real(folder):
+        return False
+    try:
+        return (repo_problem(settings, git) is None and _git(git, folder, "cat-file", "-e", f"main:{MARKER}").code == 0)
+    except (_GitNotRun, OSError):
+        return False
 
 
 def _real(path: Path) -> str:

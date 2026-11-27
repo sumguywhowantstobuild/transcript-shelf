@@ -384,11 +384,13 @@ def _number_reply(command: Command, line: Line, typed: "Board | None", now: "Boa
 
 
 def add_reply(text: str, line: Line, blocked: bool, running_title: str,
-              board: "Board | None" = None, drawn: "Board | None" = None) -> tuple[Reply | None, str | None]:
+              board: "Board | None" = None, drawn: "Board | None" = None, *,
+              source: str = "paste") -> tuple[Reply | None, str | None]:
     """The add box's Enter or Add: act on the text and say what happened. Returns the reply and an action
     (``"quit"`` or None). A link is added even while a start-up problem blocks the worker: it is kept. ``board`` is
     the one the person was looking at when they began to type; typed numbers are read against it. ``drawn`` is the
-    board on screen now: a number that means another link there is refused (see ``_number_reply``)."""
+    board on screen now: a number that means another link there is refused (see ``_number_reply``). ``source`` is the
+    new row's ``source`` (the command says ``command``; the paste bar's is ``paste``)."""
     parsed = parse_line(text)
     if parsed is None:
         return Reply("plain", EMPTY_BOX), None
@@ -407,7 +409,7 @@ def add_reply(text: str, line: Line, blocked: bool, running_title: str,
     assert isinstance(parsed, Entry)
     if parsed.file is not None:
         return _add_file(parsed, line, blocked), None
-    result = line.add(parsed.url, parsed.topic, again=parsed.again)
+    result = line.add(parsed.url, parsed.topic, source=source, again=parsed.again)
     if result == "added":
         number = _place(line, parsed.url)
         if blocked:
@@ -511,8 +513,9 @@ def site_for(item) -> str:
 
 def row_sub(item) -> str:
     """The line under a waiting row's title. A link: its site, then its tags when the topic has any, with
-    ``filed again on purpose`` after the site when it was added marked again, and ``from your phone`` when it came from
-    the phone's inbox (a pasted link has no word of its own). A file: ``<Site> link · your file``, or
+    ``filed again on purpose`` after the site when it was added marked again, ``from your phone`` when it came from
+    the phone's inbox and ``from a command`` when the command added it (a pasted link has no word of its own; a command's
+    link marked again says both). A file: ``<Site> link · your file``, or
     ``no link, filed under other · your file`` with no link; the tags follow."""
     tags = tags_from_text(item.topic)
     after = f" · {', '.join(tags)}" if tags else ""
@@ -521,11 +524,13 @@ def row_sub(item) -> str:
             return "no link, filed under other · your file" + after
         site = site_for(item)
         return ("Link" if site == _OTHER_SITE else f"{site} link") + " · your file" + after
-    if getattr(item, "source", "") == "phone":  # shared from the phone's inbox; a pasted link has no word of its own
+    source = getattr(item, "source", "")
+    if source == "phone":  # shared from the phone's inbox; a pasted link has no word of its own
         return site_for(item) + " · from your phone" + after
-    if getattr(item, "again", 0):
-        return site_for(item) + " · filed again on purpose" + after
-    return site_for(item) + after
+    again = " · filed again on purpose" if getattr(item, "again", 0) else ""
+    if source == "command":  # added by ``transcriber add``
+        return site_for(item) + " · from a command" + again + after
+    return site_for(item) + again + after
 
 
 def file_note(failed_item, board_: "Board", running) -> str:

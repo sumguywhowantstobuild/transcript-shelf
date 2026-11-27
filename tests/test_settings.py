@@ -42,6 +42,18 @@ def test_file_overrides_default(tmp_path):
     assert (s.transcripts, s.engine) == (Path(r"D:\notes"), Path(r"D:\speech\engine"))
 
 
+def test_folder_in_force_is_the_transcripts_folder_the_settings_name_or_none_when_they_cannot_be_read(tmp_path):
+    """The line's upgrade stamps the notes it holds with it; the window's start and the command (which loads no Qt) share it."""
+    from study_transcriber.settings import folder_in_force
+
+    made_up = {"USERPROFILE": str(tmp_path / "made-up-profile")}  # the default folder is made from the profile it is given
+    assert folder_in_force(tmp_path, made_up) == tmp_path / "made-up-profile" / "projects" / "transcripts"
+    write_settings(tmp_path, "TRANSCRIPTS_PATH = D:\\notes\n")
+    assert folder_in_force(tmp_path, made_up) == Path(r"D:\notes")
+    write_settings(tmp_path, "NOT_A_SETTING = 1\n")
+    assert folder_in_force(tmp_path, made_up) is None
+
+
 def test_the_engine_folder_defaults_to_engine_in_the_working_folder(tmp_path):
     assert load_settings(tmp_path, LAPTOP).engine == tmp_path / "engine"
     assert load_settings(tmp_path, {}).engine == tmp_path / "engine"  # it does not depend on the environment

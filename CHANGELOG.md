@@ -30,12 +30,19 @@
 - First setup sees a program installed while it is open, when you press Check again or come back to its window, and
   says what it found; each install line says where to paste it. Trying one link is now recommended rather than needed,
   and a step put off for later counts as settled.
+- A `transcriber` command for automations and sessions: `transcriber add <link> [tags]` (or `add --file <list>`) puts
+  links in the line and returns at once, with the window open or closed, and a window that is open draws them now; rows
+  added this way say "from a command". `transcriber run <link>` files links without the window and waits (it refuses
+  while the window is open); `transcriber check <note>` checks a note from inside the transcripts folder. Exit codes: 0
+  done, 1 a link failed, 2 something was not a link, 3 it cannot start now.
 
 ### Changed
 <!-- changes to existing behavior -->
 
 ### Fixed
 <!-- bugs fixed -->
+- Turning a folder into a study library no longer leaves the command refused for good when the process ended after the
+  library was made but before its record was removed: the record is recognised as finished and removed.
 
 ## [0.1.0] - <YYYY-MM-DD>
 <!-- the first release: a short list of what it includes -->

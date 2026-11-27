@@ -437,6 +437,16 @@ def test_add_box_adds_and_replies_number():
     assert line.snapshot().waiting[0].topic == "python, n8n"
 
 
+def test_add_reply_with_a_source_says_the_same_words_and_adds_the_row_with_that_source():
+    """The command adds through the window's own reply (Task 17): only the row's ``source`` differs."""
+    pasted, line = new_line(), new_line()
+    for text in ("https://a Python, n8n", "https://a", "https://b again", "hello there", "https://a -topic"):
+        assert add_reply(text, line, False, "", source="command") == add_reply(text, pasted, False, "")
+    adds = [call for call in line.calls if call[0] == "add"]
+    assert adds and {call[3] for call in adds} == {"command"}
+    assert {call[3] for call in pasted.calls if call[0] == "add"} == {"paste"}  # the paste bar's default is unchanged
+
+
 def test_added_tags_are_the_notes_tags():
     line = new_line()
     reply, _ = add_reply("https://a C++ , AI tools", line, False, "")
@@ -1255,7 +1265,28 @@ def test_row_sub_of_a_link_from_the_phone_says_so(platform, url, topic, words):
     assert row_sub(item) == words
 
 
-@pytest.mark.parametrize("source", ["paste", "command", "file", ""])
+@pytest.mark.parametrize("platform, url, topic, words", [
+    ("", "https://www.tiktok.com/a", "", "TikTok · from a command"),
+    ("", "https://www.tiktok.com/a", "python, n8n", "TikTok · from a command · python, n8n"),
+    ("youtube", "https://x.example/", "", "YouTube · from a command"),  # the site once the details said so
+    ("", "https://x.example/", "", "Other site · from a command"),
+])
+def test_from_a_command_label(platform, url, topic, words):
+    item = SimpleNamespace(url=url, topic=topic, platform=platform, file_path=None, again=0, source="command")
+    assert row_sub(item) == words
+
+
+def test_from_a_command_label_keeps_the_again_words_and_never_marks_a_file():
+    link = SimpleNamespace(url="https://www.tiktok.com/a", topic="python", platform="", file_path=None, again=1,
+                           source="command")
+    # A command can add a link marked again (``<link> again``), which the phone cannot: both facts are said.
+    assert row_sub(link) == "TikTok · from a command · filed again on purpose · python"
+    file = SimpleNamespace(url="https://www.tiktok.com/a", topic="", platform="", file_path="C:\\a.mp4", again=0,
+                           source="command")
+    assert row_sub(file) == "TikTok link · your file"
+
+
+@pytest.mark.parametrize("source", ["paste", "file", ""])
 def test_row_sub_of_a_pasted_or_other_link_has_no_source_word(source):
     item = SimpleNamespace(url="https://www.tiktok.com/a", topic="python", platform="", file_path=None, again=0, source=source)
     assert row_sub(item) == "TikTok · python"

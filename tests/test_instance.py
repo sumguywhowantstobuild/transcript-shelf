@@ -33,8 +33,13 @@ def shown():
 
 
 @pytest.fixture
-def server(qtbot, name, shown):
-    found = InstanceServer(name, lambda: shown.append(1))
+def refreshed():
+    return []
+
+
+@pytest.fixture
+def server(qtbot, name, shown, refreshed):
+    found = InstanceServer(name, lambda: shown.append(1), on_refresh=lambda: refreshed.append(1))
     assert found.listen() is True
     yield found
     found.close()
@@ -113,26 +118,81 @@ def test_the_reply_hold_outlasts_the_asks_default_wait():
     assert instance._REPLY_HOLD_MS >= default * 1000 * 1.5
 
 
+def test_the_reply_hold_outlasts_the_refresh_asks_default_wait_too():
+    default = inspect.signature(instance.ask_first_to_refresh).parameters["timeout"].default
+    assert instance._REPLY_HOLD_MS >= default * 1000 * 1.5
+
+
 def test_show_without_a_newline_is_accepted_too(qtbot, server, name, shown):
     assert send(qtbot, name, b"show", hold=0.4) == b"ok\n"
     assert shown == [1]
 
 
 @pytest.mark.parametrize("payload", [
-    b"refresh\n", b"refresh", b"SHOW\n", b"Show\n", b"show\r\n", b"show \n", b" show\n", b"show\n\n", b"showshow\n",
+    b"SHOW\n", b"Show\n", b"show\r\n", b"show \n", b" show\n", b"show\n\n", b"showshow\n",
     b"show\nshow\n", b"sho", b"shows\n", b"\n", b"show\x00", b"x" * 100, b"show\n" + b"x" * 100, b"\xff\xfe",
     b"quit\n", b"sh\nw",
+    # near-misses of the second word, each as wrong as the ones above are for the first
+    b"REFRESH\n", b"Refresh\n", b"refresh\r\n", b"refresh \n", b" refresh\n", b"refresh\n\n", b"refreshrefresh\n",
+    b"refresh\nrefresh\n", b"refres", b"refreshes\n", b"showrefresh\n", b"refreshshow\n", b"refresh\x00",
+    b"refresh\n" + b"x" * 100, b"re\nfresh", b"refresh" + b" " * 70 + b"\n",
 ])
-def test_anything_else_gets_no_reply_and_no_call(qtbot, server, name, shown, payload):
+def test_anything_else_gets_no_reply_and_no_call(qtbot, server, name, shown, refreshed, payload):
     assert send(qtbot, name, payload) == b""
-    assert shown == []
+    assert shown == [] and refreshed == []
 
 
-def test_unknown_instance_message_ignored(qtbot, server, name, shown):
-    # Today's one word is "show"; "refresh" is Task 17's and is ignored until then, like any stranger's bytes.
-    assert send(qtbot, name, b"refresh\n") == b"" and send(qtbot, name, b"anything at all\n") == b""
-    assert shown == []
+def test_unknown_instance_message_ignored(qtbot, server, name, shown, refreshed):
+    # The words are "show" and "refresh"; anything else is ignored like any stranger's bytes.
+    assert send(qtbot, name, b"anything at all\n") == b"" and send(qtbot, name, b"refreshh\n") == b""
+    assert shown == [] and refreshed == []
     assert send(qtbot, name, b"show\n") == b"ok\n" and shown == [1]  # and the server still serves the real word
+    assert send(qtbot, name, b"refresh\n") == b"ok\n" and refreshed == [1]
+
+
+# -- the second word: refresh --------------------------------------------------------------------
+
+
+def test_refresh_is_answered_ok_and_refreshes_without_showing(qtbot, server, name, shown, refreshed):
+    assert send(qtbot, name, b"refresh\n") == b"ok\n"
+    assert refreshed == [1] and shown == []  # the window draws; it does not come to the front
+
+
+def test_refresh_without_a_newline_is_accepted_too(qtbot, server, name, shown, refreshed):
+    assert send(qtbot, name, b"refresh", hold=0.4) == b"ok\n"
+    assert refreshed == [1] and shown == []
+
+
+def test_a_second_copy_that_reads_a_refresh_answer_late_still_gets_ok(qtbot, server, name, refreshed):
+    assert send(qtbot, name, b"refresh\n", hold=1.0) == b"ok\n"
+    assert refreshed == [1]
+
+
+def test_each_refresh_calls_once_even_when_the_window_callback_raises(qtbot, name):
+    calls = []
+
+    def boom():
+        calls.append(1)
+        raise RuntimeError("window gone")
+
+    found = InstanceServer(name, lambda: None, on_refresh=boom)
+    assert found.listen() is True
+    try:
+        assert send(qtbot, name, b"refresh\n") in (b"ok\n", b"")
+        assert send(qtbot, name, b"refresh\n") in (b"ok\n", b"")
+        assert calls == [1, 1]
+    finally:
+        found.close()
+
+
+def test_a_server_with_no_refresh_callback_treats_refresh_as_a_stranger_word(qtbot, name, shown):
+    found = InstanceServer(name, lambda: shown.append(1))
+    assert found.listen() is True
+    try:
+        assert send(qtbot, name, b"refresh\n") == b"" and shown == []
+        assert send(qtbot, name, b"show\n") == b"ok\n" and shown == [1]
+    finally:
+        found.close()
 
 
 def test_a_message_over_the_limit_is_dropped_even_if_it_starts_with_show(qtbot, server, name, shown):
@@ -283,6 +343,54 @@ def test_the_ask_allows_the_foreground_before_it_connects(qtbot, name, monkeypat
         assert fake.hasPendingConnections() is False  # nothing had connected when the call stopped
     finally:
         fake.close()
+
+
+ASK_REFRESH = HELPERS / "ask_refresh.py"
+
+
+def test_the_refresh_ask_gets_ok_and_the_window_draws_once_without_coming_forward(qtbot, server, name, shown, refreshed):
+    code, out = finish(qtbot, start_helper(ASK_REFRESH, name, 3.0))
+    assert code == 0 and out.split()[0] == "True", out
+    assert refreshed == [1] and shown == []
+
+
+def test_the_refresh_ask_says_false_at_once_when_no_window_listens(qtbot, name):
+    code, out = finish(qtbot, start_helper(ASK_REFRESH, name, 3.0))
+    answer, seconds = out.split()
+    assert answer == "False" and float(seconds) < 1.5  # no retry: a closed window is the normal case, not worth a wait
+
+
+def test_the_refresh_ask_does_not_retry_until_the_first_copy_listens(qtbot, name, refreshed):
+    helper = start_helper(ASK_REFRESH, name, 3.0)  # asks before anything listens: the answer is False, not a wait
+    code, out = finish(qtbot, helper)
+    assert code == 0 and out.split()[0] == "False" and refreshed == []
+
+
+@pytest.mark.parametrize("reply", [b"nope\n", b"ok", b"OK\n", b"ok\nok\n", b"okay\n", b"\n"])
+def test_the_refresh_ask_is_true_only_for_exactly_ok(qtbot, name, reply):
+    fake, kept = listening_fake(qtbot, name, reply)
+    try:
+        code, out = finish(qtbot, start_helper(ASK_REFRESH, name, 1.0))
+        assert code == 0 and out.split()[0] == "False"
+    finally:
+        fake.close()
+
+
+def test_the_refresh_ask_gives_up_at_its_time_when_the_first_copy_never_answers(qtbot, name):
+    fake, kept = listening_fake(qtbot, name, None)
+    try:
+        code, out = finish(qtbot, start_helper(ASK_REFRESH, name, 1.0))
+        answer, seconds = out.split()
+        assert answer == "False" and 0.9 <= float(seconds) < 4 and kept
+    finally:
+        fake.close()
+
+
+def test_the_refresh_ask_never_allows_the_foreground(qapp, name, monkeypatch):
+    calls = []
+    monkeypatch.setattr(instance, "_allow_foreground", lambda: calls.append(1))
+    assert instance.ask_first_to_refresh(name, 0.3) is False
+    assert calls == []
 
 
 def test_the_real_foreground_call_runs():

@@ -28,7 +28,7 @@ from study_transcriber.gate import WindowReservation, WorkerGate
 from study_transcriber.inbox import InboxChecks
 from study_transcriber.instance import InstanceServer, ask_first_to_show, server_name
 from study_transcriber.linestore import NewerFile, open_line
-from study_transcriber.lock import acquire
+from study_transcriber.lock import acquire, clear_command_mark, command_holds
 from study_transcriber.notices import Notice, Recheck, read_last_open, startup_notices
 from study_transcriber.proc import contain_self, open_outside
 from study_transcriber.proc import run as _run_program  # the engine's own check at a start (replaced in tests)
@@ -36,7 +36,9 @@ from study_transcriber.progress import (
     ProgressBox, Reply, failed_reporter, finished_reporter, info_reporter, step_reporter,
 )
 from study_transcriber.repo import existing_tags, repo_problem
-from study_transcriber.settings import LiveSettings, Settings, SettingsError, home_dir, load_settings, parse_date
+from study_transcriber.settings import (
+    LiveSettings, Settings, SettingsError, folder_in_force, home_dir, load_settings, parse_date,
+)
 from study_transcriber.settings_screen import SettingsScreen, _InboxGuard
 from study_transcriber.setup_screen import SetupScreen
 from study_transcriber.startup import check_tools, tools_from
@@ -50,7 +52,8 @@ _NO_CLEANUP = "Transcriber could not set up the clean-up of the programs it star
 _NOT_ANSWERING = "Transcriber is already running but isn't answering."
 _NOT_ANSWERING_MORE = ("Wait a minute and open it again. If it still doesn't answer, end Transcriber in Task Manager; "
                        "the line is kept and carries on when you open it.")
-_STARTED_WITH_PROBLEM = "Started with a problem; see the notice."
+_COMMAND_FILING = "A transcriber command is filing links right now. Open Transcriber again when it has finished."
+_STARTED_WITH_PROBLEM ="Started with a problem; see the notice."
 _NEWER_LINE = "This line was saved by a newer Transcriber, so it was not opened."
 _NEWER_LINE_MORE = "Install the newer version, or move line.db out of the working folder to start with an empty line."
 
@@ -291,15 +294,6 @@ def _tags_of(checks: _Checks) -> Callable[[], list[str]]:
     return tags
 
 
-def _folder_in_force(home) -> Path | None:
-    """The transcripts folder the settings name now, for the line's upgrade to stamp the notes it already holds with; None
-    when the settings cannot be read (the rows then stay without a folder)."""
-    try:
-        return load_settings(home, os.environ).transcripts
-    except SettingsError:
-        return None
-
-
 def main_window(argv: list[str] | None = None) -> int:
     """Start the desktop app and run it until the window closes. Returns 0 (also for a second launch that brought
     the first copy to the front) or 1 (a box said why it did not open)."""
@@ -314,16 +308,20 @@ def main_window(argv: list[str] | None = None) -> int:
     home.mkdir(parents=True, exist_ok=True)
     lock = acquire(home)
     if lock is None:
+        if command_holds(home):  # the command has no pipe to answer, and what it is doing is healthy work
+            _error_box(_COMMAND_FILING)
+            return 1
         if ask_first_to_show(server_name()):
             return 0
         _error_box(_NOT_ANSWERING, _NOT_ANSWERING_MORE)
         return 1
+    clear_command_mark(home)  # a command that died left its mark behind: the lock is ours, so no command holds it
     server = None
     tray = None
     try:
         box = ProgressBox()
         try:
-            line, damaged = open_line(home / "line.db", folder=_folder_in_force(home))
+            line, damaged = open_line(home / "line.db", folder=folder_in_force(home, os.environ))
         except NewerFile:
             _error_box(_NEWER_LINE, _NEWER_LINE_MORE)
             return 1
@@ -355,7 +353,7 @@ def main_window(argv: list[str] | None = None) -> int:
                             on_saved=checks.apply_saved)
         # The lock is held before this listens, and the second copy retries, so the order is safe; it is listened to
         # last because what it calls is the window.
-        server = InstanceServer(server_name(), window.bring_to_front)
+        server = InstanceServer(server_name(), window.bring_to_front, on_refresh=window.refresh)
         server.listen()  # a pipe that cannot be taken is ignored: the window still works
         # With no system tray there is nowhere to keep working, so closing never asks; the quit is still clean.
         tray = TrayIcon() if _tray_available() else None

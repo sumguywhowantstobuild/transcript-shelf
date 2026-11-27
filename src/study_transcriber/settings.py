@@ -175,6 +175,15 @@ def load_settings(home: Path, env: Mapping[str, str]) -> Settings:
     )
 
 
+def folder_in_force(home: Path, env: Mapping[str, str]) -> Path | None:
+    """The transcripts folder the settings name now, for the line's upgrade to stamp the notes it already holds with; None
+    when the settings cannot be read (the rows then stay without a folder). The window's start and the command share it."""
+    try:
+        return load_settings(home, env).transcripts
+    except SettingsError:
+        return None
+
+
 def _resolved(home: Path, value: str | None) -> Path | None:
     """A path setting as a full path: one that is not full is read from the working folder, whatever the program's own
     current folder is (that depends on how it was started). None when the setting is not there."""

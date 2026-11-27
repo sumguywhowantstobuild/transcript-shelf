@@ -2,8 +2,9 @@
 
 The first copy listens on a local pipe named from the user's SID (``server_name``), so another account's copy is never
 reached and the pipe is for this user only. A second launch (``ask_first_to_show``) connects, says ``show`` and waits
-for ``ok``. The server accepts only that exact word (Task 17 adds ``refresh``): anything else, anything long, or
-silence is disconnected with no reply and no call, so a stranger's bytes on the pipe can do nothing.
+for ``ok``. The command (``transcriber add``) says ``refresh`` the same way (``ask_first_to_refresh``), so a window that
+is open draws the line it has just been given links in. The server accepts only those two exact words: anything else,
+anything long, or silence is disconnected with no reply and no call, so a stranger's bytes on the pipe can do nothing.
 """
 
 import ctypes
@@ -14,7 +15,8 @@ from ctypes import wintypes
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-WORD_SHOW = "show"  # the only word accepted in Task 6 ("refresh" is Task 17's)
+WORD_SHOW = "show"  # bring the window to the front
+WORD_REFRESH = "refresh"  # draw the line again now (the command has added links)
 MAX_MESSAGE = 64  # bytes read from a client before it is dropped
 _WAIT_MS = 1000  # how long a client has to send its word
 # After "ok" the pipe stays open until the client goes: Windows throws away what the client has not read when the
@@ -65,11 +67,11 @@ class _Client(QObject):
 
     closed = Signal(object)
 
-    def __init__(self, socket: QLocalSocket, on_show: Callable[[], None], parent: QObject) -> None:
+    def __init__(self, socket: QLocalSocket, words: dict[str, Callable[[], None]], parent: QObject) -> None:
         super().__init__(parent)
         self._socket = socket
         socket.setParent(self)
-        self._on_show = on_show
+        self._words = {word.encode(): call for word, call in words.items()}  # the words it answers, and what each calls
         self._buffer = b""
         self._finished = False
         self._replied = False
@@ -96,24 +98,25 @@ class _Client(QObject):
             return
         self._settle.stop()
         self._buffer += bytes(self._socket.read(MAX_MESSAGE + 1))
-        word = WORD_SHOW.encode()
         if len(self._buffer) > MAX_MESSAGE:
             self._drop()
-        elif self._buffer == word + b"\n":
-            self._answer()
-        elif self._buffer == word:
+        elif self._buffer.endswith(b"\n") and self._buffer[:-1] in self._words:
+            self._answer(self._buffer[:-1])
+        elif self._buffer in self._words:
             self._settle.start(_SETTLE_MS)  # "show\n" may still be coming in a second piece
-        elif not (word + b"\n").startswith(self._buffer):
+        elif not any((word + b"\n").startswith(self._buffer) for word in self._words):
             self._drop()
 
-    def _answer(self) -> None:
+    def _answer(self, word: bytes | None = None) -> None:
+        """Answer the word that has come (the settle timer gives none: the buffer is then the whole word)."""
         if self._finished:
             return
+        call = self._words[self._buffer if word is None else word]
         self._finished = True
         self._wait.stop()  # the word has come: nothing may drop the connection while the window is called
         self._settle.stop()
         try:
-            self._on_show()
+            call()
         except Exception:  # the window's own fault must not leave the second copy waiting on the pipe
             pass
         self._socket.write(b"ok\n")
@@ -122,10 +125,10 @@ class _Client(QObject):
         self._wait.start(_REPLY_HOLD_MS)  # the client closes once it has read "ok"; this drops one that never does
 
     def _gone(self) -> None:
-        if not self._finished and self._buffer == WORD_SHOW.encode():  # "show" and then it closed: no one to answer
+        if not self._finished and self._buffer in self._words:  # "show" and then it closed: no one to answer
             self._finished = True
             try:
-                self._on_show()
+                self._words[self._buffer]()
             except Exception:
                 pass
         self._end()
@@ -144,10 +147,15 @@ class _Client(QObject):
 class InstanceServer(QObject):
     """The first copy's listening side. Main thread only."""
 
-    def __init__(self, name: str, on_show: Callable[[], None], parent: QObject | None = None) -> None:
+    def __init__(self, name: str, on_show: Callable[[], None], parent: QObject | None = None, *,
+                 on_refresh: Callable[[], None] | None = None) -> None:
+        """``on_show`` answers ``show``; ``on_refresh``, when given, answers ``refresh`` (a server with none treats
+        ``refresh`` like any other stranger's word)."""
         super().__init__(parent)
         self._name = name
-        self._on_show = on_show
+        self._words: dict[str, Callable[[], None]] = {WORD_SHOW: on_show}
+        if on_refresh is not None:
+            self._words[WORD_REFRESH] = on_refresh
         self._server = QLocalServer(self)
         self._server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self._server.newConnection.connect(self._accept)
@@ -164,7 +172,7 @@ class InstanceServer(QObject):
 
     def _accept(self) -> None:
         while self._server.hasPendingConnections():
-            client = _Client(self._server.nextPendingConnection(), self._on_show, self)
+            client = _Client(self._server.nextPendingConnection(), self._words, self)
             client.closed.connect(self._release)
             self._clients.add(client)
             client.start()
@@ -185,8 +193,19 @@ def _allow_foreground() -> None:
 def ask_first_to_show(name: str, timeout: float = 3.0) -> bool:
     """The second copy: allow the foreground, connect (retrying, since the first copy may hold the lock before it
     listens), say ``show`` and wait for ``ok``. True only on that exact answer, all within ``timeout`` seconds."""
-    deadline = time.monotonic() + timeout
     _allow_foreground()
+    return _ask(name, WORD_SHOW, timeout, retry=True)
+
+
+def ask_first_to_refresh(name: str, timeout: float = 1.5) -> bool:
+    """The command's ask: connect once (no window is a normal answer, and the line is read again by a window that opens
+    later), say ``refresh`` and wait for ``ok``. True only on that exact answer, all within ``timeout`` seconds. It never
+    gives the foreground away: the window is only to draw, not to come forward."""
+    return _ask(name, WORD_REFRESH, timeout, retry=False)
+
+
+def _ask(name: str, word: str, timeout: float, retry: bool) -> bool:
+    deadline = time.monotonic() + timeout
 
     def left_ms() -> int:
         return max(1, int((deadline - time.monotonic()) * 1000))
@@ -200,8 +219,10 @@ def ask_first_to_show(name: str, timeout: float = 3.0) -> bool:
             if socket.waitForConnected(min(left_ms(), int(_RETRY_SECONDS * 1000))):
                 break
             socket.abort()
+            if not retry:
+                return False
             time.sleep(max(0.0, min(_RETRY_SECONDS, deadline - time.monotonic())))
-        socket.write(WORD_SHOW.encode() + b"\n")
+        socket.write(word.encode() + b"\n")
         if not socket.waitForBytesWritten(left_ms()):
             return False
         data = b""

@@ -65,6 +65,25 @@ def test_next_marks_in_progress_and_counts_the_attempt(line):
     assert ln.snapshot().current.id == item.id and ln.snapshot().waiting == []
 
 
+def test_next_only_takes_the_named_waiting_row_and_leaves_the_others(line):
+    """The command's ``run`` files the links it was given and nothing else that waits in the line (Task 17)."""
+    ln = line; ln.add("https://a", ""); ln.add("https://b", ""); ln.add("https://c", "")
+    waiting = ln.snapshot().waiting
+    taken = ln.next(only=waiting[1].id)
+    assert (taken.url, taken.state, taken.attempts) == ("https://b", "in_progress", 1)
+    assert [i.url for i in ln.snapshot().waiting] == ["https://a", "https://c"]  # the others kept their places
+    assert ln.next(only=waiting[1].id) is None  # it is no longer waiting
+    assert ln.next(only=987654) is None  # no such row
+    assert ln.next().url == "https://a"  # and the plain call still takes the first
+
+
+def test_next_only_refuses_a_row_that_is_not_waiting(line):
+    ln = line; ln.add("https://a", "")
+    first = ln.next()
+    ln.fail(first.id, "download", "x")
+    assert ln.next(only=first.id) is None and ln.snapshot().failed[0].id == first.id
+
+
 def test_a_link_in_progress_counts_as_already_in_the_line(line):
     ln = line; ln.add("https://a", ""); ln.next()
     assert ln.add("https://a", "") == "already in the line"
