@@ -38,6 +38,7 @@ from study_transcriber.progress import (
 from study_transcriber.repo import existing_tags, repo_problem
 from study_transcriber.settings import LiveSettings, Settings, SettingsError, home_dir, load_settings, parse_date
 from study_transcriber.settings_screen import SettingsScreen, _InboxGuard
+from study_transcriber.setup_screen import SetupScreen
 from study_transcriber.startup import check_tools, tools_from
 from study_transcriber.switcher import DeviceSwitcher
 from study_transcriber.tray import Notifier, TrayIcon, carrying_words
@@ -175,6 +176,12 @@ class _Checks:
         inbox check and the key reminder. Anything else is used from the next start."""
         if "ENGINE_DEVICE" in changes and self.settings is not None:
             self.settings = dataclasses.replace(self.settings, engine_device=changes["ENGINE_DEVICE"])
+        # The mode: picked in the first setup or changed by Make it a study library…. Check again then reads it (the window's
+        # board shows a library's controls) and the running worker is told below.
+        if "KEEP_AS" in changes and self.settings is not None:
+            self.settings = dataclasses.replace(self.settings, keep_as=changes["KEEP_AS"])
+        if "TRANSCRIPTS_REMOTE" in changes and self.settings is not None:
+            self.settings = dataclasses.replace(self.settings, transcripts_remote=changes["TRANSCRIPTS_REMOTE"])
         # The phone inbox and the keys' expiry date are read by the window's checks and reminder from these settings: each
         # check starts from the inbox as it is saved now, and the reminder from the date.
         if self.settings is not None and ("INBOX_REPO" in changes or "KEYS_EXPIRE_ON" in changes):
@@ -185,7 +192,11 @@ class _Checks:
         live = self.live
         if live is None:  # the worker is not running (a problem holds links back): the next start reads the file
             return
-        live.set(changes.get("WORD_LIST"), changes.get("TRANSCRIPTS_REMOTE"), changes.get("ENGINE_DEVICE"))
+        # One call, so a conversion's mode and its cleared backup address reach the worker together (a conversion publishes
+        # this from its own thread, before the worker is let go: only plain attributes and ``LiveSettings`` are touched here,
+        # never a widget).
+        live.set(changes.get("WORD_LIST"), changes.get("TRANSCRIPTS_REMOTE"), changes.get("ENGINE_DEVICE"),
+                 keep_as=changes.get("KEEP_AS"))
         # A folder has no backup, so there is nothing for the worker to look at when the address is saved.
         if "TRANSCRIPTS_REMOTE" in changes and not (self.settings is not None and self.settings.keep_as == "folder"):
             self._box.request_backup()
@@ -198,7 +209,8 @@ class _Checks:
 
     def _start_worker(self, settings: Settings) -> None:
         box = self._box
-        self.live = LiveSettings(settings.word_list, settings.transcripts_remote, settings.engine_device)
+        self.live = LiveSettings(settings.word_list, settings.transcripts_remote, settings.engine_device,
+                                 keep_as=settings.keep_as)
         ctx = Context(settings, tools_from(settings, shutil.which), self._line, date.today, step_reporter(box),
                       say=box.say, backup=box.set_backup, on_bytes=box.set_bytes, on_progress=box.set_progress,
                       on_info=info_reporter(box), on_failed=failed_reporter(box),
@@ -224,7 +236,35 @@ def _engine_folder(home, checks: _Checks) -> Path | None:
         return None
 
 
-def _settings_screen(home, checks: _Checks, switcher: DeviceSwitcher | None = None) -> Callable[[], SettingsScreen | None]:
+def _steps():
+    """The logic half of first setup, imported when the app starts (a test replaces this: the screens are tested without it)."""
+    from study_transcriber import setup_steps
+    return setup_steps
+
+
+def _fresh_settings(home) -> Settings | None:
+    """The settings as the file holds them now, for the first setup's checks and actions; None when it cannot be read."""
+    try:
+        return load_settings(home, os.environ)
+    except SettingsError:
+        return None
+
+
+def _setup_screen(home, line, checks: _Checks, gate: WorkerGate, steps) -> Callable[..., SetupScreen]:
+    """The window's first setup: made with the window's side of it (its start checks again, the paste bar's add, the phone page
+    and opening a note). Opened once setup is done (from Settings), it shows the mode as text only. What a step saves that the
+    running worker follows (the mode, the device) reaches it through ``checks.apply_saved``."""
+    def make(recheck, add_link, open_phone, open_note) -> SetupScreen:
+        done = line.meta_get(steps.SETUP_DONE_KEY) == "1"
+        return SetupScreen(home, line, lambda: _fresh_settings(home), gate, recheck=recheck, add_link=add_link,
+                           open_phone=open_phone, read_only_mode=done, steps=steps, on_saved=checks.apply_saved,
+                           open_note=open_note,
+                           active_folder=lambda: checks.settings.transcripts if checks.running and checks.settings else None)
+    return make
+
+
+def _settings_screen(home, checks: _Checks, switcher: DeviceSwitcher | None = None, gate: WorkerGate | None = None,
+                     steps=None) -> Callable[[], SettingsScreen | None]:
     """The gear's Settings: the file is read afresh each time it is opened (a save earlier in this run, or a hand edit,
     is then what the screen shows); a file that cannot be read gives None, and the window says to fix it first. What the
     screen saves reaches the running worker through ``checks.apply_saved``. The one inbox guard made here belongs to the
@@ -241,7 +281,7 @@ def _settings_screen(home, checks: _Checks, switcher: DeviceSwitcher | None = No
             return None
         active = checks.settings.transcripts if checks.settings is not None else None
         return SettingsScreen(home, settings, on_saved=checks.apply_saved, inbox_guard=guard, active_folder=active,
-                              device_switcher=switcher)
+                              device_switcher=switcher, steps=steps, gate=gate)
     return make
 
 
@@ -298,15 +338,21 @@ def main_window(argv: list[str] | None = None) -> int:
         # Links already in the line stay saved and wait for a start that works.
         notices, blocked = checks.run(first=True)
         settings = checks.settings
+        # The first setup opens in the board's place on a first open; an install that already works is marked done by this
+        # call without the screen. With the settings unreadable nothing can be set up: the notice says what to fix.
+        steps = _steps()
+        show_setup = settings is not None and bool(steps.needs_setup(line, blocked))
         if settings is not None and settings.theme != "Dark":  # the look the settings ask for (dark is already on);
             theme.apply(application, settings.theme.lower())  # "System" follows Windows' app theme as of now
         window = MainWindow(line, box, notices, blocked=blocked, open_outside=open_outside, home=home,
                             repo=settings.transcripts if settings else None, tags=_tags_of(checks),
                             last_open=last_open, recheck=checks.recheck,
-                            settings_screen=_settings_screen(home, checks, switcher),
+                            settings_screen=_settings_screen(home, checks, switcher, gate, steps),
                             keep_as=settings.keep_as if settings else "library", device_switcher=switcher,
                             device_of=checks.device, inbox=InboxChecks(line, lambda: checks.settings),
-                            settings_now=lambda: checks.settings)
+                            settings_now=lambda: checks.settings,
+                            setup_screen=_setup_screen(home, line, checks, gate, steps), show_setup=show_setup,
+                            on_saved=checks.apply_saved)
         # The lock is held before this listens, and the second copy retries, so the order is safe; it is listened to
         # last because what it calls is the window.
         server = InstanceServer(server_name(), window.bring_to_front)

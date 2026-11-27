@@ -71,16 +71,20 @@ class LiveSettings:
     """The settings a running worker follows as the window changes them: the words that come out wrong (used by the next
     link it starts), the backup address (checked in the background before anything is sent to it; empty stops the backup at
     once) and the device the speech engine runs on (a switch tells the worker once the new engine is in place; a link
-    already running keeps the one it started with). Everything else the worker was started with, the transcripts folder
-    included, is used from the next start. Thread-safe: the window writes, the worker reads. ``get`` keeps its two-value
-    shape; the device is read with ``device``."""
+    already running keeps the one it started with) and how the transcripts are kept (a finished conversion of a folder into a
+    library is told here: the next link is filed as a library's). Everything else the worker was started with, the
+    transcripts folder included, is used from the next start. Thread-safe: the window writes, the worker reads. ``get`` keeps
+    its two-value shape; the device is read with ``device`` and the mode with ``keep_as``."""
 
-    def __init__(self, word_list: str, transcripts_remote: str, engine_device: str = "gpu") -> None:
+    def __init__(self, word_list: str, transcripts_remote: str, engine_device: str = "gpu",
+                 keep_as: str = "library") -> None:
         _check_device(engine_device)
+        _check_keep_as(keep_as)
         self._lock = threading.Lock()
         self._word_list = word_list
         self._remote = transcripts_remote
         self._device = engine_device
+        self._keep_as = keep_as
         self._remote_changes = 0
 
     def get(self) -> tuple[str, str]:
@@ -98,10 +102,16 @@ class LiveSettings:
         with self._lock:
             return self._device
 
+    def keep_as(self) -> str:
+        with self._lock:
+            return self._keep_as
+
     def set(self, word_list: str | None = None, transcripts_remote: str | None = None,
-            engine_device: str | None = None) -> None:
+            engine_device: str | None = None, keep_as: str | None = None) -> None:
         if engine_device is not None:
             _check_device(engine_device)
+        if keep_as is not None:
+            _check_keep_as(keep_as)
         with self._lock:
             if word_list is not None:
                 self._word_list = word_list or DEFAULT_WORD_LIST  # an empty value keeps the default, as in the file
@@ -111,11 +121,18 @@ class LiveSettings:
                 self._remote = transcripts_remote
             if engine_device is not None:
                 self._device = engine_device
+            if keep_as is not None:
+                self._keep_as = keep_as
 
 
 def _check_device(device: str) -> None:
     if device not in DEVICES:
         raise ValueError("the device is gpu or cpu")
+
+
+def _check_keep_as(keep_as: str) -> None:
+    if keep_as not in KEEP_AS_VALUES:
+        raise ValueError("the transcripts are kept as a folder or a library")
 
 
 def home_dir(env: Mapping[str, str]) -> Path:

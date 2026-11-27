@@ -1438,7 +1438,8 @@ def test_settings_shows_the_saved_key_inbox_and_date_when_the_person_comes_back_
         make, qtbot, home, github, canary, saved_before):
     credential.delete()
     screen = make(f"INBOX_REPO={INBOX}\n" if saved_before else "")
-    assert text_of(screen, "keyStatus") == "No laptop key saved yet."
+    assert text_of(screen, "keyStatus") == ("No laptop key saved yet." if saved_before
+                                            else "No phone inbox set up, so no laptop key is used.")
     page = phone(screen)
     page.phoneInbox.setText(INBOX)
     type_key(page, canary)

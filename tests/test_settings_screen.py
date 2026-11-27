@@ -519,11 +519,23 @@ def test_the_key_field_is_masked_and_hidden_until_replace_key(make):
     assert screen.keyEdit.text() == "" and screen.keyCheck.isVisible()
 
 
-def test_the_key_status_never_shows_the_key(make, canary):
+def test_no_inbox_means_credential_manager_is_not_asked(make, monkeypatch, canary):
+    # Review finding 23 (outside the fix): with no phone inbox, opening Settings never asks Credential Manager about a key.
+    credential.save(canary)  # (the test's own target) a key is there, so only "not asked" explains the no-key words
+    asked = []
+    real_exists = credential.exists
+    monkeypatch.setattr(credential, "exists", lambda: (asked.append(1), real_exists())[1])
     screen = make("")
+    assert asked == [] and text_of(screen, "keyStatus") == "No phone inbox set up, so no laptop key is used."
+    screen = make("INBOX_REPO=you/transcriber-inbox\n")
+    assert asked and text_of(screen, "keyStatus") == "A laptop key is saved on this laptop."
+
+
+def test_the_key_status_never_shows_the_key(make, canary):
+    screen = make("INBOX_REPO=you/transcriber-inbox\n")
     assert text_of(screen, "keyStatus") == "No laptop key saved yet."
     credential.save(canary)
-    screen = make("")
+    screen = make("INBOX_REPO=you/transcriber-inbox\n")
     assert text_of(screen, "keyStatus") == "A laptop key is saved on this laptop."
     assert canary not in " ".join(every_text(screen)) and canary[:6] not in " ".join(every_text(screen))
 

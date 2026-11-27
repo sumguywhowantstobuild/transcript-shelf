@@ -228,7 +228,7 @@ def _panel(name: str, header: str, header_name: str) -> tuple[QFrame, QVBoxLayou
 class _Page(QWidget):
     """What both pages share: the bar with its back button, a scrolling column of at most 760 pixels, a footer; the tickets
     of the background thread (read by the page's own timer, named, never bound methods, as in Settings); and the narrow
-    layout. ``back`` carries where it was opened from ("settings" or "board")."""
+    layout. ``back`` carries where it was opened from ("settings", "board", or "setup" for the first setup's Phone step)."""
 
     back = Signal(str)
 
@@ -396,7 +396,7 @@ class _Page(QWidget):
     def show_from(self, origin: str) -> None:
         """Shown again (or first): its back button leads to ``origin``; the timer runs while it is the page in view."""
         self._origin = origin
-        ui.plain(self.backButton, "‹ Board" if origin == "board" else "‹ Settings")
+        ui.plain(self.backButton, {"board": "‹ Board", "setup": "‹ First setup"}.get(origin, "‹ Settings"))
         self._key_saved = self._key_exists()  # the Settings group may have replaced or saved the key since the last visit
         self._timer.start()
         self._refresh()

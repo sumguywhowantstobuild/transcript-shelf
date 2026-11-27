@@ -24,7 +24,9 @@ the link. A written X post and a duplicate have none.
 
 In folder mode (``settings.keep_as``) none of the git parts exist: no outbox row is made, nothing is committed or pushed,
 there is no privacy check, no hand-change scan and no deleted-list lookup, and a deleted note's link simply files again.
-The worker makes no git call at all, and a note is written only through ``note_path``.
+The worker makes no git call at all, and a note is written only through ``note_path``. The mode follows ``ctx.live`` when the
+window gave the worker one (Make it a study library tells it when a conversion is done): the next link is filed as a
+library's, and the loop starts the backup it did not have.
 """
 
 import hashlib
@@ -128,16 +130,19 @@ class Outcome:
 
 
 def _current(ctx: Context) -> Context:
-    """``ctx`` with the word list, the backup address and the device the window last gave the worker (``ctx.live``), when it
-    has any; the rest of the settings are the ones the worker started with."""
+    """``ctx`` with the word list, the backup address, the device and the way the transcripts are kept that the window last
+    gave the worker (``ctx.live``), when it has any; the rest of the settings are the ones the worker started with."""
     if ctx.live is None:
         return ctx
     words, remote = ctx.live.get()
     device = ctx.live.device()
+    keep_as = ctx.live.keep_as()
     settings = ctx.settings
-    if words == settings.word_list and remote == settings.transcripts_remote and device == settings.engine_device:
+    if (words == settings.word_list and remote == settings.transcripts_remote and device == settings.engine_device
+            and keep_as == settings.keep_as):
         return ctx
-    return replace(ctx, settings=replace(settings, word_list=words, transcripts_remote=remote, engine_device=device))
+    return replace(ctx, settings=replace(settings, word_list=words, transcripts_remote=remote, engine_device=device,
+                                         keep_as=keep_as))
 
 
 def process(item: Item, ctx: Context) -> Outcome:
@@ -246,6 +251,10 @@ def _keep_captions(ctx: Context, item: Item, engine_dir: Path, cues: list[Cue]) 
 
 
 def _in_folder_mode(ctx: Context) -> bool:
+    """Whether the transcripts are kept as a plain folder now: what the window last told the worker (a finished conversion
+    to a library), else what the worker started with."""
+    if ctx.live is not None:
+        return ctx.live.keep_as() == "folder"
     return getattr(ctx.settings, "keep_as", "library") == "folder"  # (a test may run the loop with no settings at all)
 
 
@@ -795,6 +804,12 @@ def worker_loop(ctx: Context, finished: Callable[[Outcome | None], None], sleep=
     while stop is None or not stop.is_set():
         if _is_quitting(ctx):
             return
+        if backup is None and not _in_folder_mode(ctx):
+            # A folder was made a library while the worker ran (Make it a study library): from here the next links are filed as
+            # a library's, so the backup starts, with its first settle and look, as it would have at the start.
+            backup = _Backup(ctx)
+            backup.settle(at_start=True)
+            _scan_hand_changes(ctx)
         if work_one(ctx, finished):
             busy = True
             if backup is not None:

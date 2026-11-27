@@ -69,6 +69,13 @@ class Recorder:
         self.ctx = None
         self.finished = None
         self.worker_started = threading.Event()  # the worker runs in a thread
+        self.needs_setup = False  # what ``steps.needs_setup`` answers, and what it was asked
+        self.needs_asked: list[tuple] = []
+        self.steps = types.SimpleNamespace(SETUP_DONE_KEY="setup_done", needs_setup=self._needs)
+
+    def _needs(self, line, start_held: bool) -> bool:
+        self.needs_asked.append((line, start_held))
+        return self.needs_setup
 
     @property
     def window(self) -> FakeWindow:
@@ -104,6 +111,9 @@ def start(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(app, "MainWindow", FakeWindow)
     monkeypatch.setattr(app, "theme", types.SimpleNamespace(
         apply=lambda application, mode="dark": seen.themes.append((application, mode)) or mode))
+    # The logic half of first setup is replaced by a recorder: these tests are of the start-up path, and the setup screens are
+    # tested without the real module (tests/test_setup_screen.py).
+    monkeypatch.setattr(app, "_steps", lambda: seen.steps)
     seen.qapp = qapp
     return seen
 
@@ -537,7 +547,8 @@ def test_the_window_is_given_the_working_folder_the_repo_and_the_tag_completions
     assert window.blocked is False and window.open_outside is app.open_outside
     assert window.kwargs["home"] == tmp_path and window.kwargs["repo"] == transcripts
     assert set(window.kwargs) == {"home", "repo", "tags", "last_open", "recheck", "settings_screen", "keep_as",
-                                  "device_switcher", "device_of", "inbox", "settings_now"}
+                                  "device_switcher", "device_of", "inbox", "settings_now", "setup_screen", "show_setup",
+                                  "on_saved"}
     assert asked == []  # nothing is read until the window asks
     assert window.kwargs["tags"]() == ["python", "n8n"] and asked == [transcripts]
 
@@ -821,6 +832,8 @@ def test_the_real_window_opens_with_the_real_theme(qapp, tmp_path, monkeypatch, 
     monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
     monkeypatch.setattr(app, "repo_problem", lambda settings: None)
     monkeypatch.setattr(app, "worker_loop", lambda ctx, finished: None)
+    monkeypatch.setattr(app, "_steps", lambda: types.SimpleNamespace(SETUP_DONE_KEY="setup_done",
+                                                                     needs_setup=lambda line, held: False))
     titles: list[str] = []
 
     def look():  # asks again until the window is on screen, however slow the start was
@@ -1281,3 +1294,115 @@ def test_an_engine_path_with_no_name_is_a_settings_problem_and_the_window_still_
     assert window.blocked is True and start.worker_started.is_set() is False
     [notice] = window.notices
     assert notice.key == "check:settings" and "ENGINE_PATH that is not a folder with a name of its own" in notice.text
+
+
+# -- first setup: where the window opens, what the screens are given, what a conversion reaches (Task 16, the screens) ----------
+
+
+def test_the_window_opens_on_the_setup_screen_when_the_logic_says_it_is_needed(start, qapp):
+    start.needs_setup = True
+    assert run(qapp) == 0
+    window = start.window
+    assert window.kwargs["show_setup"] is True and callable(window.kwargs["setup_screen"])
+    (asked,) = start.needs_asked
+    assert asked == (window.line, False)  # the line, and whether the start checks hold links back (they passed)
+
+
+def test_a_start_that_is_held_back_asks_with_that_and_a_working_install_opens_on_the_board(start, qapp, monkeypatch):
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport(["FFmpeg is not installed."], []))
+    assert run(qapp) == 0
+    (asked,) = start.needs_asked
+    assert asked[1] is True and start.window.kwargs["show_setup"] is False  # the logic half said no: the board opens
+
+
+def test_settings_that_cannot_be_read_never_ask_for_setup(start, qapp, tmp_path):
+    (tmp_path / "settings.env").write_text("NOT_A_NAME=1\n", encoding="utf-8")
+    start.needs_setup = True
+    assert run(qapp) == 0
+    assert start.needs_asked == [] and start.window.kwargs["show_setup"] is False
+
+
+def test_the_setup_screen_is_made_with_the_gate_the_fresh_settings_and_the_running_worker_hook(start, qapp, tmp_path,
+                                                                                               monkeypatch):
+    made: list[dict] = []
+
+    class Recording:
+        def __init__(self, home, line, settings_of, gate, **kwargs):
+            made.append(dict(home=home, line=line, settings_of=settings_of, gate=gate, **kwargs))
+
+    monkeypatch.setattr(app, "SetupScreen", Recording)
+    assert run(qapp) == 0
+    window = start.window
+    hooks = dict(recheck=lambda: None, add_link=lambda text: ("", None), open_phone=lambda: None, open_note=lambda rel: None)
+    window.kwargs["setup_screen"](**hooks)
+    window.line.meta_set("setup_done", "1")  # setup was finished earlier: reopened from Settings it shows the mode as text
+    window.kwargs["setup_screen"](**hooks)
+    first, second = made
+    assert (first["read_only_mode"], second["read_only_mode"]) == (False, True)
+    assert first["home"] == tmp_path and first["line"] is window.line and first["steps"] is start.steps
+    assert first["recheck"] is hooks["recheck"] and first["add_link"] is hooks["add_link"]
+    screen = window.kwargs["settings_screen"]()
+    assert first["gate"] is screen._gate and first["gate"] is not None  # one gate: the worker's, the window's, both screens'
+    screen.deleteLater()
+    (tmp_path / "settings.env").write_text("KEEP_AS=folder\n", encoding="utf-8")
+    assert first["settings_of"]().keep_as == "folder"  # read from the file each time, not the start's copy
+    (tmp_path / "settings.env").write_text("NOT_A_NAME=1\n", encoding="utf-8")
+    assert first["settings_of"]() is None
+    assert first["on_saved"] == window.kwargs["on_saved"]  # both are the running app's ``_Checks.apply_saved``
+
+
+def test_settings_screens_are_given_the_gate_and_the_logic_half(start, qapp, tmp_path):
+    assert run(qapp) == 0
+    screen = start.window.kwargs["settings_screen"]()
+    assert screen._gate is not None and screen._steps is start.steps
+    screen.deleteLater()
+
+
+def test_a_conversion_to_a_library_reaches_the_worker_and_the_next_check(tmp_path, monkeypatch):
+    from study_transcriber.progress import ProgressBox
+
+    from study_transcriber.settings import LiveSettings
+
+    calls: list = []
+
+    class Live(LiveSettings):
+        def set(self, *args, **kwargs):
+            calls.append((args, kwargs))
+            super().set(*args, **kwargs)
+
+    (tmp_path / "settings.env").write_text("KEEP_AS=folder\nTRANSCRIPTS_REMOTE=https://github.com/o/old.git\n", encoding="utf-8")
+    monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
+    checks = app._Checks(tmp_path, None, ProgressBox(), [])
+    checks.settings = app.load_settings(tmp_path, {"USERPROFILE": str(tmp_path)})
+    checks.apply_saved({"KEEP_AS": "library"})  # no worker yet: the settings in hand are the ones the next start reads
+    assert checks.settings.keep_as == "library" and calls == []
+    checks.settings = app.load_settings(tmp_path, {"USERPROFILE": str(tmp_path)})
+    checks.live, checks.running = Live("A.", "https://github.com/o/old.git", keep_as="folder"), True
+    # what a conversion publishes, from its own thread: the mode and the cleared address reach the worker in one call
+    worker = threading.Thread(target=checks.apply_saved, args=({"KEEP_AS": "library", "TRANSCRIPTS_REMOTE": ""},))
+    worker.start()
+    worker.join(5)
+    assert len(calls) == 1 and checks.live.keep_as() == "library" and checks.live.get()[1] == ""
+    assert checks.settings.keep_as == "library" and checks.settings.transcripts_remote == ""
+    assert checks.recheck().keep_as == "library"  # and Check again shows a library's controls, with the worker running
+    checks.apply_saved({"WORD_LIST": "B."})
+    assert checks.live.keep_as() == "library"  # only a mode that was saved is passed on
+
+
+def test_the_started_worker_is_told_the_mode_it_was_started_in(tmp_path, monkeypatch):
+    from study_transcriber.progress import ProgressBox
+
+    seen: list[str] = []
+
+    class Live:
+        def __init__(self, word_list, remote, device="gpu", keep_as="library"):
+            seen.append(keep_as)
+
+    started: list = []
+    monkeypatch.setattr(app, "LiveSettings", Live)
+    monkeypatch.setattr(app, "threading", types.SimpleNamespace(
+        Thread=lambda target, args, daemon: types.SimpleNamespace(start=lambda: started.append(args[0]))))
+    (tmp_path / "settings.env").write_text("KEEP_AS=folder\n", encoding="utf-8")
+    checks = app._Checks(tmp_path, None, ProgressBox(), [])
+    checks._start_worker(app.load_settings(tmp_path, {"USERPROFILE": str(tmp_path)}))
+    assert seen == ["folder"] and len(started) == 1  # a folder's worker makes no git call from its first link

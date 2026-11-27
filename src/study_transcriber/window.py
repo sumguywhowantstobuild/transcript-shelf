@@ -29,6 +29,7 @@ from study_transcriber import progress, theme, ui
 from study_transcriber.commit import BackupState, is_note_path
 from study_transcriber.inbox import InboxChecks, Outcome
 from study_transcriber.line import ENGINE_FAILURE, Line, folder_key
+from study_transcriber.linkline import Entry, parse_line
 from study_transcriber.notices import LastOpen, Notice, Recheck
 from study_transcriber.repo import note_path
 from study_transcriber.progress import ProgressBox, Reply
@@ -712,9 +713,19 @@ class MainWindow(QMainWindow):
                  device_switcher: DeviceSwitcher | None = None,
                  device_of: Callable[[], str] = lambda: "gpu", inbox: InboxChecks | None = None,
                  settings_now: Callable[[], Settings | None] = lambda: None,
-                 caption_file: Callable[[Path, int], Path | None] | None = None) -> None:
+                 caption_file: Callable[[Path, int], Path | None] | None = None,
+                 setup_screen: Callable[..., QWidget] | None = None, show_setup: bool = False,
+                 on_saved: Callable[[dict[str, str]], None] | None = None) -> None:
         super().__init__()
         self._line = line
+        # First setup: made from the factory with the window's side of it (the start checks again, the paste bar's add, the phone
+        # page, opening a note), shown in place of the board while it is open. ``show_setup`` opens it first, as the app does on
+        # a first open. ``on_saved`` is told what a conversion to a study library saved, for a conversion the window has taken
+        # over from a Settings screen that was closed.
+        self._setup_factory = setup_screen
+        self._setup_page: QWidget | None = None
+        self._on_saved = on_saved
+        self._conversion = None
         # Read: the panel that takes the board's place while a note is read (None when it is not open), and how it finds the
         # kept captions of a filing (None: the caption store's own lookup).
         self._read_page: QWidget | None = None
@@ -819,6 +830,8 @@ class MainWindow(QMainWindow):
         self._timer.timeout.connect(self._poll)
         self._timer.start()
         self._poll()
+        if show_setup:
+            self._show_setup()
 
     # ---- building ------------------------------------------------------------------------------------------
 
@@ -943,8 +956,17 @@ class MainWindow(QMainWindow):
     def _check_again(self) -> None:
         """Run the start-up checks again: the problems that are gone leave, what still stands is shown, and once
         nothing holds links back the worker starts (the start-up's ``recheck`` starts it) and the waiting links run."""
-        if self._recheck is None:
+        looked = self._run_recheck()
+        if looked is None:
             return
+        self.show_reply(Reply("plain", looked[1]))
+        self._poll()
+
+    def _run_recheck(self) -> tuple[Recheck, str] | None:
+        """The start-up checks again, drawn (notices, the held-back state, the mode and the folder), without a word on the reply
+        line: what was found and the words Check again says of it. None when there is nothing to run them with."""
+        if self._recheck is None:
+            return None
         found = self._recheck()
         was_blocked = self._blocked
         keys = {notice.key for notice in found.notices}
@@ -973,8 +995,71 @@ class MainWindow(QMainWindow):
             words = "Still a problem; see the notice."
         else:
             words = "Fixed."
-        self.show_reply(Reply("plain", words))
+        return found, words
+
+    # ---- First setup, in place of the board ----------------------------------------------------------------------------
+
+    def _show_setup(self) -> None:
+        """The first setup in place of the board (made once; shown again when Settings returns to it)."""
+        if self._setup_factory is None:
+            return
+        if self._setup_page is not None:
+            self._stack.setCurrentWidget(self._setup_page)
+            return
+        page = self._setup_factory(recheck=self._recheck_for_setup, add_link=self._add_for_setup,
+                                   open_phone=self._open_phone_from_setup, open_note=self._open_note_from_setup)
+        page.finished.connect(self._setup_finished)
+        page.leave.connect(self._close_setup)
+        self._setup_page = page
+        self._stack.addWidget(page)
+        self._stack.setCurrentWidget(page)
+
+    def _close_setup(self) -> None:
+        page, self._setup_page = self._setup_page, None
+        if page is None:
+            return
+        self._stack.setCurrentIndex(0)
+        self._stack.removeWidget(page)
+        page.close()  # stops its timer and drops the answers it still had out
+        page.deleteLater()
+
+    def _setup_finished(self) -> None:
+        """Finish setup: the line is marked done (by the screen); the start checks run again, which start the worker, and the
+        board is shown."""
+        self._close_setup()
+        looked = self._run_recheck()
+        held = looked is not None and looked[0].blocked
+        self.show_reply(Reply("plain", "Setup is done, but a problem still holds links back; see the notice." if held
+                              else "Setup is done."))
         self._poll()
+
+    def _recheck_for_setup(self) -> Recheck:
+        """Try one link's start checks: Check again, silently (the setup screen is in front of the reply line)."""
+        looked = self._run_recheck()
+        self._poll()
+        return looked[0] if looked is not None else Recheck([], self._blocked, self._repo, None)
+
+    def _add_for_setup(self, text: str) -> tuple[str, int | None]:
+        """Try one link's add: the paste bar's own path (``progress.add_reply``, source paste). Returns its words and the id of
+        the line's item for that link (None when nothing was added or found), so the screen follows that item by its id."""
+        parsed = parse_line(text)
+        reply, _action = progress.add_reply(text, self._line, self._blocked, self._box.info()[0])
+        found = None
+        if isinstance(parsed, Entry) and parsed.file is None:
+            snapshot = self._line.snapshot()
+            items = ([snapshot.current] if snapshot.current is not None else []) + snapshot.waiting + snapshot.failed
+            found = next((item.id for item in items if item.url == parsed.url and item.file_path is None), None)
+        self._draw_lists()
+        return (reply.text if reply is not None else ""), found
+
+    def _open_phone_from_setup(self) -> None:
+        """The Phone step's button: Settings' Phone setup, whose back button leads here."""
+        self._show_settings("phone-setup")
+
+    def _open_note_from_setup(self, rel: str, folder: str | None = None) -> None:
+        """Open note on the test link's filing: with the folder it was filed in, so a note of another transcripts folder is
+        refused by the board's own check (``_open_filed_note``), not opened under a matching name here."""
+        self._open_filed_note(rel, folder)
 
     # ---- Settings, in place of the board -----------------------------------------------------------------------------
 
@@ -992,6 +1077,8 @@ class MainWindow(QMainWindow):
             self.show_reply(Reply("plain", "Settings could not be opened: fix the problem in the notice first."))
             return
         screen.leave.connect(self._close_settings)
+        if hasattr(screen, "open_setup"):
+            screen.open_setup.connect(self._open_setup_from_settings)
         self._settings_page = screen
         self._stack.addWidget(screen)
         self._stack.setCurrentWidget(screen)
@@ -1004,6 +1091,14 @@ class MainWindow(QMainWindow):
                 wall=self._wall, listed=lambda: self._phone_listed)
             if page == "renew":
                 screen.show_renew("board")
+            elif page == "phone-setup":
+                screen.show_phone("setup")
+
+    def _open_setup_from_settings(self) -> None:
+        """Open first setup… in Settings: Settings closes (it asked about unsaved changes first) and the setup screen takes its
+        place. The setup screen is read only for the mode once setup is done."""
+        self._close_settings("")
+        self._show_setup()
 
     def _next_check_in(self) -> float | None:
         """Seconds to the next scheduled check of the phone inbox (None while one is out, or with no phone parts)."""
@@ -1023,15 +1118,40 @@ class MainWindow(QMainWindow):
         screen, self._settings_page = self._settings_page, None
         if screen is None:
             return
-        self._stack.setCurrentIndex(0)
+        if self._setup_page is not None:  # Settings was opened from the first setup (its Phone step): back to it
+            self._stack.setCurrentWidget(self._setup_page)
+        else:
+            self._stack.setCurrentIndex(0)
         self._stack.removeWidget(screen)
         running = screen.running_switch() if hasattr(screen, "running_switch") else None
+        converting = screen.running_conversion() if hasattr(screen, "running_conversion") else None
+        converted = getattr(screen, "converted", False)
         screen.close()  # not only hidden: closing stops its timer and drops the checks it still has out
         screen.deleteLater()
+        if converted:  # a conversion finished in Settings: the board now follows the new mode
+            self._run_recheck()
+        if converting is not None:  # a conversion the screen started goes on: the window says how it ends
+            self._conversion = converting
         if running is not None:  # a switch the screen started goes on: the window says how it ends
             self.adopt_switch(running)
         elif reply:
             self.show_reply(Reply("plain", reply))
+
+    def _poll_conversion(self) -> None:
+        """The end of a conversion the window took over from a closed Settings screen: said on the reply line, the running
+        worker told the mode from its next link, and the board's controls follow the mode as after Check again."""
+        run = self._conversion
+        if run is None or not run.done:
+            return
+        self._conversion = None
+        result = run.result
+        if not result.ok:
+            self.show_reply(Reply("bad", result.message))
+            return
+        if self._on_saved is not None:
+            self._on_saved({"KEEP_AS": "library", "TRANSCRIPTS_REMOTE": ""})  # (the step published it; idempotent)
+        self._run_recheck()
+        self.show_reply(Reply("plain", result.message))
 
     def _backup_now(self) -> None:
         """The backup's Try now (or Check again on a pause): the worker tries once the line is idle. A folder has no backup:
@@ -1740,6 +1860,7 @@ class MainWindow(QMainWindow):
         if replies:  # the last one, but a refusal with its File it anyway is not lost to plain replies after it
             self.show_reply(next((r for r in reversed(replies) if r.again is not None), replies[-1]))
         self._poll_switch()
+        self._poll_conversion()
         stuck = self._box.take_stuck()  # taken once: the board's notice and the tray both get it
         if stuck:
             self.notices.set("stuck", notice_words.stuck_notice())

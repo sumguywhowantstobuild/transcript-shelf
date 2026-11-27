@@ -22,6 +22,11 @@
 - Saved subtitles come in short lines timed to the speech (up to two lines of about 42 characters, shorter for Japanese
   and Chinese), made from the engine's word timings; a single long word stays whole. If short lines are unavailable,
   you can save the engine's long captions, under their own label, when the filing has a kept copy.
+- First-time setup: the first open asks how to keep transcripts (a folder or a study library), then walks through the
+  programs (with their install commands, and yt-dlp fetched and checked), the speech engine download for the graphics
+  card or the processor with a test clip, the transcripts folder, the phone inbox, a shortcut and one test link. Steps
+  can be done in any order and stay done if you close it; an install that already works skips it.
+- Settings can turn a folder into a study library, showing first what will be kept in its history and what stays out.
 
 ### Changed
 <!-- changes to existing behavior -->

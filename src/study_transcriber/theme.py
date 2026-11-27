@@ -219,6 +219,45 @@ QListView#tagPopup { background: $win; color: $text; border: 1px solid $line; ou
 QListView#tagPopup::item { padding: 4px 10px; }
 QListView#tagPopup::item:selected { background: $sel; color: $accentText; }
 
+QWidget#setupPage { background: $win; }
+QFrame#setupBar { background: $bar; border: 0; border-bottom: 1px solid $hair; }
+QFrame#setupFooter { background: $bar; border: 0; border-top: 1px solid $hair; }
+QFrame#setupList { background: transparent; border: 0; border-right: 1px solid $hair; }
+QFrame#setupList[narrow="true"] { border-right: 0; border-bottom: 1px solid $hair; }
+QScrollArea#setupPanelScroll, QWidget#setupPanel, QWidget#setupModePage { background: $win; border: 0; }
+QPushButton[role="step"] { background: transparent; color: $text; border: 0; border-bottom: 1px solid $hair;
+                           border-left: 3px solid transparent; text-align: left; padding: 0; }
+QPushButton[role="step"][selected="true"] { background: $sel; border-left: 3px solid $accentText; }
+QPushButton[role="step"]:focus { border: 1px solid $accentText; }
+QLabel[role="stepName"] { color: $text; }
+QLabel[role="stepState"] { color: $muted; }
+QLabel[role="stepState"][tone="ok"] { color: $ok; }
+QLabel[role="stepState"][tone="bad"] { color: $danger; }
+QLabel[role="stepState"][tone="busy"] { color: $accentText; }
+QFrame[role="programList"] { background: transparent; border: 1px solid $hair; border-radius: 6px; }
+QFrame[role="programRow"] { background: transparent; border: 0; border-bottom: 1px solid $hair; }
+QFrame[role="programRow"][last="true"] { border-bottom: 0; }
+QLabel[role="programTag"] { color: $ok; }
+QLabel[role="programTag"][tone="bad"] { color: $danger; }
+QLabel[role="programTag"][tone="warn"] { color: $warn; }
+QLabel[role="command"] { color: $text; background: $panel; border: 1px solid $hair; border-radius: 4px; padding: 3px 8px; }
+QFrame[role="optionCard"] { background: transparent; border: 1px solid $hair; border-radius: 6px; }
+QFrame[role="optionCard"][suggested="true"] { border: 1px solid $accentLine; }
+QLabel[role="optionTag"] { color: $accentText; background: $sel; border: 1px solid $accentLine; border-radius: 3px;
+                           padding: 0 7px; }
+QPushButton#setupFinish { background: transparent; color: $muted; border: 1px solid $line; border-radius: 4px;
+                          padding: 0 18px; }
+QPushButton#setupFinish[ready="true"] { background: $accent; color: $onAccent; border: 1px solid $accent; }
+QPushButton#setupFinish[ready="true"]:focus { border: 1px solid $text; }
+QPushButton#setupFinish:focus { border: 1px solid $accentText; }
+QLabel#setupFooterText { color: $muted; }
+QLabel#setupFooterText[kind="bad"] { color: $danger; }
+QLabel#setupFooterText[kind="ok"] { color: $text; }
+QDialog#libraryDialog { background: $win; }
+QPlainTextEdit#libraryUntracked { background: $panel; color: $text; border: 1px solid $hair; border-radius: 4px;
+                                  selection-background-color: $accent; selection-color: $onAccent; }
+QDialog#libraryDialog QPushButton[role="primary"]:disabled { background: transparent; color: $muted; border: 1px solid $line; }
+
 QScrollBar:vertical { background: $win; width: 12px; margin: 0; }
 QScrollBar::handle:vertical { background: $line; border-radius: 4px; min-height: 28px; margin: 2px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }

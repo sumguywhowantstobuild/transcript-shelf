@@ -38,6 +38,13 @@ switch is the window's (``switcher.DeviceSwitcher``: its own thread, under the w
 while a link runs), and this row only starts it and shows its progress in plain words. The choice is not a setting to Save:
 only a finished switch writes ``ENGINE_DEVICE``, and the screen then takes the new file as the one it knows, so its own Save
 is not asked about a hand edit it did not make.
+
+The transcripts group ends with two buttons (Task 16). Open first setup… (always) asks about unsaved changes as Back does, then
+tells the window to put the first setup in this screen's place. Make it a study library… (a folder, with Git found by the
+programs check) looks at what the conversion would do on the background thread, shows it (``setup_screen.LibraryPreviewDialog``)
+and, on Convert, runs ``steps.make_library`` on a thread of its own under the window's gate (``setup_screen.ConversionRun``),
+read on this screen's timer. A conversion still running when the screen is closed is the window's to follow
+(``running_conversion``); one that worked tells the running worker through ``on_saved`` (``KEEP_AS=library``).
 """
 
 import dataclasses
@@ -58,6 +65,7 @@ from PySide6.QtWidgets import (
 from study_transcriber import _version, background, credential, net, theme, ui
 from study_transcriber.commit import backup_privacy, parse_github_remote
 from study_transcriber.engine_setup import engine_problem
+from study_transcriber.line import folder_key
 from study_transcriber.proc import run
 from study_transcriber.settings import (
     THEMES, FileChanged, Settings, SettingsError, file_stamp, is_inbox_name, parse_date, write_values,
@@ -90,6 +98,8 @@ _DEVICE_ITEMS = {"Graphics card": "gpu", "Processor": "cpu"}  # what the choice 
 _DEVICE_WORDS = {"gpu": "the graphics card", "cpu": "the processor"}
 _DEVICE_NOTE = ("A new engine is set up and checked first, and takes the place of the working one only when it passes. "
                 "Transcribing on the processor is slower: a 10-minute video takes about 1 to 4 minutes on a recent laptop.")
+_TRANSCRIPTS_NOTES = {True: "Notes are written here, as plain files in a folder.",
+                      False: "Notes are written here, in a folder that is a git repository of its own."}
 _SECTIONS = (("transcripts", "TRANSCRIPTS"), ("backup", "BACKUP"), ("phone", "PHONE INBOX"), ("words", "WORDS"),
              ("programs", "PROGRAMS"), ("look", "LOOK"), ("updates", "UPDATES"))
 
@@ -366,6 +376,19 @@ def key_failure_words(kind: str, detail: int | None, step: int, inbox: str) -> s
     return _KEY_GITHUB_UNUSABLE
 
 
+def _preview_job(steps, home: Path, settings: Settings, git: Callable) -> tuple:
+    """On the background thread: what the conversion would do, and whether git has no name and email on this computer (when the
+    logic half can tell: the conversion itself says so too, if it was not asked up front). A refusal comes back as its words."""
+    preview = steps.library_preview(home, settings, git=git)
+    asker = getattr(steps, "git_identity_missing", None)
+    if isinstance(preview, str) or asker is None:
+        return preview, False
+    try:
+        return preview, bool(asker(home, git=git))
+    except Exception:  # the question is only an early one: the conversion asks again when it needs the answer
+        return preview, False
+
+
 def days_words(text: str, today: date) -> tuple[str, str]:
     """The words under an expiry date field for what is typed, and their tone ("bad" or "")."""
     text = text.strip()
@@ -396,6 +419,7 @@ class SettingsScreen(QWidget):
     row is not there."""
 
     leave = Signal(str)
+    open_setup = Signal()  # Open first setup… (the window shows the setup screen in the screen's place)
 
     def __init__(self, home: Path, settings: Settings, *, submit: Callable = background.submit,
                  github: Callable = net.github, git: Callable = run, which: Callable = shutil.which,
@@ -403,8 +427,15 @@ class SettingsScreen(QWidget):
                  ask_replace: Callable = ask_replace, choose_folder: Callable = choose_folder,
                  poll_ms: int = 100, on_saved: Callable[[dict[str, str]], None] | None = None,
                  inbox_guard: _InboxGuard | None = None, active_folder: Path | None = None,
-                 device_switcher: DeviceSwitcher | None = None) -> None:
+                 device_switcher: DeviceSwitcher | None = None, steps=None, gate=None,
+                 ask_convert: Callable | None = None) -> None:
         super().__init__()
+        self._steps = steps  # the logic half (None: ``setup_steps``, imported when Make it a study library… is pressed)
+        self._gate = gate  # the worker's gate: the conversion runs under the window's reservation of it
+        self._ask_convert = ask_convert
+        self._conversion = None  # the conversion this screen started, until its end has been shown
+        self._library_preview = None  # what it was shown for, to ask again with a name and email if git has none
+        self.converted = False  # a conversion finished here: the window then looks at the mode again
         self._switcher = device_switcher
         self._switch_run: SwitchRun | None = None  # the switch this screen started, until its end has been shown
         self._shown_switch_text = ""
@@ -544,9 +575,15 @@ class SettingsScreen(QWidget):
         self.transcriptsChoose.clicked.connect(self._choose)
         body.addLayout(_row(self.transcriptsEdit, self.transcriptsChoose))
         note = _text("transcriptsNote", muted=True)
-        ui.plain(note, "Notes are written here, as plain files in a folder." if self._folder_mode
-                 else "Notes are written here, in a folder that is a git repository of its own.")
+        ui.plain(note, _TRANSCRIPTS_NOTES[self._folder_mode])
         body.addWidget(note)
+        self.transcriptsNote = note
+        self.openSetup = _button("openSetup", "Open first setup…")
+        self.openSetup.clicked.connect(self._open_setup)
+        self.makeLibrary = _button("makeLibrary", "Make it a study library…")
+        self.makeLibrary.clicked.connect(self._make_library)
+        body.addLayout(_row(self.openSetup, self.makeLibrary, stretch=None))
+        self.makeLibrary.hide()  # shown once the programs check has found Git, for a folder
 
     def _build_backup(self, body: QVBoxLayout) -> None:
         self.backupEdit = _field("backupEdit", "Backup address", "https://github.com/owner/name.git")
@@ -811,10 +848,12 @@ class SettingsScreen(QWidget):
                 del self._pending[key]
                 getattr(self, done)(ticket, *args)
         self._poll_switch()
+        self._poll_conversion()
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt's name)
         """The screen is going (the window closes it on leaving): it stops polling, and answers still out are dropped. A key
-        check still out is dropped too, not only its answer: its job will not store the key when it ends."""
+        check still out is dropped too, not only its answer: its job will not store the key when it ends. A conversion goes on
+        (it is the window's to follow, see ``running_conversion``)."""
         self._timer.stop()
         self._pending.clear()
         self._check_state.closed.set()
@@ -868,6 +907,9 @@ class SettingsScreen(QWidget):
         self._check_state.typed = text.strip()  # no lock: typing never waits for a credential write
 
     def _refresh_key_status(self) -> None:
+        if not self._settings.inbox_repo:  # no phone inbox: Credential Manager is not asked about a key that has no use
+            ui.plain(self.keyStatus, "No phone inbox set up, so no laptop key is used.")
+            return
         try:
             saved = credential.exists()
         except credential.CredentialError:
@@ -973,7 +1015,7 @@ class SettingsScreen(QWidget):
     def _page_back(self, origin: str) -> None:
         """A page's back button: to the groups, or (opened from the board's reminder) out of Settings. Never asks: what a
         page saves it saved at once, and what Settings has typed and not saved is still on its fields."""
-        if origin == "board":
+        if origin in ("board", "setup"):  # out of Settings: to the board, or to the first setup that opened the page
             self.leave.emit("")
         else:
             self._show_saved()
@@ -1110,12 +1152,129 @@ class SettingsScreen(QWidget):
     def _programs_checked(self, ticket: background.Ticket) -> None:
         self.programsCheck.setEnabled(True)
         found = {} if ticket.error is not None else {program.name: program for program in ticket.result}
+        git = found.get("Git")  # Make it a study library… needs a folder and Git
+        self.makeLibrary.setVisible(self._settings.keep_as == "folder" and git is not None and git.where is not None)
         for name, (_, where) in self.program_rows.items():
             program = found.get(name)
             missing_words = "Not found" + (f": {program.note}" if program is not None and program.note else "")
             ui.plain(where, program.where if program is not None and program.where else missing_words)
             missing = program is None or program.where is None
             _tone(where, "bad" if missing and not (program is not None and program.optional) else "")
+
+    # ---- Open first setup… and Make it a study library… ---------------------------------------------------------------
+
+    def _open_setup(self) -> None:
+        """The first setup in this screen's place (read only for the mode once setup is done: the window decides). Unsaved
+        changes are asked about first, as for Back."""
+        if self.confirm_leave():
+            self.open_setup.emit()
+
+    def _logic(self):
+        if self._steps is None:
+            from study_transcriber import setup_screen
+            self._steps = setup_screen._default_steps()
+        return self._steps
+
+    def _make_library(self) -> None:
+        """Look at what the conversion would do (on the background thread: it runs git), then ask, then convert on a thread of
+        its own under the window's reservation of the worker. Nothing is changed before the person says Convert."""
+        if self._conversion is not None or "library-preview" in self._pending:
+            return
+        # The folder shown, the folder saved and the folder the running worker files into must be one: the conversion is of the
+        # saved folder, and the worker would otherwise be switched to library mode for a folder that was never converted.
+        if self.transcriptsEdit.text().strip() != str(self._settings.transcripts):
+            self._say("Save or undo the folder change first.", bad=True)
+            return
+        if folder_key(self._settings.transcripts) != folder_key(self._active_folder):
+            self._say("Restart Transcriber to use the new folder first.", bad=True)
+            return
+        steps, home, settings, git = self._logic(), self._home, self._settings, self._git
+        self.makeLibrary.setEnabled(False)
+        self._say("Looking at the folder…")
+        self._start("library-preview", lambda: _preview_job(steps, home, settings, git), "_library_previewed")
+
+    def _library_previewed(self, ticket: background.Ticket) -> None:
+        if ticket.error is not None:
+            self.makeLibrary.setEnabled(True)
+            self._say("The folder could not be looked at because of an unexpected problem. Try again.", bad=True)
+            return
+        preview, identity_missing = ticket.result
+        if isinstance(preview, str):  # a refusal, in plain words: nothing was changed
+            self.makeLibrary.setEnabled(True)
+            self._say(preview, bad=True)
+            return
+        self._ask_and_convert(preview, identity_missing)
+
+    def _ask_and_convert(self, preview, identity_needed: bool) -> bool:
+        """Ask Convert or Cancel (with the name and email when git has none on this computer) and, on Convert, start the
+        conversion with them. False when it was cancelled."""
+        from study_transcriber import setup_screen
+        ask = self._ask_convert or setup_screen.ask_convert
+        answer = ask(self, preview, True) if identity_needed else ask(self, preview)
+        if not answer:
+            self.makeLibrary.setEnabled(True)
+            return False
+        identity = answer if isinstance(answer, tuple) else None
+        steps, home, settings, gate = self._logic(), self._home, self._settings, self._gate
+        on_saved = self._on_saved
+        # The step calls this on the conversion's thread, once the mode and the cleared backup address are saved and before the
+        # worker is let go: it hands both to the running worker in one call. Only plain attributes and ``LiveSettings`` are
+        # touched there, never a widget; the screen's own widgets follow on its timer (``_conversion_worked``).
+        publish = ((lambda mode: on_saved({"KEEP_AS": mode, "TRANSCRIPTS_REMOTE": ""})) if on_saved is not None else None)
+        self._say("Making a study library…")
+        self._library_preview = preview
+        self._conversion = setup_screen.ConversionRun().start(
+            lambda: steps.make_library(home, settings, preview, gate, identity=identity, publish=publish))
+        return True
+
+    def _poll_conversion(self) -> None:
+        run = self._conversion
+        if run is None or not run.done:
+            return
+        self._conversion = None
+        result = run.result
+        self.makeLibrary.setEnabled(True)
+        if not result.ok:
+            self._say(result.message, bad=True)
+            if getattr(result, "needs_identity", False) and self._library_preview is not None:
+                # git has no name and email here (nothing was changed): ask for them, then run the same conversion again
+                self.makeLibrary.setEnabled(False)
+                if not self._ask_and_convert(self._library_preview, True):
+                    self.makeLibrary.setEnabled(True)
+            return
+        self._conversion_worked(result.message)
+
+    def _conversion_worked(self, words: str) -> None:
+        """The conversion finished: the running worker follows from its next link (``on_saved``), and the screen takes the new
+        file as the one it knows, so its own Save is not asked about a hand edit it did not make."""
+        self.converted = True
+        self._settings = dataclasses.replace(self._settings, keep_as="library", transcripts_remote="")  # no backup yet
+        self.makeLibrary.hide()
+        try:
+            self._stamp = file_stamp(self._home)
+        except SettingsError:
+            pass
+        if self._on_saved is not None:  # (the step published it already; this covers a step that had nothing to publish to)
+            self._on_saved({"KEEP_AS": "library", "TRANSCRIPTS_REMOTE": ""})
+        self._show_library_controls()
+        self._say(words)
+
+    def _show_library_controls(self) -> None:
+        """The controls that depend on the mode, rebuilt for a library: the backup group (with the address empty, as the
+        conversion left it, so Save finds nothing changed), the folder's note, and Git no longer optional."""
+        self._folder_mode = False
+        self.backupEdit.setText("")
+        self._initial["TRANSCRIPTS_REMOTE"] = ""
+        _show(self.backupResult, "")
+        self.sections["backup"].setVisible(True)
+        ui.plain(self.transcriptsNote, _TRANSCRIPTS_NOTES[False])
+        ui.plain(self.program_rows["Git"][0], "Git")
+        self._check_programs()  # Git is looked for as a need now
+
+    def running_conversion(self):
+        """The conversion this screen started and has not yet read the end of, finished or not: the window takes it over when the
+        screen is closed, so its end (a finished one included, which no timer will read any more) is still said."""
+        return self._conversion
 
     # ---- the speech engine's device ---------------------------------------------------------------------------------
 
