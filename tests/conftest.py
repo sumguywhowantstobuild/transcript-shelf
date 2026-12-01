@@ -148,6 +148,16 @@ def no_real_notepad(monkeypatch):
     monkeypatch.setattr(_proc, "open_settings_file", refuse)
 
 
+@pytest.fixture(autouse=True)
+def no_motion(monkeypatch):
+    """The setup screen reads Windows' "Animation effects" setting (``motion.reduced``) each time it is shown. No test may depend
+    on the machine it runs on, so every test sees animation effects off, and nothing moves; a test of motion turns it back on
+    with ``monkeypatch.setattr(motion, "reduced", lambda: False)`` (and test_motion.py holds the real function)."""
+    from study_transcriber import motion
+
+    monkeypatch.setattr(motion, "reduced", lambda: True)
+
+
 REAL_OPEN_WINDOWS_SECURITY = _proc.open_windows_security  # the real one, checked with ``start_outside`` recorded
 
 

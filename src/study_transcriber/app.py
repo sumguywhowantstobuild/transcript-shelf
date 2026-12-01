@@ -284,13 +284,18 @@ def _fresh_settings(home) -> Settings | None:
 def _setup_screen(home, line, checks: _Checks, gate: WorkerGate, steps) -> Callable[..., SetupScreen]:
     """The window's first setup: made with the window's side of it (its start checks again, the paste bar's add, the phone page
     and opening a note). Opened once setup is done (from Settings), it shows the mode as text only. What a step saves that the
-    running worker follows (the mode, the device) reaches it through ``checks.apply_saved``."""
+    running worker follows (the mode, the device) reaches it through ``checks.apply_saved``. The first-open motion is for the
+    first screen made in a run while setup is not done: the factory is shared with the read-only reopen from Settings, which
+    never plays it."""
+    made: list[bool] = []
+
     def make(recheck, add_link, open_phone, open_note) -> SetupScreen:
         done = line.meta_get(steps.SETUP_DONE_KEY) == "1"
+        first_open = not done and not made
+        made.append(True)
         return SetupScreen(home, line, lambda: _fresh_settings(home), gate, recheck=recheck, add_link=add_link,
                            open_phone=open_phone, read_only_mode=done, steps=steps, on_saved=checks.apply_saved,
-                           open_note=open_note,
-                           active_folder=lambda: checks.settings.transcripts if checks.running and checks.settings else None)
+                           open_note=open_note, first_open=first_open)
     return make
 
 

@@ -1540,6 +1540,8 @@ def test_the_setup_screen_is_made_with_the_gate_the_fresh_settings_and_the_runni
     window.kwargs["setup_screen"](**hooks)
     first, second = made
     assert (first["read_only_mode"], second["read_only_mode"]) == (False, True)
+    assert (first["first_open"], second["first_open"]) == (True, False)  # only the first screen of a run, while not done
+    assert {"active_folder", "confirm_push", "github"}.isdisjoint(first)  # (the backup left setup)
     assert first["home"] == tmp_path and first["line"] is window.line and first["steps"] is start.steps
     assert first["recheck"] is hooks["recheck"] and first["add_link"] is hooks["add_link"]
     screen = window.kwargs["settings_screen"]()
@@ -1550,6 +1552,39 @@ def test_the_setup_screen_is_made_with_the_gate_the_fresh_settings_and_the_runni
     (tmp_path / "settings.env").write_text("NOT_A_NAME=1\n", encoding="utf-8")
     assert first["settings_of"]() is None
     assert first["on_saved"] == window.kwargs["on_saved"]  # both are the running app's ``_Checks.apply_saved``
+
+
+def test_only_the_first_screen_made_in_a_run_while_setup_is_not_done_plays_the_first_open(start, qapp, monkeypatch):
+    made: list[dict] = []
+
+    class Recording:
+        def __init__(self, home, line, settings_of, gate, **kwargs):
+            made.append(kwargs)
+
+    monkeypatch.setattr(app, "SetupScreen", Recording)
+    assert run(qapp) == 0
+    window = start.window
+    hooks = dict(recheck=lambda: None, add_link=lambda text: ("", None), open_phone=lambda: None, open_note=lambda rel: None)
+    for _ in range(3):  # the factory is shared with the read-only reopen: each call is another screen
+        window.kwargs["setup_screen"](**hooks)
+    assert [each["first_open"] for each in made] == [True, False, False]
+
+
+def test_a_screen_made_after_setup_is_done_never_plays_the_first_open(start, qapp, monkeypatch):
+    made: list[dict] = []
+
+    class Recording:
+        def __init__(self, home, line, settings_of, gate, **kwargs):
+            made.append(kwargs)
+
+    monkeypatch.setattr(app, "SetupScreen", Recording)
+    assert run(qapp) == 0
+    window = start.window
+    window.line.meta_set("setup_done", "1")  # setup was finished earlier: this is the reopen from Settings
+    hooks = dict(recheck=lambda: None, add_link=lambda text: ("", None), open_phone=lambda: None, open_note=lambda rel: None)
+    window.kwargs["setup_screen"](**hooks)
+    window.kwargs["setup_screen"](**hooks)
+    assert [(each["read_only_mode"], each["first_open"]) for each in made] == [(True, False), (True, False)]
 
 
 def test_settings_screens_are_given_the_gate_and_the_logic_half(start, qapp, tmp_path):

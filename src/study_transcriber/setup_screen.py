@@ -1,16 +1,19 @@
-"""First setup: the screen that takes the board's place on the first open and from Settings (Task 16, the screens).
+"""First setup: the screen that takes the board's place on the first open and from Settings (Task 16 the screens; Task 16c made it
+one calm list).
 
-``SetupScreen`` asks first how the transcripts are kept (a folder or a study library; the answer is saved at once and every
-step checks itself again when it changes), then shows six steps in any order (Programs, Speech engine, Transcripts folder, Phone
-inbox, Shortcut, Try one link), each kept when the window closes: Programs, Engine and Folder by their checks (so a step that
-breaks later shows again), the others by marks on the line. Reopened from Settings once setup is done, the mode is text only.
+``SetupScreen`` is one list in two groups, one step open at a time: the needed steps first (Speech engine, Transcripts folder,
+Programs), then Try one link, Phone inbox and Shortcut under "WHEN YOU WANT THEM". A row is a head (the step's tick, its name and
+a one-line summary) and, when it is open, the step's own controls. How the transcripts are kept (a folder or a study library) is
+chosen inside the Transcripts folder step; it is saved at once and every step checks itself again when it changes. Each step is
+kept when the window closes: Programs, Engine and Folder by their checks (so a step that breaks later shows again), the others by
+marks on the line. Reopened from Settings once setup is done, the mode is text only and the screen saves nothing of it.
 
 What each step does is the logic half's (``setup_steps``, given as ``steps``; its default is imported inside the default, so
 this module does not import it): the screen only asks, shows the answer in plain words and keeps no state of its own beyond what
 is on screen. Threads: only the Qt main thread touches a widget. The engine setup runs on its own thread (``steps.start_engine``)
-and the screen reads its ``EngineRun`` on its own timer; every other outside call (the step checks, nvidia-smi, git, GitHub,
-PowerShell, the yt-dlp download) is a job on the one background thread, its ticket read on the same timer. Outside text (a
-graphics card's name, a title, a failure's words, a file name) is set through ``ui.plain``.
+and the screen reads its ``EngineRun`` on its own timer; every other outside call (the step checks, nvidia-smi, git, PowerShell,
+the yt-dlp download) is a job on the one background thread, its ticket read on the same timer. Outside text (a graphics card's
+name, a path, a title, a failure's words) is set through ``ui.plain``. The motion is ``motion.py``'s.
 
 ``LibraryPreviewDialog`` and ``ConversionRun`` are Settings' Make it a study library…: the list of what will be saved, and the
 conversion on a thread of its own, read on a timer by whoever shows it.
@@ -21,66 +24,68 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
-from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (
-    QBoxLayout, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton,
-    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QBoxLayout, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea,
+    QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from study_transcriber import background, credential, engine_setup, net, search_path, theme, ui
+from study_transcriber import background, credential, engine_setup, motion, search_path, theme, tray, ui
 from study_transcriber.engine_setup import engine_problem
 from study_transcriber.line import folder_key
 from study_transcriber.progress import site_name
-from study_transcriber.proc import run
 from study_transcriber.repo import repo_problem
-from study_transcriber.settings_screen import (
-    _BACKUP_WORDS, _CONTROL, _Choice, _ChoiceButton, _button, _field, _show, _text, _tone, choose_folder,
-)
+from study_transcriber.settings_screen import _CONTROL, _Choice, _ChoiceButton, _button, _field, _show, _text, _tone, choose_folder
 from study_transcriber.window import NARROW_BELOW, BlockBar, _draw_tick, _label, _set_property, _set_text, _Tick
 
-INTRO = ("You need Windows 10 or 11 and about 2 GB free for the speech engine. A GitHub account is needed only for the "
-         "backup and the phone; pasting links works without one.")
-QUESTION = "How do you want to keep transcripts?"
-MODE_CARDS = (
-    ("folder", "A folder", "Plain note files in a folder you pick. Nothing else to install. Delete a note and its link can "
-                           "be filed again.", "Keep as a folder"),
-    ("library", "A study library", "A folder with its own history (Git), an optional private backup on GitHub, and a table "
-                                   "for Obsidian. Needs Git.", "Keep as a study library"),
+MODE_CHOICES = (
+    ("folder", "A folder", "Plain note files, one folder per site. Nothing else to install."),
+    ("library", "A study library", "The same notes with their own history, a table for Obsidian, and an optional private backup "
+                                   "on GitHub. Needs Git."),
 )
 MODE_TEXT = {"folder": "Transcripts are kept as a folder.", "library": "Transcripts are kept as a study library."}
-STEP_NAMES = {"programs": "Programs", "engine": "Speech engine", "folder": "Transcripts folder", "phone": "Phone inbox",
-              "shortcut": "Shortcut", "test": "Try one link"}
-STATE_WORDS = {"done": "DONE", "problem": "NEEDS YOU", "busy": "WORKING", "todo": "TO DO", "later": "LATER",
-               "optional": "OPTIONAL", "recommended": "RECOMMENDED"}
-_STATE_TONES = {"done": "ok", "later": "ok", "problem": "bad", "busy": "busy"}
-_SETTLED = ("done", "later")  # a step finished, or put off on purpose: both show the tick and count in "N of 6 done"
+STEP_NAMES = {"engine": "Speech engine", "folder": "Transcripts folder", "programs": "Programs", "test": "Try one link",
+              "phone": "Phone inbox", "shortcut": "Shortcut"}
+NEEDED = ("engine", "folder", "programs")  # the first group, in the order they are shown (the engine's download runs while the rest is done)
+LATER_STEPS = ("test", "phone", "shortcut")  # the second group, under "WHEN YOU WANT THEM"
+ORDER = NEEDED + LATER_STEPS
+LATER_LABEL = "WHEN YOU WANT THEM"
+_SPOKEN = {"done": "done", "problem": "needs you", "busy": "working", "todo": "to do", "later": "later", "optional": "optional",
+           "recommended": "recommended", "checking": "checking"}
+_RING_OF = {"done": "done", "later": "done", "problem": "problem", "busy": "working"}  # every other state is an empty ring
+_LOCK_WORDS = "The mode can't change once a test link has run."
+_FOOTER_WAIT = "Finish works once the three needed steps are done"
+_FOOTER_READY = "Ready. The rest can wait."
+_CHECKING = "Checking…"
 _PANEL_WORDS = {
     "programs": "Free programs the tool runs to download videos and read their sound. Each is checked where Windows looks "
                 "for programs.",
-    "engine": "Turns speech into text on this laptop; nothing is sent anywhere. Downloaded once, and every file is checked "
-              "against a fingerprint before use. After this, it never goes online.",
     "folder-folder": "Where your notes are written, one folder per site, as plain note files. Open it in Obsidian as a vault "
                      "if you like.",
     "folder-library": "Where your notes are written, one folder per site. Open it in Obsidian as a vault. It keeps its own "
                       "history, so a note can always be brought back.",
-    "phone": "Share a post from your phone and it is waiting here next time. The shares sit in a private GitHub repository, "
-             "the inbox, until this laptop collects them. Needs a GitHub account.",
+    "phone": "Share a post from your phone and it waits here next time. Needs a GitHub account.",
     "shortcut": "So you can open Transcriber like any other app. Opening it a second time brings this window to the front.",
     "test": "Recommended: a first link tried here shows that the whole path works. Paste a short public video, a minute or "
             "two long. It is filed as a real note, which you can delete afterwards.",
 }
+_TEST_LOCKED = "Opens once the speech engine is ready."
 _GIT_OPTIONAL = "optional: needed for a study library"
 _PASTE_WORDS = "Paste it into PowerShell (press the Windows key, type PowerShell, press Enter), then come back here."
 _NOT_CHECKED = "Could not check just now. Try again."
 _NO_SETTINGS = "The settings file could not be read. Fix the problem in the notice first."
 _UNEXPECTED = "That could not be done because of an unexpected problem. Try again."
 _LINK_START = re.compile(r"https?://", re.IGNORECASE | re.ASCII)
+_ENGINE_STAGES = {"python": "Unpacking", "packages": "Installing", "libs": "Unpacking", "model": "Installing",
+                  "self-check": "Checking with a test clip", "swap": "Installing", "done": "Checking with a test clip"}
 _GIB = 1024 ** 3
 _MIB = 1024 ** 2
 _STACK_BELOW = 520  # narrower than this, a field's button goes under it
+_LIST_MAX = 640  # the list is at most this wide, centred (below NARROW_BELOW it fills the width)
+_INDENT = 34  # a step's content lines up with its name (none in a narrow window)
 _LIST_CAP = 20  # names shown in the library preview before "and N more"
 
 
@@ -108,13 +113,6 @@ def _primary(name: str, text: str) -> QPushButton:
     return button
 
 
-def _heading(name: str, text: str) -> QLabel:
-    label = _label(name, theme.sans(18, QFont.Weight.Medium), wrap=True)
-    label.setProperty("role", "settingsText")
-    ui.plain(label, text)
-    return label
-
-
 def _mono_text(name: str, muted: bool = True) -> QLabel:
     label = _text(name, muted=muted)
     label.setFont(theme.mono(12))
@@ -128,73 +126,252 @@ def _section_label(name: str, text: str) -> QLabel:
     return label
 
 
-# ---- the step list ----------------------------------------------------------------------------------------------------
+def _mode_name() -> str:
+    return "light" if theme.tokens() is theme.TOKENS["light"] else "dark"
 
-class _StepMark(QWidget):
-    """The 22-pixel box at the left of a step: its number, or the tick when done. Its colour says the state (ok, danger,
-    selected), and the button's spoken name says it in words as well."""
+
+def ring_colour(kind: str, mode: str) -> str:
+    """The colour of a tick ring (``todo``, ``working``, ``done`` or ``problem``) in the ``dark`` or ``light`` theme. Each is at
+    least 3:1 against the window; the turning ring is the accent in dark and the accent's text colour in light, as the plain
+    accent is too pale on the light window."""
+    t = theme.TOKENS[mode]
+    if kind == "working":
+        return t["accent"] if mode == "dark" else t["accentText"]
+    if kind == "problem":
+        return t["danger"]
+    if kind == "done":
+        return t["ok"]
+    return t["muted"]
+
+
+# ---- the pieces of the list -------------------------------------------------------------------------------------------------
+
+class _Ring(QWidget):
+    """The tick: an empty ring (to do), a ring with a gap that turns (working), a filled circle with a check mark (done or
+    put off on purpose) or a ring in the danger colour (needs you). ``scale`` is the pop of a step that has just finished;
+    ``set_angle`` turns a working ring (a still ring with a gap when it is never told)."""
+
+    def __init__(self, size: int = 20) -> None:
+        super().__init__()
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.kind = "todo"
+        self.scale = 1.0
+        self._angle = 0.0
+
+    def set_kind(self, kind: str) -> None:
+        if kind != self.kind:
+            self.kind = kind
+            self.update()
+
+    def set_scale(self, scale: float) -> None:
+        self.scale = scale
+        self.update()
+
+    def set_angle(self, angle: float) -> None:
+        if self.kind == "working" and angle != self._angle:
+            self._angle = angle
+            self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt's name)
+        mode = _mode_name()
+        colour = QColor(ring_colour(self.kind, mode))
+        side = float(self.width())
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        centre = QPointF(side / 2, side / 2)
+        painter.translate(centre)
+        painter.scale(self.scale, self.scale)
+        painter.translate(-centre)
+        if self.kind == "done":
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(colour)
+            painter.drawEllipse(QRectF(0.5, 0.5, side - 1, side - 1))
+            _draw_tick(painter, QRectF(side * 0.2, side * 0.2, side * 0.6, side * 0.6), theme.TOKENS[mode]["win"], 3.2)
+        else:
+            pen = QPen(colour, 1.7)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            ring = QRectF(1.3, 1.3, side - 2.6, side - 2.6)
+            if self.kind == "working":
+                painter.drawArc(ring, int(-self._angle * 16), 270 * 16)  # a ring with a gap
+            else:
+                painter.drawEllipse(ring)
+        painter.end()
+
+
+class _Logo(QWidget):
+    """The waveform mark, 34 px (the tray icon's drawing, with its amber dot), in the window's own theme."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.setFixedSize(22, 22)
+        self.setFixedSize(34, 34)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._number = 1
-        self._kind = "plain"
 
-    def set(self, number: int, kind: str) -> None:
-        if (number, kind) != (self._number, self._kind):
-            self._number, self._kind = number, kind
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt's name)
+        painter = QPainter(self)
+        painter.drawPixmap(0, 0, tray.icon_pixmap("working", 34, _mode_name() == "light"))
+        painter.end()
+
+
+class _Track(QWidget):
+    """The count's thin track (6 px): ``track`` colour, filled in ``fill`` as far as ``shown()``. ``fraction()`` is where it is
+    going; ``shown()`` is where it is drawn now (it slides, see ``motion.Animator.slide``)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFixedSize(180, 6)
+        self._fraction = 0.0
+        self._shown = 0.0
+
+    def fraction(self) -> float:
+        return self._fraction
+
+    def shown(self) -> float:
+        return self._shown
+
+    def set_fraction(self, fraction: float) -> None:
+        self._fraction = fraction
+
+    def set_shown(self, shown: float) -> None:
+        if shown != self._shown:
+            self._shown = shown
             self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt's name)
         t = theme.tokens()
-        colour = {"done": t["ok"], "problem": t["danger"], "selected": t["accentText"]}.get(self._kind, t["muted"])
-        box = {"done": t["ok"], "problem": t["danger"], "selected": t["accentText"]}.get(self._kind, t["line"])
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor(box), 1))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(QRectF(0.5, 0.5, 21, 21), 3, 3)
-        if self._kind == "done":
-            _draw_tick(painter, QRectF(4, 4, 14, 14), colour, 2.6)
-        else:
-            painter.setPen(QColor(colour))
-            painter.setFont(theme.mono(12))
-            painter.drawText(QRectF(0, 0, 22, 22), int(Qt.AlignmentFlag.AlignCenter), str(self._number))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(t["track"]))
+        painter.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), 3, 3)
+        if self._shown > 0:
+            painter.setBrush(QColor(t["fill"]))
+            painter.drawRoundedRect(QRectF(0, 0, max(6.0, self.width() * self._shown), self.height()), 3, 3)
         painter.end()
 
 
-class _StepButton(QPushButton):
-    def __init__(self, key: str, number: int) -> None:
+class _Summary(QLabel):
+    """The words on the right of a closed head, in one line: cut with an ellipsis where they do not fit (a Qt label does not do
+    that by itself) and never asking for more width than it has. ``text()`` is always the whole text."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self.setObjectName(name)
+        self.setProperty("role", "setupSummary")
+        self.setFont(theme.sans(13))
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt's name)
+        return QSize(0, super().minimumSizeHint().height())
+
+    def shown_text(self) -> str:
+        """What is drawn now: the words, cut to the room there is."""
+        return self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, max(0, self.contentsRect().width()))
+
+    def paintEvent(self, event) -> None:  # noqa: N802 (Qt's name)
+        painter = QPainter(self)
+        painter.setFont(self.font())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(self.contentsRect(), int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), self.shown_text())
+        painter.end()
+
+
+class _StepHead(QPushButton):
+    """A row's head: a button the full width of the row holding the tick, the step's name and its one-line summary. It handles
+    Enter and Space itself, because a push button outside a dialog ignores Enter."""
+
+    def __init__(self, key: str) -> None:
         super().__init__()
         self.key = key
-        self.number = number
-        self.setObjectName(f"step{key.capitalize()}")
-        self.setProperty("role", "step")
-        self.setProperty("selected", "false")
+        suffix = key.capitalize()
+        self.setObjectName(f"stepHead{suffix}")
+        self.setProperty("role", "setupHead")
         self.setProperty("step", key)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         row = QHBoxLayout(self)
-        row.setContentsMargins(13, 10, 13, 10)
-        row.setSpacing(12)
-        self.mark = _StepMark()
-        row.addWidget(self.mark, 0, Qt.AlignmentFlag.AlignVCenter)
-        column = QVBoxLayout()
-        column.setSpacing(2)
-        self.name = _label(f"stepName{key.capitalize()}", theme.sans(14, QFont.Weight.Medium), wrap=True)
-        self.name.setProperty("role", "stepName")
+        row.setContentsMargins(2, 14, 2, 6)  # the 8 px under the row's wrapper (the rise) is the rest of the padding
+        row.setSpacing(14)
+        self.ring = _Ring()
+        self.ring.setObjectName(f"stepTick{suffix}")
+        self.name = _label(f"stepName{suffix}", theme.sans(14, QFont.Weight.Medium))
+        self.name.setProperty("role", "setupName")
         self.name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         ui.plain(self.name, STEP_NAMES[key])
-        self.state = _label(f"stepState{key.capitalize()}", theme.mono(11.5, spacing_em=0.04))
-        self.state.setProperty("role", "stepState")
-        self.state.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        column.addWidget(self.name)
-        column.addWidget(self.state)
-        row.addLayout(column, 1)
-        self.setMinimumHeight(62)
+        self.summary = _Summary(f"stepSummary{suffix}")
+        row.addWidget(self.ring, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.name, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.summary, 1)
+        self.setMinimumHeight(42)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt's name)
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            if not event.isAutoRepeat():
+                self.click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
-# ---- the screen -------------------------------------------------------------------------------------------------------
+class _ModeChoice(QPushButton):
+    """One of the two ways to keep transcripts: a checkable button holding its name and its words (the other is unchecked)."""
+
+    def __init__(self, key: str, title: str, words: str) -> None:
+        super().__init__()
+        suffix = key.capitalize()
+        self.setObjectName(f"folderMode{suffix}")
+        self.setProperty("role", "modeChoice")
+        self.setProperty("mode", key)
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName(title)
+        self.setAccessibleDescription(words)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(14, 10, 14, 10)
+        column.setSpacing(2)
+        name = _label(f"folderMode{suffix}Title", theme.sans(14, QFont.Weight.Medium), wrap=True)
+        name.setProperty("role", "settingsText")
+        ui.plain(name, title)
+        text = _label(f"folderMode{suffix}Words", theme.sans(13), wrap=True)
+        text.setProperty("role", "settingsMuted")
+        ui.plain(text, words)
+        for label in (name, text):
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            column.addWidget(label)
+
+    # A push button does not ask its own layout how tall the wrapped words need to be, so it is told here.
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 (Qt's name)
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 (Qt's name)
+        return max(56, self.layout().totalHeightForWidth(width))
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt's name)
+        return QSize(super().sizeHint().width(), self.heightForWidth(self.width() if self.width() > 0 else 400))
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt's name)
+        return QSize(0, self.heightForWidth(self.width() if self.width() > 0 else 400))
+
+
+@dataclasses.dataclass
+class _Row:
+    """One step of the list: its wrapper (the part that rises), its frame, its head, the indent and the content that opens."""
+
+    key: str
+    rise: motion.Rise
+    frame: QFrame
+    head: _StepHead
+    indent: QWidget
+    body: QWidget
+
+
+# ---- the screen -------------------------------------------------------------------------------------------------------------
 
 @dataclasses.dataclass(frozen=True)
 class _Checked:
@@ -246,25 +423,23 @@ def _checked_words(found: "_Checked | None") -> str:
     return f"Checked just now: still missing {names}."
 
 
-def _resolved(folder: Path) -> str:
-    """A folder as one string to compare: links resolved, letter case folded (as the line keeps the folder a note was filed in)."""
-    return folder_key(folder)
+def _path_tail(path) -> str:
+    """The last two parts of a folder, for a summary (``Documents\\Transcripts``)."""
+    return str(PureWindowsPath(*PureWindowsPath(str(path)).parts[-2:]))  # (a drive or share root already ends in a backslash)
 
 
-def push_question(address: str, notes: int) -> str:
-    """The question before the test push: it sends the library's whole history, so the words say so. ``notes`` is the count of
-    notes in the library now (0 also when it could not be read, and then it is left out)."""
-    count = f" ({notes} now)" if notes > 0 else ""
-    return (f"Send a test to the backup? This sends the library's whole history to {address}: the notes in it{count}, "
-            f"their earlier versions and every note deleted before.")
-
-
-def _backup_job(steps, address: str, folder: Path, github: Callable, git: Callable) -> tuple[str, int]:
-    """On the background thread: the privacy answer, and (only for ``private``) how many committed notes a first push would
-    send, for the question's words."""
-    answer = steps.check_backup(address, folder, github=github, git=git)
-    notes = steps.library_note_count(folder, git=git) if answer == "private" else 0
-    return answer, notes
+def _walk_focusable(layout, found: list[QWidget]) -> None:
+    """Every widget a Tab can reach under ``layout``, in the order they are laid out (not the order they were made in)."""
+    for index in range(layout.count()):
+        item = layout.itemAt(index)
+        widget = item.widget()
+        if widget is not None:
+            if widget.focusPolicy() & Qt.FocusPolicy.TabFocus:
+                found.append(widget)
+            if widget.layout() is not None:
+                _walk_focusable(widget.layout(), found)
+        elif item.layout() is not None:
+            _walk_focusable(item.layout(), found)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -281,26 +456,23 @@ class SetupScreen(QWidget):
     settings as the file holds them now, None when it cannot be read), ``gate`` (the worker's, for the engine's reservation),
     ``recheck`` (the window's start checks again, which start the worker), ``add_link`` (the paste bar's path: text to
     ``(words, id of the item or None)``), ``open_phone``, ``open_note`` (a note's name in the transcripts folder), ``on_saved``
-    (told what a step saved that the running worker follows: ``KEEP_AS`` and ``ENGINE_DEVICE``), the background ``submit``,
-    ``github``, ``git``, the folder picker and the question before the test push."""
+    (told what a step saved that the running worker follows: ``KEEP_AS`` and ``ENGINE_DEVICE``), the background ``submit`` and
+    the folder picker. ``first_open`` plays the first-open motion once, when the screen is first shown (the app passes it only
+    for the first screen of a run while setup is not done)."""
 
     finished = Signal()
     leave = Signal()
 
     def __init__(self, home: Path, line, settings_of: Callable, gate, *, recheck: Callable, add_link: Callable,
                  open_phone: Callable, read_only_mode: bool = False, steps=None, poll_ms: int = 250,
-                 submit: Callable = background.submit, github: Callable = net.github, git: Callable = run,
-                 choose_folder: Callable = choose_folder, confirm_push: Callable | None = None,
+                 submit: Callable = background.submit, choose_folder: Callable = choose_folder,
                  open_note: Callable[[str, str | None], None] | None = None,
                  on_saved: Callable[[dict], None] | None = None, clock: Callable[[], float] = time.monotonic,
-                 wall: Callable[[], float] = time.time, active_folder: Callable[[], Path | None] | None = None,
-                 refresh_path: Callable[[], list[str]] = search_path.refresh) -> None:
+                 wall: Callable[[], float] = time.time, refresh_path: Callable[[], list[str]] = search_path.refresh,
+                 first_open: bool = False) -> None:
         super().__init__()
         self._refresh_path = refresh_path  # the saved search path read again; always on the main thread (see refresh_checks)
         self._left = False  # the window was left (another one took the front) since it last came to the front
-        # The folder the running worker files into (None: not known). A backup address tested here reaches the running worker
-        # only when it is for that folder; one tested for a folder saved for the next start waits for that start.
-        self._active_folder = active_folder or (lambda: None)
         self._wall = wall  # the wall clock: the day a test link was added, to look for its filed note on that day too
         self._home = home
         self._line = line
@@ -312,26 +484,36 @@ class SetupScreen(QWidget):
         self._read_only = read_only_mode
         self._steps = steps if steps is not None else _default_steps()
         self._submit = submit
-        self._github = github
-        self._git = git
         self._choose_folder = choose_folder
-        self._confirm_push = confirm_push or _ask_push
         self._open_note = open_note
         self._on_saved = on_saved
         self._clock = clock
         self._pending: dict[str, tuple[background.Ticket, str, tuple]] = {}  # names, never bound methods (see _start)
+        # what the checks found: ``_checked`` is the look at the mode in use now (None: none yet, or a failed one; Finish needs
+        # it), ``_display`` the look the rows show (a mode change drops ``_checked`` and the rows keep the last one until the
+        # new one lands)
         self._checked: _Checked | None = None
-        self._selected = "programs"
-        self._asking = not read_only_mode and "mode" not in self._marks()
-        self._changing = False
+        self._display: _Checked | None = None
+        self._looked = False  # a look has come back (good or failed): before that every row says "Checking…"
+        self._stale = False  # the mode changed and the look for it is out
+        self._generation = 0  # counts mode changes: a look asked under an earlier one is dropped when it comes back
+        self._clear_old_messages = False  # the folder step's words for the earlier mode go when the first look after it is in
+        self._look_words = ""  # why the last look showed nothing (the look failed, or the settings could not be read)
+        self._seen: dict[str, str] | None = None  # every step's state at the last good look (None: no good look yet)
+        self._reported: set[str] = set()  # steps whose own job just reported done: they finish when the look after it agrees
+        self._open: str | None = None
+        self._person = False  # the person has opened or closed a row themselves
+        self._focus_left: str | None = None  # a step whose button held the focus when it went, and whose row is about to fold
+        self._started = False
+        self._first_open = first_open
         self._narrow = False
         self._stacked = False
         self._pairs: list[tuple[QHBoxLayout, QPushButton]] = []
-        self._shown_once = False
         # the engine step
         self._engine_run = None
         self._engine_result = None
         self._engine_label_shown = ""
+        self._engine_fraction: float | None = None
         self._card: tuple[str | None, str] | None = None  # (the card's name, the suggested device), once asked
         self._device_touched = False
         self._setting_device = False
@@ -340,10 +522,7 @@ class SetupScreen(QWidget):
         self._folder_result = None
         self._folder_touched = False
         self._needs_identity = False
-        self._backup_touched = False
-        self._backup_filled = False
-        self._backup_asked: str | None = None  # the address a check is out for
-        self._backup_context: tuple[str, str] | None = None  # the mode and the (resolved) folder it was made for
+        self._folder_git_signature: tuple | None = None
         # the programs, shortcut and test steps
         self._programs_signature: tuple | None = None
         self._shortcut_busy = False
@@ -360,6 +539,18 @@ class SetupScreen(QWidget):
         self._installed = bool(self._steps.shortcut_by_installer())
         first = settings_of()
         self._mode_value = first.keep_as if first is not None else "library"
+        self._animator = motion.Animator(self)
+        self._animator.enabled = False  # read from Windows each time the screen is shown
+        self._spinner = motion.Spinner(self)
+        self._spinner.turned.connect(self._turn_rings)
+        self._ensure_timer = QTimer(self)  # the open row is brought into view once the layout has caught up with it...
+        self._ensure_timer.setSingleShot(True)
+        self._ensure_timer.timeout.connect(self._ensure_open_row_visible)
+        self._settle_timer = QTimer(self)  # ...and again each time the list's length changes until it has settled
+        self._settle_timer.setSingleShot(True)
+        self._settle_timer.timeout.connect(self._settled_in_view)
+        self._ensure_pending = False
+        self._watched_window: QWidget | None = None
 
         self.setObjectName("setupPage")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -367,206 +558,182 @@ class SetupScreen(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
         column.addWidget(self._build_bar())
-        self._pages = QWidget()
-        self._pages_layout = QVBoxLayout(self._pages)
-        self._pages_layout.setContentsMargins(0, 0, 0, 0)
-        self._pages_layout.setSpacing(0)
-        self._mode_page = self._build_mode_page()
-        self._steps_page = self._build_steps_page()
-        self._pages_layout.addWidget(self._mode_page, 1)
-        self._pages_layout.addWidget(self._steps_page, 1)
-        column.addWidget(self._pages, 1)
-        self._footer = self._build_footer()
-        column.addWidget(self._footer)
+        column.addWidget(self._build_list(), 1)
+        column.addWidget(self._build_footer())
+        self._scroll.verticalScrollBar().rangeChanged.connect(self._range_changed)
+        self._reset_tab_order()
 
         self._timer = QTimer(self)
         self._timer.setInterval(poll_ms)
         self._timer.timeout.connect(self._tick)
         self._timer.start()
-        self.select("programs")
-        self._show_page()
-        if not self._asking:
-            self.refresh_checks()
-            self._ask_card()
         self._poll_test()
         self._refresh()
 
     # ---- building ----------------------------------------------------------------------------------------------------
 
+    def _centred(self, inner: QWidget, side: int) -> QHBoxLayout:
+        """A row that holds ``inner`` at most ``_LIST_MAX`` wide in the middle, with ``side`` px beside it."""
+        row = QHBoxLayout()
+        row.setContentsMargins(side, 0, side, 0)
+        row.setSpacing(0)
+        row.addStretch(1)
+        inner.setMaximumWidth(_LIST_MAX)
+        inner.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        row.addWidget(inner, 100)
+        row.addStretch(1)
+        return row
+
     def _build_bar(self) -> QFrame:
         bar = QFrame()
         bar.setObjectName("setupBar")
-        column = QVBoxLayout(bar)
-        column.setContentsMargins(20, 14, 20, 14)
-        column.setSpacing(6)
-        top = QHBoxLayout()
-        top.setSpacing(12)
+        self._bar_sides = QHBoxLayout(bar)
+        self._bar_sides.setContentsMargins(20, 0, 20, 0)
+        self._bar_sides.setSpacing(0)
+        inner = QWidget()
+        inner.setObjectName("setupBarInner")
+        inner.setMaximumWidth(_LIST_MAX)
+        inner.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._bar_sides.addStretch(1)
+        self._bar_sides.addWidget(inner, 100)
+        self._bar_sides.addStretch(1)
+        self._bar_inner = inner
+        column = QVBoxLayout(inner)
+        column.setContentsMargins(0, 14, 0, 6)  # (each part brings 8 px of its own below it)
+        column.setSpacing(0)
+        self._bar_top = QHBoxLayout()
+        self._bar_top.setSpacing(12)
         self.setupBack = _button("setupBack", "‹ Board")
         self.setupBack.setFixedHeight(30)
         self.setupBack.clicked.connect(self.leave)
         self.setupBack.setVisible(self._read_only)
-        top.addWidget(self.setupBack)
-        label = _label("setupLabel", theme.mono(11.5, spacing_em=0.08))
-        label.setProperty("role", "pageTitle")
-        ui.plain(label, "FIRST SETUP")
+        self._bar_top.addWidget(self.setupBack, 0, Qt.AlignmentFlag.AlignTop)
+        heading_part = QWidget()
+        heading_row = QHBoxLayout(heading_part)
+        heading_row.setContentsMargins(0, 0, 0, 0)
+        heading_row.setSpacing(12)
+        heading_row.addWidget(_Logo())
+        self.setupHeading = _label("setupHeading", theme.sans(24, QFont.Weight.Medium))
+        ui.plain(self.setupHeading, "Setup" if self._read_only else "Set up Transcriber")
+        heading_row.addWidget(self.setupHeading)
+        self._heading_rise = motion.Rise(heading_part, "setupHeadingRise")
+        self._bar_top.addWidget(self._heading_rise)
+        self._bar_top.addStretch(1)
+        count_part = QWidget()
+        count_column = QVBoxLayout(count_part)
+        count_column.setContentsMargins(0, 0, 0, 0)
+        count_column.setSpacing(6)
         self.setupCount = _label("setupCount", theme.mono(12))
         self.setupCount.setProperty("role", "settingsMuted")
-        top.addWidget(label)
-        top.addWidget(self.setupCount)
-        top.addStretch(1)
-        self.setupMode = _label("setupMode", theme.mono(11.5, spacing_em=0.08))
-        self.setupMode.setProperty("role", "settingsMuted")
-        self.setupChange = _button("setupChange", "Change")
-        self.setupChange.setFixedHeight(26)
-        self.setupChange.clicked.connect(self._change_mode)
-        top.addWidget(self.setupMode)
-        top.addWidget(self.setupChange)
-        column.addLayout(top)
-        self.setupIntro = _text("setupIntro", muted=True)
-        ui.plain(self.setupIntro, INTRO)
-        column.addWidget(self.setupIntro)
-        self.setupModeText = _text("setupModeText")
-        column.addWidget(self.setupModeText)
+        self.setupCountTrack = _Track()
+        self.setupCountTrack.setObjectName("setupCountTrack")
+        count_column.addWidget(self.setupCount)
+        count_column.addWidget(self.setupCountTrack)
+        self._count_column = count_column
+        self._count_rise = motion.Rise(count_part, "setupCountRise")
+        column.addLayout(self._bar_top)
+        self._bar_under = QHBoxLayout()  # the count's place in a narrow window: under the heading
+        self._bar_under.setContentsMargins(0, 0, 0, 0)
+        column.addLayout(self._bar_under)
+        self._place_count()
         return bar
 
-    def _build_mode_page(self) -> QWidget:
-        page = QWidget()
-        page.setObjectName("modePage")
-        outer = QVBoxLayout(page)
-        outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setObjectName("setupPanelScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    def _place_count(self) -> None:
+        """The count sits at the right of the heading, or under it in a narrow window."""
+        align = Qt.AlignmentFlag.AlignLeft if self._narrow else Qt.AlignmentFlag.AlignRight
+        self._bar_top.removeWidget(self._count_rise)
+        self._bar_under.removeWidget(self._count_rise)
+        if self._narrow:
+            self._bar_under.addWidget(self._count_rise, 0, Qt.AlignmentFlag.AlignLeft)
+        else:
+            self._bar_top.addWidget(self._count_rise, 0, Qt.AlignmentFlag.AlignRight)
+        self._count_column.setAlignment(self.setupCount, align)
+        self._count_column.setAlignment(self.setupCountTrack, align)
+
+    def _group(self, name: str) -> QFrame:
+        group = QFrame()
+        group.setObjectName(name)
+        group.setProperty("role", "setupGroup")
+        column = QVBoxLayout(group)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        return group
+
+    def _build_list(self) -> QScrollArea:
+        self._scroll = QScrollArea()
+        self._scroll.setObjectName("setupScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # up and down only, never sideways
         content = QWidget()
-        content.setObjectName("setupModePage")
-        sides = QHBoxLayout(content)
-        sides.setContentsMargins(0, 0, 0, 0)
-        sides.addStretch(1)
-        holder = QWidget()
-        holder.setMaximumWidth(760)
-        holder.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        column = QVBoxLayout(holder)
-        column.setContentsMargins(16, 20, 16, 20)
-        column.setSpacing(14)
-        sides.addWidget(holder, 100)
-        sides.addStretch(1)
-        scroll.setWidget(content)
-        outer.addWidget(scroll)
-        column.addWidget(_heading("modeTitle", QUESTION))
-        for key, title, words, button_text in MODE_CARDS:
-            column.addWidget(self._mode_card(key, title, words, button_text))
-        self.modeMessage = _text("modeMessage")
-        column.addWidget(self.modeMessage)
-        _show(self.modeMessage, "")
-        self.modeKeep = _button("modeKeep", "Keep it as it is")
-        self.modeKeep.clicked.connect(self._keep_mode)
-        self.modeKeep.hide()
-        column.addWidget(self.modeKeep, 0, Qt.AlignmentFlag.AlignLeft)
+        content.setObjectName("setupContent")
+        self._holder = QWidget()
+        self._holder.setObjectName("setupHolder")
+        self._sides = self._centred(self._holder, 20)
+        content.setLayout(self._sides)
+        column = QVBoxLayout(self._holder)
+        column.setContentsMargins(0, 18, 0, 24)
+        column.setSpacing(0)
+        self._scroll.setWidget(content)
+        self._rows: dict[str, _Row] = {}
+        builders = {"engine": self._build_engine, "folder": self._build_folder, "programs": self._build_programs,
+                    "test": self._build_test, "phone": self._build_phone, "shortcut": self._build_shortcut}
+        needed = self._group("setupGroupNeeded")
+        for key in NEEDED:
+            needed.layout().addWidget(self._make_row(key, builders[key]).rise)
+        column.addWidget(needed)
+        label = _section_label("setupLaterLabel", LATER_LABEL)
+        label.setContentsMargins(0, 22, 0, 0)
+        self._later_rise = motion.Rise(label, "setupLaterRise")
+        column.addWidget(self._later_rise)
+        later = self._group("setupGroupLater")
+        for key in LATER_STEPS:
+            later.layout().addWidget(self._make_row(key, builders[key]).rise)
+        column.addWidget(later)
         column.addStretch(1)
-        self._mode_column = column
-        return page
+        return self._scroll
 
-    def _mode_card(self, key: str, title: str, words: str, button_text: str) -> QFrame:
-        card = QFrame()
-        card.setObjectName(f"mode{key.capitalize()}Card")
-        card.setProperty("role", "optionCard")
-        card.setProperty("suggested", "true" if key == "folder" else "false")
-        column = QVBoxLayout(card)
-        column.setContentsMargins(16, 14, 16, 14)
-        column.setSpacing(8)
-        head = QHBoxLayout()
-        head.setSpacing(10)
-        name = _label(f"mode{key.capitalize()}Title", theme.sans(14, QFont.Weight.Medium))
-        name.setProperty("role", "settingsText")
-        ui.plain(name, title)
-        head.addWidget(name)
-        if key == "folder":
-            tag = _label("modeFolderTag", theme.mono(10.5, spacing_em=0.06))
-            tag.setProperty("role", "optionTag")
-            tag.setFixedHeight(18)
-            ui.plain(tag, "SUGGESTED")
-            head.addWidget(tag)
-        head.addStretch(1)
-        column.addLayout(head)
-        body = _text(f"mode{key.capitalize()}Text", muted=True)
-        ui.plain(body, words)
-        column.addWidget(body)
-        button = _primary(f"mode{key.capitalize()}", button_text) if key == "folder" else _button(
-            f"mode{key.capitalize()}", button_text)
-        if key != "folder":
-            button.setFixedHeight(34)
-        button.setProperty("mode", key)
-        button.clicked.connect(self._mode_pressed)
-        column.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
-        return card
-
-    def _build_steps_page(self) -> QWidget:
-        page = QWidget()
-        page.setObjectName("stepsPage")
-        self._body = QBoxLayout(QBoxLayout.Direction.LeftToRight, page)
-        self._body.setContentsMargins(0, 0, 0, 0)
-        self._body.setSpacing(0)
-        self._list = QFrame()
-        self._list.setObjectName("setupList")
-        self._list.setProperty("narrow", "false")
-        self._list.setFixedWidth(300)
-        self._grid = QGridLayout(self._list)
-        self._grid.setContentsMargins(0, 0, 0, 0)
-        self._grid.setSpacing(0)
-        self._buttons: dict[str, _StepButton] = {}
-        for number, key in enumerate(STEP_NAMES, start=1):
-            button = _StepButton(key, number)
-            button.clicked.connect(self._step_pressed)
-            self._buttons[key] = button
-        self._arrange_list()
-        self._list_stretch_row = len(STEP_NAMES)
-        self._grid.setRowStretch(self._list_stretch_row, 1)
-        scroll = QScrollArea()
-        scroll.setObjectName("setupPanelScroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        content = QWidget()
-        content.setObjectName("setupPanel")
-        self._panels_column = QVBoxLayout(content)
-        self._panels_column.setContentsMargins(24, 20, 24, 20)
-        self._panels_column.setSpacing(14)
-        scroll.setWidget(content)
-        self._panels: dict[str, QWidget] = {}
-        for key, build in (("programs", self._build_programs), ("engine", self._build_engine),
-                           ("folder", self._build_folder), ("phone", self._build_phone),
-                           ("shortcut", self._build_shortcut), ("test", self._build_test)):
-            panel = QWidget()
-            panel.setObjectName(f"panel{key.capitalize()}")
-            body = QVBoxLayout(panel)
-            body.setContentsMargins(0, 0, 0, 0)
-            body.setSpacing(14)
-            build(body)
-            self._panels[key] = panel
-            self._panels_column.addWidget(panel)
-            panel.hide()
-        self._panels_column.addStretch(1)
-        self._body.addWidget(self._list)
-        self._body.addWidget(scroll, 1)
-        return page
-
-    def _arrange_list(self) -> None:
-        columns = 2 if self._narrow else 1
-        for button in self._buttons.values():
-            self._grid.removeWidget(button)
-        for index, button in enumerate(self._buttons.values()):
-            self._grid.addWidget(button, index // columns, index % columns)
-            button.setMinimumHeight(52 if self._narrow else 62)
-        for column in range(2):
-            self._grid.setColumnStretch(column, 1 if column < columns else 0)
+    def _make_row(self, key: str, build: Callable[[QVBoxLayout], None]) -> _Row:
+        suffix = key.capitalize()
+        frame = QFrame()
+        frame.setObjectName(f"stepRow{suffix}")
+        frame.setProperty("role", "setupRow")
+        column = QVBoxLayout(frame)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        head = _StepHead(key)
+        head.clicked.connect(self._head_pressed)
+        column.addWidget(head)
+        indent = QWidget()
+        indent.setFixedWidth(_INDENT)
+        indent.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Ignored)
+        holder = QWidget()
+        holder_row = QHBoxLayout(holder)
+        holder_row.setContentsMargins(0, 0, 0, 0)
+        holder_row.setSpacing(0)
+        body = QWidget()
+        body.setObjectName(f"stepBody{suffix}")
+        content = QVBoxLayout(body)
+        content.setContentsMargins(0, 4, 0, 10)
+        content.setSpacing(12)
+        build(content)
+        holder_row.addWidget(indent)
+        holder_row.addWidget(body, 1)
+        column.addWidget(holder)
+        body.hide()
+        row = _Row(key, motion.Rise(frame, f"stepRise{suffix}"), frame, head, indent, body)
+        self._rows[key] = row
+        return row
 
     def _build_footer(self) -> QFrame:
         footer = QFrame()
         footer.setObjectName("setupFooter")
-        row = QHBoxLayout(footer)
-        row.setContentsMargins(20, 12, 20, 12)
+        self._footer_sides = QHBoxLayout(footer)
+        self._footer_sides.setContentsMargins(20, 12, 20, 4)  # (the part brings 8 px of its own below it)
+        self._footer_sides.setSpacing(0)
+        part = QWidget()
+        row = QHBoxLayout(part)
+        row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
         self.setupFooterText = _label("setupFooterText", theme.mono(12), wrap=True)
         self.setupFinish = QPushButton()
@@ -579,24 +746,29 @@ class SetupScreen(QWidget):
         self.setupFinish.clicked.connect(self._finish)
         row.addWidget(self.setupFooterText, 1)
         row.addWidget(self.setupFinish)
-        self._footer_row = row
+        self._footer_rise = motion.Rise(part, "setupFooterRise")
+        self._footer_rise.setMaximumWidth(_LIST_MAX)
+        self._footer_sides.addStretch(1)
+        self._footer_sides.addWidget(self._footer_rise, 100)
+        self._footer_sides.addStretch(1)
+        self._footer = footer
         return footer
 
-    # -- the panels --
+    # -- the step contents --
 
-    def _pair(self, field: QLineEdit, button: QPushButton) -> QHBoxLayout:
+    def _pair(self, field: QLineEdit, button: QPushButton) -> QWidget:
         field.setMinimumWidth(200)
         field.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        row = QHBoxLayout()
+        holder = QWidget()
+        row = QHBoxLayout(holder)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         row.addWidget(field, 1)
         row.addWidget(button, 0)
         self._pairs.append((row, button))
-        return row
+        return holder
 
     def _build_programs(self, body: QVBoxLayout) -> None:
-        body.addWidget(_heading("programsTitle", STEP_NAMES["programs"]))
         words = _text("programsWords", muted=True)
         ui.plain(words, _PANEL_WORDS["programs"])
         body.addWidget(words)
@@ -627,10 +799,6 @@ class SetupScreen(QWidget):
         self.ytdlpGet.hide()
 
     def _build_engine(self, body: QVBoxLayout) -> None:
-        body.addWidget(_heading("engineTitle", STEP_NAMES["engine"]))
-        words = _text("engineWords", muted=True)
-        ui.plain(words, _PANEL_WORDS["engine"])
-        body.addWidget(words)
         box = QFrame()
         box.setProperty("role", "statusBox")
         row = QHBoxLayout(box)
@@ -650,18 +818,7 @@ class SetupScreen(QWidget):
         ui.plain(self.engineNote, self._steps.PROCESSOR_NOTE)
         body.addWidget(self.engineNote)
         self.engineNote.hide()
-        start = QHBoxLayout()
-        self.engineStart = _primary("engineStart", "Download the engine")
-        self.engineStart.clicked.connect(self._start_engine_pressed)
-        self.engineProcessor = _button("engineProcessor", "Use the processor instead")
-        self.engineProcessor.setFixedHeight(34)
-        self.engineProcessor.clicked.connect(self._use_processor)
-        start.addWidget(self.engineStart)
-        start.addWidget(self.engineProcessor)
-        start.addStretch(1)
-        body.addLayout(start)
-        self.engineProcessor.hide()
-        self._engine_box = QFrame()
+        self._engine_box = QFrame()  # the progress line: its words and a track, while it works
         self._engine_box.setObjectName("engineBox")
         self._engine_box.setProperty("role", "statusBox")
         inner = QVBoxLayout(self._engine_box)
@@ -679,25 +836,66 @@ class SetupScreen(QWidget):
         inner.addWidget(self.engineBar)
         body.addWidget(self._engine_box)
         self._engine_box.hide()
+        self.engineWords = _text("engineWords", muted=True)
+        body.addWidget(self.engineWords)
+        start = QHBoxLayout()
+        self.engineStart = _primary("engineStart", "Download the engine")
+        self.engineStart.clicked.connect(self._start_engine_pressed)
+        self.engineProcessor = _button("engineProcessor", "Use the processor instead")
+        self.engineProcessor.setFixedHeight(34)
+        self.engineProcessor.clicked.connect(self._use_processor)
+        self.engineCarry = _button("engineCarry", "Carry on while it downloads")
+        self.engineCarry.setFixedHeight(34)
+        self.engineCarry.clicked.connect(self._carry_on)
+        start.addWidget(self.engineStart)
+        start.addWidget(self.engineProcessor)
+        start.addWidget(self.engineCarry)
+        start.addStretch(1)
+        body.addLayout(start)
+        self.engineProcessor.hide()
+        self.engineCarry.hide()
         self.engineResult = _mono_text("engineResult", muted=False)
         body.addWidget(self.engineResult)
         _show(self.engineResult, "")
 
     def _build_folder(self, body: QVBoxLayout) -> None:
-        body.addWidget(_heading("folderTitle", STEP_NAMES["folder"]))
         self.folderWords = _text("folderWords", muted=True)
         body.addWidget(self.folderWords)
-        body.addWidget(_section_label("folderLabel", "FOLDER"))
         self.folderEdit = _field("folderEdit", "Transcripts folder")
         self.folderEdit.setFont(theme.mono(12.5))
         self.folderEdit.textEdited.connect(self._folder_typed)
-        self.folderChoose = _button("folderChoose", "Choose folder…")
+        self.folderChoose = _button("folderChoose", "Change…")
         self.folderChoose.setFixedHeight(32)
         self.folderChoose.clicked.connect(self._choose)
-        body.addLayout(self._pair(self.folderEdit, self.folderChoose))
+        body.addWidget(self._pair(self.folderEdit, self.folderChoose))
         self.folderNote = _text("folderNote", muted=True)
         ui.plain(self.folderNote, self._steps.OTHER_SOFTWARE)
         body.addWidget(self.folderNote)
+        self._mode_choices = QWidget()  # the two ways to keep transcripts, as two choices
+        choices = QVBoxLayout(self._mode_choices)
+        choices.setContentsMargins(0, 0, 0, 0)
+        choices.setSpacing(8)
+        self._mode_group = QButtonGroup(self)
+        self._mode_group.setExclusive(True)
+        self._mode_buttons: dict[str, _ModeChoice] = {}
+        for mode, title, words in MODE_CHOICES:
+            choice = _ModeChoice(mode, title, words)
+            choice.clicked.connect(self._mode_pressed)
+            self._mode_group.addButton(choice)
+            self._mode_buttons[mode] = choice
+            choices.addWidget(choice)
+        self.folderModeFolder, self.folderModeLibrary = self._mode_buttons["folder"], self._mode_buttons["library"]
+        body.addWidget(self._mode_choices)
+        self.folderModeText = _text("folderModeText")  # once setup is done, or a test link has run: the mode as text
+        body.addWidget(self.folderModeText)
+        self.folderModeMessage = _text("folderModeMessage")
+        body.addWidget(self.folderModeMessage)
+        _show(self.folderModeMessage, "")
+        self._folder_git = QWidget()  # Git's install line (a study library needs Git): the same row Programs shows
+        self._folder_git_layout = QVBoxLayout(self._folder_git)
+        self._folder_git_layout.setContentsMargins(0, 0, 0, 0)
+        body.addWidget(self._folder_git)
+        self._folder_git.hide()
         self._identity = QWidget()
         self._identity.setObjectName("folderIdentity")
         identity = QVBoxLayout(self._identity)
@@ -710,27 +908,6 @@ class SetupScreen(QWidget):
         identity.addWidget(self.folderIdentityEmail)
         body.addWidget(self._identity)
         self._identity.hide()
-        self.backupGroup = QWidget()
-        self.backupGroup.setObjectName("backupGroup")
-        backup = QVBoxLayout(self.backupGroup)
-        backup.setContentsMargins(0, 0, 0, 0)
-        backup.setSpacing(6)
-        backup.addWidget(_section_label("backupLabel", "BACKUP ON GITHUB (OPTIONAL)"))
-        self.backupEdit = _field("backupEdit", "Backup address", "https://github.com/you/transcripts.git")
-        self.backupEdit.setFont(theme.mono(12.5))
-        self.backupEdit.textEdited.connect(self._backup_typed)
-        self.backupTest = _button("backupTest", "Test backup")
-        self.backupTest.setFixedHeight(32)
-        self.backupTest.clicked.connect(self._test_backup)
-        backup.addLayout(self._pair(self.backupEdit, self.backupTest))
-        note = _text("backupNote", muted=True)
-        ui.plain(note, "Make it a private repository. Your notes stay on this laptop either way.")
-        backup.addWidget(note)
-        self.backupResult = _mono_text("backupResult", muted=False)
-        backup.addWidget(self.backupResult)
-        _show(self.backupResult, "")
-        body.addWidget(self.backupGroup)
-        self.backupGroup.hide()
         self.folderResult = _mono_text("folderResult", muted=False)
         body.addWidget(self.folderResult)
         _show(self.folderResult, "")
@@ -739,7 +916,6 @@ class SetupScreen(QWidget):
         self.folderUse.clicked.connect(self._use_folder)
 
     def _build_phone(self, body: QVBoxLayout) -> None:
-        body.addWidget(_heading("phoneTitle", STEP_NAMES["phone"]))  # as the other panels (the side list says OPTIONAL or LATER)
         words = _text("phoneWords", muted=True)
         ui.plain(words, _PANEL_WORDS["phone"])
         body.addWidget(words)
@@ -749,7 +925,7 @@ class SetupScreen(QWidget):
         buttons.setSpacing(8)
         self.phoneOpen = _primary("phoneOpen", "Set up the phone inbox…")
         self.phoneOpen.clicked.connect(self._open_phone_pressed)
-        self.phoneLater = _button("phoneLater", "Later, paste links only")
+        self.phoneLater = _button("phoneLater", "Not now")
         self.phoneLater.setFixedHeight(34)
         self.phoneLater.clicked.connect(self._phone_later)
         buttons.addWidget(self.phoneOpen)
@@ -758,7 +934,6 @@ class SetupScreen(QWidget):
         body.addLayout(buttons)
 
     def _build_shortcut(self, body: QVBoxLayout) -> None:
-        body.addWidget(_heading("shortcutTitle", STEP_NAMES["shortcut"]))
         words = _text("shortcutWords", muted=True)
         ui.plain(words, _PANEL_WORDS["shortcut"])
         body.addWidget(words)
@@ -801,15 +976,18 @@ class SetupScreen(QWidget):
         return button
 
     def _build_test(self, body: QVBoxLayout) -> None:
-        body.addWidget(_heading("testTitle", STEP_NAMES["test"]))
         words = _text("testWords", muted=True)
         ui.plain(words, _PANEL_WORDS["test"])
         body.addWidget(words)
+        self.testLocked = _text("testLocked", muted=True)
+        ui.plain(self.testLocked, _TEST_LOCKED)
+        body.addWidget(self.testLocked)
         self.testEdit = _field("testEdit", "Test link", "Paste a short public video link")
         self.testRun = _primary("testRun", "Try it")
         self.testRun.clicked.connect(self._try_link)
         self.testEdit.returnPressed.connect(self._try_link)
-        body.addLayout(self._pair(self.testEdit, self.testRun))
+        self._test_row = self._pair(self.testEdit, self.testRun)
+        body.addWidget(self._test_row)
         self.testBusy = _mono_text("testBusy")
         body.addWidget(self.testBusy)
         self.testBusy.hide()
@@ -867,7 +1045,17 @@ class SetupScreen(QWidget):
     def _done_flags(self) -> dict[str, bool]:
         checked = self._checked
         return {"programs": bool(checked and checked.programs), "engine": self._engine_done(),
-                "folder": bool(checked and checked.folder)}  # (Try one link is recommended, not needed to finish)
+                "folder": bool(checked and checked.folder) and not self._folder_pending()}  # (Try one link: recommended only)
+
+    def _engine_pending(self) -> bool:
+        """The engine setup is running, or has succeeded and the check that confirms it is still out: the files the earlier check
+        passed may be the ones being replaced, so the step is not done (for Finish or for Try one link) until that check is in."""
+        return self._engine_run is not None or "engine" in self._reported
+
+    def _folder_pending(self) -> bool:
+        """The same for the folder: its job is running (a folder that was already valid may be being replaced), or it has
+        succeeded and its confirming check is still out."""
+        return self._folder_busy or "folder" in self._reported
 
     def _engine_failed(self) -> bool:
         """The last run of the engine setup in this window ended badly (its test clip, for one, did not come out right even
@@ -876,76 +1064,53 @@ class SetupScreen(QWidget):
         return self._engine_result is not None and not self._engine_result.ok
 
     def _engine_done(self) -> bool:
-        return bool(self._checked and self._checked.engine) and not self._engine_failed()
+        return bool(self._checked and self._checked.engine) and not self._engine_failed() and not self._engine_pending()
 
-    # ---- the question ------------------------------------------------------------------------------------------------
+    def _engine_shown_done(self) -> bool:
+        """The engine as the rows show it (the last look, kept while a new one is out)."""
+        return bool(self._display and self._display.engine) and not self._engine_failed() and not self._engine_pending()
+
+    # ---- the mode, inside the Transcripts folder step ------------------------------------------------------------------------
 
     def _mode_pressed(self) -> None:
         self._pick_mode(self.sender().property("mode"))
 
     def _pick_mode(self, mode: str) -> None:
-        """The answer is saved at once; only then is the question marked answered, and every step looks again."""
+        """A choice the person makes is saved at once and marks the mode; only then does every step look again. The two
+        choices are text once setup is done (the reopened screen never saves) or once a test link has run (``_mode_locked``)."""
+        if self._read_only or self._mode_locked() or self._folder_busy:  # (a folder job keeps the mode it began with)
+            self._refresh()
+            return
+        if self._settings() is None:  # nothing to base a choice on: the mode is neither saved nor marked
+            self._refresh()
+            return
+        if mode == self._mode_value:  # the suggested one, kept: choosing it still marks the mode as chosen
+            if "mode" not in self._marks():
+                self._steps.add_mark(self._line, "mode")
+            _show(self.folderModeMessage, "")
+            self._refresh()
+            return
         problem = self._steps.save_values(self._home, {"KEEP_AS": mode})
         if problem is not None:
-            _show(self.modeMessage, problem, "bad")
+            _show(self.folderModeMessage, problem, "bad")  # the choice goes back to the mode the file holds
+            self._refresh()
             return
         if "mode" not in self._marks():
             self._steps.add_mark(self._line, "mode")
         self._saved({"KEEP_AS": mode})
         self._mode_value = mode
-        self._checked = None  # what was found under the other mode no longer stands: not for the steps, not for Finish
-        self._drop_backup_check()
-        _show(self.modeMessage, "")
-        self._asking = False
-        self._changing = False
-        self._folder_result = None
-        self._needs_identity = False
-        _show(self.backupResult, "")
-        self._show_page()
+        self._checked = None  # what was found under the other mode no longer stands: not for Finish, not for the steps
+        self._stale = True  # ...and the rows keep what they last showed until the look for this mode comes back
+        self._generation += 1  # a look out now was asked under the other mode: its answer, good or broken, is dropped
+        self._clear_old_messages = True  # the folder step's words for the other mode go when the new look is in
+        _show(self.folderModeMessage, "")
         self.refresh_checks()
-        self._ask_card()
         self._refresh()
 
     def _mode_locked(self) -> bool:
         """The mode cannot change once Try one link has put a link in the line: the worker is running then, and a mode that
         changed under it would be used by half a filing."""
         return self._test_id is not None
-
-    def _change_mode(self) -> None:
-        if self._mode_locked():
-            return
-        self._changing = True
-        self._asking = True
-        self._show_page()
-
-    def _keep_mode(self) -> None:
-        self._changing = False
-        self._asking = False
-        _show(self.modeMessage, "")
-        self._show_page()
-        self._refresh()
-
-    def _show_page(self) -> None:
-        self._mode_page.setVisible(self._asking)
-        self._steps_page.setVisible(not self._asking)
-        self._footer.setVisible(not self._asking)
-        self.modeKeep.setVisible(self._asking and self._changing)
-        self._refresh_header()
-
-    def _refresh_header(self) -> None:
-        mode = self._mode()
-        steps_shown = not self._asking
-        self.setupMode.setVisible(steps_shown and not self._read_only)
-        self.setupChange.setVisible(steps_shown and not self._read_only)
-        locked = self._mode_locked()
-        self.setupChange.setEnabled(not locked)
-        if locked and not self.setupChange.toolTip():
-            ui.tip(self.setupChange, "The mode can't change once a test link has run.")
-        elif not locked and self.setupChange.toolTip():
-            self.setupChange.setToolTip("")
-        _set_text(self.setupMode, "KEEP AS " + ("FOLDER" if mode == "folder" else "LIBRARY"))
-        self.setupModeText.setVisible(steps_shown and self._read_only)
-        _set_text(self.setupModeText, MODE_TEXT[mode])
 
     def _mode(self) -> str:
         """How the transcripts are kept, as last read from the file or picked here."""
@@ -964,21 +1129,43 @@ class SetupScreen(QWidget):
         # program installed since the window opened is then found by this look and by every program started after it.
         self._refresh_path()
         settings_of, steps = self._settings_of, self._steps
-        self._start("checks", lambda: _check_job(settings_of, steps), "_checked_in")
+        self._start("checks", lambda: _check_job(settings_of, steps), "_checked_in", self._generation)
 
-    def _checked_in(self, ticket: background.Ticket) -> None:
-        # Only a successful look at the mode in use now counts. A look that broke, or one begun under the mode that was
-        # changed since, leaves nothing standing: Finish needs a good look at the current settings.
+    def _checked_in(self, ticket: background.Ticket, generation: int) -> None:
+        # Only a look asked under the mode in use now counts. A look begun under the mode that was changed since says nothing,
+        # whether it came back good or broken (the one after it will); a look that broke, or could not read the settings, shows
+        # the to-do states with its message.
+        if generation != self._generation:
+            if self._again:
+                self.refresh_checks()
+            self._refresh()
+            return
         found = ticket.result if ticket.error is None else None
-        stale = found is not None and found.settings is not None and found.settings.keep_as != self._mode_value
-        if stale:
-            found = None
-        self._checked = found
-        if not stale:  # a look made under the mode that was changed since says nothing: the look after it will
-            _show(self.programsChecked, _checked_words(found))
-        if self._again:
-            self.refresh_checks()
-        self._refresh()
+        unusable = found is None or found.settings is None
+        quiet = self._read_only and not self._looked  # the reopened screen takes its first result without moving anything
+        if self._clear_old_messages:  # the words of the other mode's attempt (a refusal, the name and email asked for)
+            self._clear_old_messages = False
+            self._folder_result = None
+            self._needs_identity = False
+            _show(self.folderResult, "")
+        words = _checked_words(found)
+        self._checked = None if unusable else found
+        self._display = self._checked
+        self._look_words = words if unusable else ""
+        self._looked = True
+        self._stale = False
+        self._notice = _NO_SETTINGS if found is not None and found.settings is None else (None if not unusable else self._notice)
+        _show(self.programsChecked, words)
+        enabled = self._animator.enabled
+        if quiet:
+            self._animator.enabled = False
+        try:
+            self._evaluate(from_look=True)
+            if self._again:
+                self.refresh_checks()
+            self._refresh()
+        finally:
+            self._animator.enabled = enabled
 
     def _ask_card(self) -> None:
         if self._card is not None or "card" in self._pending:
@@ -996,35 +1183,142 @@ class SetupScreen(QWidget):
         settings = self._settings_of()
         return settings.engine_device if settings is not None else "gpu"
 
-    # ---- selecting a step ------------------------------------------------------------------------------------------------
+    # ---- opening and closing rows ------------------------------------------------------------------------------------------
 
-    def _step_pressed(self) -> None:
-        self.select(self.sender().property("step"))
-
-    def select(self, key: str) -> None:
-        """Show the panel of step ``key`` (one of the six)."""
-        self._selected = key
-        for name, panel in self._panels.items():
-            panel.setVisible(name == key)
+    def _head_pressed(self) -> None:
+        key = self.sender().property("step")
+        if not self._looked:
+            return  # nothing is known yet: a head opens nothing until the first look is in
+        self._set_open(None if self._open == key else key, person=True)
         self._refresh()
 
-    def current_step(self) -> str:
-        return self._selected
+    def select(self, key: str) -> None:
+        """Open step ``key`` (closing the one that was open)."""
+        self._set_open(key, person=True)
+        self._refresh()
+
+    def current_step(self) -> str | None:
+        """The step that is open, or None."""
+        return self._open
+
+    def _leave_focus(self, key: str) -> None:
+        """A button of step ``key`` that holds the focus is about to hide or go off: the step's own head takes the focus, and the
+        step is remembered, because its row may fold next and the focus then goes on to the row that opens."""
+        self._rows[key].head.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._focus_left = key
+
+    def _focus_in(self, key: str | None) -> bool:
+        if key is None:
+            return False
+        widget = self.focusWidget()
+        return widget is not None and self._rows[key].body.isAncestorOf(widget)
+
+    def _set_open(self, key: str | None, *, person: bool = False) -> None:
+        """Open row ``key`` and close the one that was open (None: only close). Focus that was inside the row that closes goes to
+        the head of the row that opens, or to the closed row's own head when none does; a row the person opens keeps the focus
+        on its head, and focus anywhere else stays where it is."""
+        if not self._looked:
+            return  # nothing is known yet: no row opens, by a click, a key or a call, until the first look is in
+        old = self._open
+        if person:
+            self._person = True
+        if key == old:
+            return
+        moved = self._focus_in(old) or (old is not None and self._focus_left == old)
+        self._focus_left = None
+        self._open = key
+        for other, row in self._rows.items():  # an open head shows its step's words below it, not its summary beside the name
+            row.head.summary.setVisible(other != key)
+        if old is not None:
+            self._close_row(old)
+        if key is not None:
+            self._open_row(key)
+        if moved:
+            (self._rows[key] if key is not None else self._rows[old]).head.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _body_width(self, row: _Row) -> int:
+        return max(1, row.frame.width() - self._indent())
+
+    def _open_row(self, row_key: str) -> None:
+        row = self._rows[row_key]
+        self._animator.finish(row.body)  # a fold still running would hide the body again when it ends
+        row.body.show()
+        # A row that opens during the first open appears with its row: its own part is still under an opacity effect, and
+        # effects are never nested.
+        if row.rise.graphicsEffect() is None:
+            self._animator.reveal(row.body, self._body_width(row), on_frame=self._ensure_open_row_visible,
+                                  on_end=self._ensure_open_row_visible)
+        self._ensure_pending = True
+        self._ensure_timer.start(0)
+        self._settle_timer.start(450)
+
+    def _close_row(self, row_key: str) -> None:
+        row = self._rows[row_key]
+        if not self._animator.fold(row.body):
+            row.body.hide()
+
+    def _range_changed(self, low: int, high: int) -> None:
+        if self._ensure_pending:
+            self._ensure_open_row_visible()
+
+    def _settled_in_view(self) -> None:
+        self._ensure_pending = False
+        self._ensure_open_row_visible()
+
+    def _ensure_open_row_visible(self) -> None:
+        """The list scrolls so the open row's head, and as much of its content as fits, are in view."""
+        key = self._open
+        if key is None:
+            return
+        row = self._rows[key]
+        self._scroll.ensureWidgetVisible(row.rise, 0, 8)
+        if row.rise.height() > self._scroll.viewport().height():  # more than fits: its head comes first
+            top = row.rise.mapTo(self._scroll.widget(), QPoint(0, 0)).y()
+            self._scroll.verticalScrollBar().setValue(top)
+
+    def _next_unfinished(self, states: dict[str, str], exclude: tuple[str, ...] = ()) -> str | None:
+        """The step to open next: the first unfinished needed step in list order, then Try one link. A step that is working
+        (the engine still downloading) is skipped."""
+        for key in NEEDED + ("test",):
+            if key not in exclude and states[key] not in ("done", "busy", "checking"):
+                return key
+        return None
+
+    def _carry_on(self) -> None:
+        """Carry on while it downloads: the next unfinished step that is not working opens; the download runs on."""
+        self._set_open(self._next_unfinished(self._states(), exclude=("engine",)), person=True)
+        self._refresh()
+
+    def _reset_tab_order(self) -> None:
+        """Tab goes through the heads in order, entering the open step's controls after its head. Set again whenever a step's rows
+        were rebuilt (the new widgets would otherwise come last)."""
+        chain: list[QWidget] = [self.setupBack]
+        for key in ORDER:
+            row = self._rows[key]
+            chain.append(row.head)
+            _walk_focusable(row.body.layout(), chain)
+        chain.append(self.setupFinish)
+        for first, second in zip(chain, chain[1:]):
+            QWidget.setTabOrder(first, second)
 
     # ---- the status of every step --------------------------------------------------------------------------------------------
 
-    def _status(self) -> dict[str, str]:
-        checked = self._checked
+    def _states(self) -> dict[str, str]:
+        """Every step's state as the rows show it: ``checking`` (before the first look), ``todo``, ``busy``, ``done``,
+        ``problem``, ``later``, ``optional`` or ``recommended``. From the last look shown, so a mode change keeps them."""
+        if not self._looked:
+            return dict.fromkeys(ORDER, "checking")
+        checked = self._display
         marks = self._marks()
         engine = "todo"
-        if self._engine_run is not None:
+        if self._engine_run is not None or "engine" in self._reported:
             engine = "busy"
         elif self._engine_failed():
             engine = "problem"
         elif checked is not None and checked.engine:
             engine = "done"
         folder = "todo"
-        if self._folder_busy:
+        if self._folder_busy or "folder" in self._reported:
             folder = "busy"
         elif checked is not None and checked.folder:
             folder = "done"
@@ -1032,36 +1326,85 @@ class SetupScreen(QWidget):
             folder = "problem"
         phone = "done" if checked is not None and checked.phone else "later" if "phone-later" in marks else "optional"
         test = "recommended"  # not tried yet: advised, never needed
-        if "test" in marks:
-            test = "done"
-        elif self._test_view.kind == "busy":
+        if self._test_view.kind == "busy":  # the link tried now comes first: the mark only says an earlier one was filed
             test = "busy"
         elif self._test_view.kind == "failed":
             test = "problem"
+        elif "test" in marks:
+            test = "done"
         return {
+            "engine": engine, "folder": folder,
             "programs": "todo" if checked is None else "done" if checked.programs else "problem",
-            "engine": engine, "folder": folder, "phone": phone,
-            "shortcut": "done" if self._installed or "shortcut" in marks else "optional", "test": test,
+            "test": test, "phone": phone, "shortcut": "done" if self._installed or "shortcut" in marks else "optional",
         }
 
+    def _evaluate(self, from_look: bool = False) -> None:
+        try:
+            self._evaluate_states(from_look)
+        finally:
+            if from_look:
+                self._focus_left = None  # the look is in: a row that was to fold has, or it never will
+
+    def _evaluate_states(self, from_look: bool) -> None:
+        """What opens, folds and pops on its own (see the design). Nothing does before a look has come back or while the look
+        for a changed mode is out. A failed look opens Programs. The first good look opens the first unfinished step. After
+        that, a step that finishes pops; when it is the open one it folds and the next unfinished step opens."""
+        if not self._looked or self._stale:
+            return
+        reported = set(self._reported) if from_look else set()
+        if from_look:
+            self._reported.clear()
+        states = self._states()
+        if self._display is None:  # a failed look: the to-do states, and Programs opens once for Check again
+            if from_look and self._seen is None and not self._person:
+                self._set_open("programs")
+            return
+        previous = self._seen
+        self._seen = states
+        if previous is None:  # the first good look
+            if not self._person:
+                self._set_open(self._next_unfinished(states))
+            return
+        finished = [key for key in ORDER if states[key] == "done" and (previous.get(key) != "done" or key in reported)]
+        for key in finished:
+            ring = self._rows[key].head.ring
+            ring.set_kind("done")
+            self._animator.pop(ring)
+        if self._open in finished:
+            self._set_open(self._next_unfinished(states, exclude=(self._open,)))
+
     def _refresh(self) -> None:
-        status = self._status()
-        self._refresh_header()
-        for number, key in enumerate(STEP_NAMES, start=1):
-            self._refresh_step(self._buttons[key], number, status[key])
-        done = sum(1 for each in status.values() if each in _SETTLED)
-        _set_text(self.setupCount, f"{done} of 6 done")
+        states = self._states()
+        self._refresh_rows(states, frozen=self._stale)
+        self._evaluate()
+        if not self._stale:  # while the look for a changed mode is out the count holds still too
+            needed_done = sum(1 for key in NEEDED if states[key] == "done")
+            if self._looked:
+                _set_text(self.setupCount, f"{needed_done} of 3 needed steps done")
+            else:
+                _set_text(self.setupCount, _CHECKING)
+            fraction = needed_done / 3 if self._looked else 0.0
+            track = self.setupCountTrack
+            if fraction != track.fraction():
+                track.set_fraction(fraction)
+                if not self._animator.slide(track, fraction):
+                    track.set_shown(fraction)
         ok, left = self._steps.can_finish(self._done_flags())
-        signature = tuple(status.values())
+        signature = tuple(states.values())
         if signature != self._status_seen:
             self._status_seen = signature
             self._flash = False
         if self._notice is not None:
             words, kind = self._notice, "bad"
+        elif self._read_only:
+            words, kind = ("Everything needed is done.", "ok") if ok else (f"Still to do: {', '.join(left)}.",
+                                                                           "bad" if self._flash else "")
         elif ok:
-            words, kind = "Everything needed is done.", "ok"
+            words, kind = _FOOTER_READY, "ok"
+        elif self._flash:
+            words, kind = f"Still to do: {', '.join(left)}.", "bad"
         else:
-            words, kind = f"Still to do: {', '.join(left)}.", "bad" if self._flash else ""
+            words, kind = _FOOTER_WAIT, ""
         _set_text(self.setupFooterText, words)
         _tone(self.setupFooterText, kind)
         _set_property(self.setupFinish, "ready", "true" if ok else "false")
@@ -1071,27 +1414,90 @@ class SetupScreen(QWidget):
         self._refresh_phone()
         self._refresh_shortcut()
         self._refresh_test()
+        self._spin_check()
 
-    def _refresh_step(self, button: _StepButton, number: int, state: str) -> None:
-        selected = button.key == self._selected
-        _set_property(button, "selected", "true" if selected else "false")
-        kind = "done" if state in _SETTLED else "problem" if state == "problem" else "selected" if selected else "plain"
-        button.mark.set(number, kind)
-        _set_text(button.state, STATE_WORDS[state])
-        _set_property(button.state, "tone", _STATE_TONES.get(state, ""))
-        button.setAccessibleName(f"Step {number}, {STEP_NAMES[button.key]}, {STATE_WORDS[state]}"
-                                 + (", selected" if selected else ""))
+    def _refresh_rows(self, states: dict[str, str], frozen: bool = False) -> None:
+        """Each head's tick, summary and spoken name from ``states``. ``frozen``: the look for a changed mode is out, so each row
+        keeps what it last showed (only which row is open is told)."""
+        for key in ORDER:
+            row = self._rows[key]
+            row.head.setAccessibleDescription("Open" if key == self._open else "Closed")
+            row.head.summary.setVisible(key != self._open)
+            if frozen:
+                continue
+            state = states[key]
+            row.head.ring.set_kind(_RING_OF.get(state, "todo"))
+            words = self._summary_words(key, state)
+            if row.head.summary.text() != words:
+                ui.plain(row.head.summary, words)
+                ui.tip(row.head, words)  # the full words, as plain text
+            _set_property(row.head.summary, "tone", "bad" if state == "problem" else "")
+            row.head.setAccessibleName(f"{STEP_NAMES[key]}, {_SPOKEN[state]}")
+
+    def _summary_words(self, key: str, state: str) -> str:
+        """The words on the right of a closed head (the design's table)."""
+        if state == "checking":
+            return _CHECKING
+        checked = self._display
+        if key == "engine":
+            if state == "busy":
+                return self._engine_working_words()
+            if state == "problem":
+                first = (self._engine_result.message.strip().splitlines() or [""])[0]
+                return f"Needs you: {first}"
+            if state == "done":
+                device = checked.settings.engine_device if checked is not None and checked.settings is not None else "gpu"
+                card = self._card[0] if self._card is not None else None
+                return "Processor · ready" if device == "cpu" else f"{card} · ready" if card else "Graphics card · ready"
+            return f"{size_words(engine_setup.download_total(self.engine_device()))}, downloads once"
+        if key == "folder":
+            if state == "busy":
+                return "Setting up the folder"
+            if state == "problem":
+                return "Needs you"
+            if state == "done" and checked is not None and checked.settings is not None:
+                kept = "A folder" if checked.settings.keep_as == "folder" else "A study library"
+                return f"{kept} · {_path_tail(checked.settings.transcripts)}"
+            return "Pick where notes go"
+        if key == "programs":
+            if checked is None:
+                return self._look_words or _NOT_CHECKED
+            missing = [row.name for row in checked.rows if row.required and not row.found]
+            if not missing:
+                return "All found"
+            return f"{missing[0]} is missing" if len(missing) == 1 else f"{len(missing)} are missing"
+        if key == "test":
+            return {"busy": "Working on it", "problem": "Didn't work", "done": "Worked"}.get(state, "Recommended")
+        if key == "phone":
+            return {"done": "Set up", "later": "Later"}.get(state, "Optional · needs GitHub")
+        if state == "done":
+            return "Made by the installer" if self._installed else "Made"
+        return "Not made"
+
+    def _engine_working_words(self) -> str:
+        """One phrase for the stage the engine setup is at."""
+        run = self._engine_run
+        if run is None:  # the run is over and the look that confirms it is out: what is left is its test clip
+            return "Checking with a test clip"
+        step = run.step
+        if step is None:
+            return "Starting"
+        if step.stage == "download":
+            fraction = self._engine_fraction
+            return "Downloading" if fraction is None else f"Downloading · {int(fraction * 100)}%"
+        return _ENGINE_STAGES.get(step.stage, "Working")
 
     # ---- Programs ------------------------------------------------------------------------------------------------------
 
     def _refresh_programs(self) -> None:
-        checked = self._checked
+        checked = self._display
         rows = checked.rows if checked is not None else ()
         keep_as = checked.settings.keep_as if checked is not None and checked.settings is not None else "library"
         signature = (keep_as, tuple((r.name, r.found, r.required, r.why, r.winget) for r in rows))
         if signature != self._programs_signature:
             self._programs_signature = signature
             self._build_program_rows(rows)
+            self._reset_tab_order()
         ytdlp = next((row for row in rows if row.name == "yt-dlp"), None)
         self.ytdlpGet.setVisible(ytdlp is not None and not ytdlp.found)
         self.ytdlpGet.setEnabled("ytdlp" not in self._pending)
@@ -1103,52 +1509,58 @@ class SetupScreen(QWidget):
                 item.widget().hide()
                 item.widget().deleteLater()
         for index, row in enumerate(rows):
-            self._programs_layout.addWidget(self._program_row(index, row, last=index == len(rows) - 1))
+            self._programs_layout.addWidget(self._program_row(
+                row, last=index == len(rows) - 1, name=lambda base, index=index: f"program{base}{index}"))
 
-    def _program_row(self, index: int, row, last: bool) -> QFrame:
+    def _program_row(self, row, last: bool, name: Callable[[str], str]) -> QFrame:
+        """One program: its tick, its name and why, its install line to copy when it is missing, and Found, Missing or Optional.
+        ``name`` gives the object name of each part (Programs' rows and the folder step's Git line are the same row)."""
         frame = QFrame()
-        frame.setObjectName(f"programRow{index}")
+        frame.setObjectName(name("Row"))
         frame.setProperty("role", "programRow")
         frame.setProperty("last", "true" if last else "false")
         layout = QHBoxLayout(frame)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(12)
-        tag = _label(f"programTag{index}", theme.mono(11, QFont.Weight.Medium))
-        tag.setProperty("role", "programTag")
-        tag.setFixedWidth(64)
-        word, tone = ("FOUND", "") if row.found else ("MISSING", "bad") if row.required else ("OPTIONAL", "warn")
-        ui.plain(tag, word)
-        _set_property(tag, "tone", tone)
-        layout.addWidget(tag, 0, Qt.AlignmentFlag.AlignTop)
+        tick = _Ring(18)
+        tick.setObjectName(name("Tick"))
+        tick.set_kind("done" if row.found else "problem" if row.required else "todo")
+        layout.addWidget(tick, 0, Qt.AlignmentFlag.AlignTop)
         column = QVBoxLayout()
         column.setSpacing(2)
-        name = _label(f"programName{index}", theme.sans(13, QFont.Weight.Medium), wrap=True)
-        name.setProperty("role", "settingsText")
-        ui.plain(name, row.name)
-        why = _label(f"programWhy{index}", theme.sans(12), wrap=True)
+        title = _label(name("Name"), theme.sans(13, QFont.Weight.Medium), wrap=True)
+        title.setProperty("role", "settingsText")
+        ui.plain(title, row.name)
+        why = _label(name("Why"), theme.sans(12), wrap=True)
         why.setProperty("role", "settingsMuted")
         ui.plain(why, _GIT_OPTIONAL if row.name == "Git" and not row.required else row.why)
-        column.addWidget(name)
+        column.addWidget(title)
         column.addWidget(why)
         if not row.found and row.winget:
             command = f"winget install --id {row.winget} -e"
             line = QHBoxLayout()
             line.setSpacing(8)
-            text = _label(f"programWinget{index}", theme.mono(12), wrap=True)
+            text = _label(name("Winget"), theme.mono(12), wrap=True)
             text.setProperty("role", "command")
             text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             ui.plain(text, command)
-            copy = _button(f"programCopy{index}", "Copy")
+            copy = _button(name("Copy"), "Copy")
             copy.setProperty("command", command)
             copy.clicked.connect(self._copy_command)
             line.addWidget(text, 1)
             line.addWidget(copy, 0, Qt.AlignmentFlag.AlignTop)
             column.addLayout(line)
-            paste = _label(f"programPaste{index}", theme.sans(12), wrap=True)  # where to run the line, and what to do after
+            paste = _label(name("Paste"), theme.sans(12), wrap=True)  # where to run the line, and what to do after
             paste.setProperty("role", "settingsMuted")
             ui.plain(paste, _PASTE_WORDS)
             column.addWidget(paste)
         layout.addLayout(column, 1)
+        tag = _label(name("Tag"), theme.mono(11, QFont.Weight.Medium))
+        tag.setProperty("role", "programTag")
+        word, tone = ("Found", "") if row.found else ("Missing", "bad") if row.required else ("Optional", "warn")
+        ui.plain(tag, word)
+        _set_property(tag, "tone", tone)
+        layout.addWidget(tag, 0, Qt.AlignmentFlag.AlignTop)
         return frame
 
     def _copy_command(self) -> None:
@@ -1183,15 +1595,15 @@ class SetupScreen(QWidget):
             self.engineChoice.setCurrentText("Graphics card" if device == "gpu" else "Processor")
         finally:
             self._setting_device = False
-        self._refresh_engine()
+        self._refresh()
 
     def _device_changed(self) -> None:
         if not self._setting_device:
             self._device_touched = True
-        self._refresh_engine()
+        self._refresh()
 
     def _refresh_engine(self) -> None:
-        done = self._engine_done()
+        done = self._engine_shown_done()
         running = self._engine_run is not None
         card = self._card
         if card is None:
@@ -1203,9 +1615,21 @@ class SetupScreen(QWidget):
             ui.plain(self.engineCard, "No NVIDIA graphics card found: the processor will be used.")
             self._card_tick.hide()
         device = self.engine_device()
+        size = size_words(engine_setup.download_total(device))
+        _set_text(self.engineWords, f"Turns speech into text on this laptop; nothing is sent anywhere. You need about {size} "
+                                    "free; it is downloaded once, and every file is checked against a fingerprint before use.")
         self.engineNote.setVisible(device == "cpu")
-        _set_text(self.engineStart, f"Download the engine ({size_words(engine_setup.download_total(device))})")
-        self.engineStart.setVisible(not done and not running)
+        _set_text(self.engineStart, f"Download the engine ({size})")
+        # Who holds the focus is read before any button hides or goes off: Qt moves it on at once when its holder does.
+        carry_next = running and self.focusWidget() is self.engineStart  # Download pressed from the keyboard: Carry on is next
+        carry_going = not running and self.focusWidget() is self.engineCarry
+        self.engineCarry.setVisible(running)
+        if carry_next:
+            self.engineCarry.setFocus(Qt.FocusReason.OtherFocusReason)
+        if carry_going:
+            self._leave_focus("engine")  # the button that held the focus is going
+        # (a finished download whose confirming check is out is not a reason to offer it again)
+        self.engineStart.setVisible(not done and not running and not self._engine_pending())
         self.engineStart.setEnabled(not running)
         self.engineChoice.setEnabled(not running)
         self._engine_box.setVisible(running)
@@ -1231,13 +1655,15 @@ class SetupScreen(QWidget):
         self._begin_engine("cpu")
 
     def _begin_engine(self, device: str) -> None:
-        if self._engine_run is not None:
-            return  # one engine setup at a time in this window (the gate refuses a second one as well)
+        if self._engine_pending():
+            return  # one engine setup at a time in this window (the gate refuses a second one as well), and none while the check
+            # that confirms the last one is out
         settings = self._settings()
         if settings is None:
             return
         self._engine_result = None
         self._engine_label_shown = ""
+        self._engine_fraction = None
         self.engineBar.set_fraction(None)
         self._engine_run = self._steps.start_engine(self._home, settings, device, self._gate)
         self._poll_engine()
@@ -1259,12 +1685,15 @@ class SetupScreen(QWidget):
             fraction = min(1.0, step.done_bytes / step.total_bytes)
         elif step is not None and step.stage not in ("download", "done"):
             fraction = 1.0  # past the download: unpacking, installing, checking
+        self._engine_fraction = fraction
         self.engineBar.set_fraction(fraction)
         _set_text(self.enginePercent, "" if fraction is None else f"{int(fraction * 100)}%")
         if finished:
             result = run.result
             self._engine_run = None
             self._engine_result = result
+            if result is not None and result.ok:
+                self._reported.add("engine")  # it finishes when the look after it agrees
             # The engine setup saves ENGINE_DEVICE once the engine is in place, even when the test clip then failed: the file
             # is read again, and what it says is told to the running worker (a setup that stopped before that left it alone).
             settings = self._settings_of()
@@ -1278,17 +1707,6 @@ class SetupScreen(QWidget):
     def _folder_typed(self) -> None:
         self._folder_touched = True
 
-    def _backup_typed(self) -> None:
-        self._backup_touched = True
-        self._drop_backup_check()
-        _show(self.backupResult, "")
-
-    def _drop_backup_check(self) -> None:
-        """A backup check that is out (or a question waiting on its answer) is about an address, a mode and a folder: when any
-        of them changes its answer is thrown away, so a yes is never given to something else."""
-        self._backup_asked = None
-        self._backup_context = None
-
     def _choose(self) -> None:
         picked = self._choose_folder(self, self.folderEdit.text().strip())
         if picked:
@@ -1296,28 +1714,51 @@ class SetupScreen(QWidget):
             self._folder_touched = True
 
     def _refresh_folder(self) -> None:
-        checked = self._checked
+        checked = self._display
         settings = checked.settings if checked is not None else None
         mode = self._mode()
         _set_text(self.folderWords, _PANEL_WORDS[f"folder-{mode}"])
         self.folderNote.setVisible(mode == "folder")
-        self.backupGroup.setVisible(mode == "library")
+        locked = self._mode_locked() and not self._read_only
+        text_only = self._read_only or locked  # once setup is done, or a test link has run, the mode is only text
+        self._mode_buttons[mode].setChecked(True)
+        self._mode_choices.setEnabled(not self._folder_busy)  # a folder job keeps the mode it began with
+        self._mode_choices.setVisible(not text_only)
+        self.folderModeText.setVisible(text_only)
+        _set_text(self.folderModeText, MODE_TEXT[mode] + (f" {_LOCK_WORDS}" if locked else ""))
         self._identity.setVisible(self._needs_identity and mode == "library")
         self.folderUse.setEnabled(not self._folder_busy)
+        self._refresh_folder_git(checked, mode)
         if settings is not None:
             if not self._folder_touched:
                 wanted = str(settings.transcripts if checked.folder else self._steps.suggested_folder())
                 if self.folderEdit.text() != wanted:
                     self.folderEdit.setText(wanted)
                     self.folderEdit.setCursorPosition(0)
-            if not self._backup_touched and not self._backup_filled:  # the saved address is put in once, never over typing
-                self._backup_filled = True
-                self.backupEdit.setText(settings.transcripts_remote)
-                self.backupEdit.setCursorPosition(0)
         result = self._folder_result
         if result is not None and not self._folder_busy:
             kept = f" Left as it was: {', '.join(result.kept)}." if result.ok and getattr(result, "kept", ()) else ""
             _show(self.folderResult, result.message + kept, "ok" if result.ok else "bad")
+
+    def _refresh_folder_git(self, checked, mode: str) -> None:
+        """A study library needs Git: while it is not found, the folder step names that need and shows Git's install line."""
+        git = next((row for row in checked.rows if row.name == "Git"), None) if checked is not None else None
+        show = mode == "library" and git is not None and not git.found
+        signature = (show, git.winget if git is not None else None, git.why if git is not None else None)
+        if signature == self._folder_git_signature:
+            return
+        self._folder_git_signature = signature
+        while self._folder_git_layout.count():
+            item = self._folder_git_layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().hide()
+                item.widget().deleteLater()
+        if show:
+            required = dataclasses.replace(git, required=True) if dataclasses.is_dataclass(git) else git
+            self._folder_git_layout.addWidget(self._program_row(
+                required, last=True, name=lambda base: "folderGit" if base == "Row" else f"folderGit{base}"))
+        self._folder_git.setVisible(show)
+        self._reset_tab_order()
 
     def _use_folder(self) -> None:
         settings = self._settings()
@@ -1327,16 +1768,19 @@ class SetupScreen(QWidget):
         if not text or _CONTROL.search(text):
             self._folder_say("Type or choose a folder first.", "bad")
             return
-        self._drop_backup_check()  # a folder is about to be used: a check made for the one before is not for this one
         identity = None
-        if self._needs_identity:
+        if self._needs_identity and settings.keep_as == "library":
             name, email = self.folderIdentityName.text().strip(), self.folderIdentityEmail.text().strip()
             if not name or not email or _CONTROL.search(name + email):
                 self._folder_say("Type your name and email first.", "bad")
                 return
             identity = (name, email)
+        if not self._read_only and "mode" not in self._marks():  # a person who kept the suggested folder has chosen too
+            self._steps.add_mark(self._line, "mode")
         self._folder_busy = True
         self._folder_result = None
+        if self.focusWidget() is self.folderUse:
+            self._leave_focus("folder")  # (a button that goes off gives its focus away: it stays in this step)
         self.folderUse.setEnabled(False)
         self._folder_say("Preparing the folder…", "")
         steps, home, folder, mode = self._steps, self._home, Path(text), settings.keep_as
@@ -1350,80 +1794,16 @@ class SetupScreen(QWidget):
 
     def _folder_done(self, ticket: background.Ticket) -> None:
         self._folder_busy = False
-        self._drop_backup_check()
         if ticket.error is not None:
             self._folder_result = _Plain(False, _UNEXPECTED)
         else:
             result = ticket.result
             self._folder_result = result
             self._needs_identity = bool(getattr(result, "needs_identity", False))
+            if result.ok:
+                self._reported.add("folder")  # it finishes when the look after it agrees
         self.refresh_checks()
         self._refresh()
-
-    def _test_backup(self) -> None:
-        address = self.backupEdit.text().strip()
-        if not address:
-            _show(self.backupResult, "No backup address, so nothing is pushed.")
-            return
-        checked = self._checked
-        if checked is None or not checked.folder or checked.settings is None:
-            _show(self.backupResult, "Use this folder first, then test the backup.", "bad")
-            return
-        if "backup" in self._pending or "push" in self._pending or self._folder_busy:
-            return
-        _show(self.backupResult, "Checking…")
-        self.backupTest.setEnabled(False)
-        self._backup_asked = address
-        folder = checked.settings.transcripts  # the folder this check, the question and the push are all for
-        self._backup_context = (self._mode(), _resolved(folder))
-        steps, github, git = self._steps, self._github, self._git
-        self._start("backup", lambda: _backup_job(steps, address, folder, github, git), "_backup_checked", address, folder)
-
-    def _backup_checked(self, ticket: background.Ticket, address: str, folder: Path) -> None:
-        self.backupTest.setEnabled(True)
-        if self.backupEdit.text().strip() != address or self._backup_asked != address or self._backup_context is None:
-            return  # edited, or the mode or folder changed, while the check was out: its answer is about something else
-        if ticket.error is not None:
-            _show(self.backupResult, "Could not check right now. Try again later.", "bad")
-            return
-        answer, notes = ticket.result
-        answer = str(answer).replace("-", "_")
-        if answer != "private":
-            _show(self.backupResult, *_BACKUP_WORDS.get(answer, _BACKUP_WORDS["unknown"]))
-            return
-        # What the test really sends is the library's whole history: its notes now, and every note deleted or changed before.
-        # The count is of the notes now; a count that could not be read (0) is left out rather than shown as "0 notes".
-        question = push_question(address, notes)
-        if not self._confirm_push(self, question):
-            _show(self.backupResult, "Private repository. Nothing was sent.")
-            return
-        settings = self._settings_of()
-        if settings is None:
-            _show(self.backupResult, _NO_SETTINGS, "bad")
-            return
-        if self._backup_context != (self._mode(), _resolved(folder)) or self._backup_asked != address:
-            return  # changed while the question was up (it is modal, but a test or a tray click may get in)
-        _show(self.backupResult, "Sending the test…")
-        self.backupTest.setEnabled(False)
-        steps, git, github, home = self._steps, self._git, self._github, self._home
-        # The step is given the folder the check was made for and refuses, changing nothing, when the settings no longer name
-        # it, no longer keep it as a library, or it no longer passes the repository check.
-        self._start("push", lambda: steps.test_push(home, settings, address, folder=folder, git=git, github=github),
-                    "_push_done", address, folder)
-
-    def _push_done(self, ticket: background.Ticket, address: str, folder: Path) -> None:
-        self.backupTest.setEnabled(True)
-        if ticket.error is not None:
-            _show(self.backupResult, _UNEXPECTED, "bad")
-            return
-        result = ticket.result
-        _show(self.backupResult, result.message, "ok" if result.ok else "bad")
-        active = self._active_folder()
-        if result.ok and active is not None and _resolved(active) == _resolved(folder):
-            # The step saved it, and it is for the folder the running worker files into: the worker uses it from now on. For a
-            # folder saved for the next start it waits for that start, so another library's history is never sent to it.
-            self._saved({"TRANSCRIPTS_REMOTE": address})
-        self.refresh_checks()
 
     # ---- Phone inbox, Shortcut -----------------------------------------------------------------------------------------------
 
@@ -1435,7 +1815,7 @@ class SetupScreen(QWidget):
         self._refresh()
 
     def _refresh_phone(self) -> None:
-        checked = self._checked
+        checked = self._display
         marks = self._marks()
         if checked is not None and checked.phone and checked.settings is not None:
             words = f"Phone inbox saved: {checked.settings.inbox_repo}. The laptop key is saved on this laptop."
@@ -1560,10 +1940,13 @@ class SetupScreen(QWidget):
         view = self._test_view
         marked = "test" in self._marks()
         busy = view.kind == "busy"
+        ready = self._engine_shown_done()  # until the speech engine is ready, the step only says so
+        self.testLocked.setVisible(not ready)
+        self._test_row.setVisible(ready)
         self.testBusy.setVisible(busy)
         if busy:
             _set_text(self.testBusy, view.text)
-        done = view.kind == "done" or (marked and view.kind != "busy")
+        done = view.kind == "done" or (marked and view.kind == "idle")  # (an earlier filing, until this window tries a link)
         self._test_done_box.setVisible(done)
         if done:
             _set_text(self.testFiled, view.text if view.kind == "done" else "A test link was filed earlier.")
@@ -1602,6 +1985,27 @@ class SetupScreen(QWidget):
         self._steps.finish(self._line)
         self.finished.emit()
 
+    # ---- motion ----------------------------------------------------------------------------------------------------------------
+
+    def _spin_check(self) -> None:
+        """The working ring's timer runs only while a step works, motion is on and the window is showing and not minimised."""
+        working = any(self._rows[key].head.ring.kind == "working" for key in ORDER)
+        showing = self.isVisible() and not self.window().isMinimized()
+        self._spinner.set_active(working and showing and self._animator.enabled)
+
+    def _turn_rings(self, angle: float) -> None:
+        for key in ORDER:
+            self._rows[key].head.ring.set_angle(angle)
+
+    def _play_first_open(self) -> None:
+        """The heading, the count, each row 60 ms after the one before, the group label and the footer fade in and rise."""
+        self._first_open = False  # once per screen
+        plan = [(self._heading_rise, 150), (self._count_rise, 200)]
+        plan += [(self._rows[key].rise, 250 + 60 * index) for index, key in enumerate(ORDER)]
+        plan += [(self._later_rise, 450), (self._footer_rise, 650)]
+        for rise, delay in plan:
+            self._animator.fade_rise(rise, delay)
+
     # ---- the timer, showing and closing ---------------------------------------------------------------------------------------
 
     def _tick(self) -> None:
@@ -1614,47 +2018,94 @@ class SetupScreen(QWidget):
         if self.isVisible():
             self._refresh()
 
+    def _start_up(self) -> None:
+        """The first time the screen shows. While setup is not done and nobody has chosen how to keep the transcripts, the
+        suggested choice (a folder) is saved and the worker told, with no mark: a fresh settings file says library, and Programs
+        would list Git as needed before anyone had chosen. If that cannot be saved, the choice shows the mode the file holds. The
+        reopened screen (setup done) never saves it."""
+        settings = self._settings_of()
+        if settings is None:
+            self._notice = _NO_SETTINGS  # nothing is saved
+        else:
+            self._mode_value = settings.keep_as
+            if (not self._read_only and not self._mode_locked() and "mode" not in self._marks()
+                    and settings.keep_as != "folder"):
+                problem = self._steps.save_values(self._home, {"KEEP_AS": "folder"})
+                if problem is None:
+                    self._mode_value = "folder"
+                    self._saved({"KEEP_AS": "folder"})
+                else:
+                    _show(self.folderModeMessage, problem, "bad")
+        self.refresh_checks()
+        self._ask_card()
+
     def showEvent(self, event) -> None:  # noqa: N802 (Qt's name)
         super().showEvent(event)
-        if self._shown_once and not self._asking:
+        self._animator.enabled = not motion.reduced()  # read each time the screen is shown
+        window = self.window()
+        if window is not self._watched_window:
+            self._watched_window = window
+            window.installEventFilter(self)  # to learn that it was minimised
+        if not self._started:
+            self._started = True
+            self._start_up()
+            if self._first_open and not self._read_only:
+                self._play_first_open()
+        else:
             self.refresh_checks()  # shown again (back from the phone page): what was saved over there counts
-        self._shown_once = True
+        self._refresh()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 (Qt's name)
+        self._animator.finish_all()
+        self._spin_check()
+        super().hideEvent(event)
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802 (Qt's name)
+        if obj is self._watched_window and event.type() == QEvent.Type.WindowStateChange:
+            if obj.isMinimized():
+                self._animator.finish_all()
+            self._spin_check()
+        return False
 
     def event(self, event) -> bool:
         """The window coming back to the front looks at the programs again (a program installed in PowerShell meanwhile is then
         seen): once for each time it was left, never for the first activation (the opening), never while a look is out, and
-        only while this screen is what is showing and has asked its question. Qt tells a widget inside a window of the window's
-        own activation as ``WindowActivate`` and ``WindowDeactivate`` (``ActivationChange`` goes to the top-level window only)."""
+        only while this screen is what is showing and has started. Qt tells a widget inside a window of the window's own
+        activation as ``WindowActivate`` and ``WindowDeactivate`` (``ActivationChange`` goes to the top-level window only)."""
         kind = event.type()
         if kind == QEvent.Type.WindowDeactivate:
             self._left = True
         elif kind == QEvent.Type.WindowActivate and self._left:
             self._left = False
-            if self.isVisible() and not self._asking and "checks" not in self._pending:
+            if self.isVisible() and self._started and "checks" not in self._pending:
                 self.refresh_checks()
         return super().event(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802 (Qt's name)
         self._timer.stop()
+        self._spinner.set_active(False)
+        self._animator.finish_all()
         self._pending.clear()
         super().closeEvent(event)
+
+    def _indent(self) -> int:
+        return 0 if self._narrow else _INDENT
 
     def resizeEvent(self, event) -> None:  # noqa: N802 (Qt's name)
         super().resizeEvent(event)
         narrow = self.width() < NARROW_BELOW
         if narrow != self._narrow:
             self._narrow = narrow
-            self._body.setDirection(QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight)
-            if narrow:
-                self._list.setMinimumWidth(0)
-                self._list.setMaximumWidth(16777215)
-            else:
-                self._list.setFixedWidth(300)
-            _set_property(self._list, "narrow", "true" if narrow else "false")
-            self._arrange_list()
-            side = 12 if narrow else 20
-            self._panels_column.setContentsMargins(side, 14 if narrow else 20, side, 14 if narrow else 20)
-            self._footer_row.setContentsMargins(side, 12, side, 12)
+            side = 16 if narrow else 20
+            for sides in (self._sides, self._bar_sides, self._footer_sides):
+                sides.setContentsMargins(side, 0, side, 0)
+                sides.setStretch(0, 0 if narrow else 1)  # (the list fills the width: nothing is left over beside it)
+                sides.setStretch(2, 0 if narrow else 1)
+            for part in (self._holder, self._bar_inner, self._footer_rise):
+                part.setMaximumWidth(16777215 if narrow else _LIST_MAX)
+            for row in self._rows.values():
+                row.indent.setFixedWidth(self._indent())
+            self._place_count()
         stacked = self.width() < _STACK_BELOW
         if stacked != self._stacked:
             self._stacked = stacked
@@ -1672,15 +2123,6 @@ class _Plain:
     needs_identity: bool = False
     offer_processor: bool = False
     kept: tuple = ()
-
-
-def _ask_push(parent, text: str) -> bool:
-    box = QMessageBox(QMessageBox.Icon.Question, "Transcriber", "", QMessageBox.StandardButton.Yes
-                      | QMessageBox.StandardButton.No, parent)
-    box.setTextFormat(Qt.TextFormat.PlainText)
-    box.setText(text)
-    box.setDefaultButton(QMessageBox.StandardButton.No)
-    return box.exec() == QMessageBox.StandardButton.Yes
 
 
 # ---- Settings' Make it a study library… -------------------------------------------------------------------------------------
