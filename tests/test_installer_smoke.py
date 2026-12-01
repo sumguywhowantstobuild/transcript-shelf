@@ -1,0 +1,119 @@
+"""Task 19b: the installer installed, upgraded and uninstalled on a clean runner. The script itself installs and deletes,
+so here it only ever runs refused (no runner in its environment) or in ``-SelfTest`` (made-up folders under the temp
+folder, nothing installed). The real run is CI's installer job; these tests also read how that job and the build call it."""
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from study_transcriber import credential, engine_setup, settings, uninstall
+
+ROOT = Path(__file__).resolve().parent.parent
+PACKAGING = ROOT / "packaging"
+SMOKE = PACKAGING / "installer_smoke.ps1"
+BUILD_PS1 = PACKAGING / "build.ps1"
+CI = ROOT / ".github" / "workflows" / "ci.yml"
+POWERSHELL = shutil.which("powershell.exe") or shutil.which("pwsh")
+
+needs_powershell = pytest.mark.skipif(POWERSHELL is None, reason="PowerShell runs the script")
+
+
+def without_runner(environ) -> dict[str, str]:
+    """This process's environment minus everything that marks a GitHub-hosted runner (the tests themselves run on one)."""
+    return {name: value for name, value in environ.items()
+            if name.upper() not in ("GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "CI")}
+
+
+def run_smoke(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(SMOKE),
+                           *args], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, env=env)
+
+
+def installer_job(ci: str) -> str:
+    """The text of CI's installer job, up to the next job."""
+    start = ci.index("\n  installer:\n")
+    following = re.search(r"\n  [a-z][a-z0-9_-]*:\n", ci[start + 1:])
+    return ci[start:start + 1 + following.start()] if following else ci[start:]
+
+
+@needs_powershell
+def test_the_installer_smoke_check_refuses_off_a_github_hosted_runner(tmp_path):
+    never_run = tmp_path / "MU-not-an-installer.exe"
+    never_run.write_text("if this ran, the guard failed")
+    for extra in ({}, {"GITHUB_ACTIONS": "true"}, {"RUNNER_ENVIRONMENT": "github-hosted"},
+                  {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}):
+        env = without_runner(os.environ) | extra
+        ran = run_smoke("-Installer", str(never_run), "-Upgrade", str(never_run), "-SmokeRoot", str(tmp_path), env=env)
+        assert ran.returncode == 3, (extra, ran.stdout, ran.stderr)
+        assert "GitHub-hosted" in ran.stdout + ran.stderr
+        assert "PASS" not in ran.stdout and "Installing" not in ran.stdout
+
+
+@needs_powershell
+def test_the_installer_smoke_check_proves_its_own_comparisons():
+    env = without_runner(os.environ)
+    ran = run_smoke("-SelfTest", env=env)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    lines = [line for line in ran.stdout.splitlines() if line.startswith(("PASS", "FAIL"))]
+    assert len(lines) >= 8 and all(line.startswith("PASS") for line in lines), ran.stdout
+    for proved in ("same files", "a changed file", "a missing file", "an added file", "the PATH entry counted",
+                   "the wait gives up at its limit", "a listing that says NONE is no stored key",
+                   "a listing with the entry is a stored key", "a target never stored is no stored key"):
+        assert any(proved in line for line in lines), (proved, ran.stdout)
+
+
+def test_the_script_runs_every_stage_and_waits_for_the_uninstall_with_a_limit():
+    script = SMOKE.read_text(encoding="utf-8")
+    for flag in ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"):
+        assert flag in script
+    assert "GITHUB_ACTIONS" in script and "RUNNER_ENVIRONMENT" in script and "exit 3" in script
+    assert "study-transcriber/inbox-key" in script  # the key is planted and must be gone after
+    assert "_internal" in script  # the stray file an upgrade must clear
+    assert re.search(r"UninstallSeconds\s*=\s*300", script)  # a box nobody sees fails at this limit, not at the job's
+    assert "MU-" in script
+
+
+def test_the_names_the_script_checks_are_the_apps_own():
+    """A name copied wrong would fail CI or quiet a diagnostic, never pass: still, tie each to its one source."""
+    script = SMOKE.read_text(encoding="utf-8")
+    iss = (PACKAGING / "installer.iss").read_text(encoding="utf-8")
+    app_id = re.search(r"\$AppId = '(\{[0-9A-F-]+\})_is1'", script).group(1)
+    assert re.search(r"(?m)^AppId=\{" + re.escape(app_id) + r"\s*$", iss)  # Inno writes the key as <AppId>_is1
+    assert re.search(r'(?m)^Name: "\{autoprograms\}\\Transcriber";', iss) and "'Transcriber.lnk'" in script
+    assert f"$KeyTarget = '{credential.PRODUCTION_TARGET}'" in script
+    assert f"\\{engine_setup.OWNED_MARKER}" in script and f"engine\\{engine_setup.MANIFEST}" in script
+    assert f"'{uninstall.REPORT_NAME}'" in script
+    assert "'Programs\\Transcriber'" in script and "'study-transcriber'" in script
+    assert settings.home_dir({"LOCALAPPDATA": r"C:\MU"}) == Path(r"C:\MU") / "study-transcriber"
+
+
+def test_the_build_can_compile_the_next_version_from_the_same_bundle():
+    build = BUILD_PS1.read_text(encoding="utf-8")
+    assert re.search(r"\[switch\]\$NextVersion", build)
+    assert "installer-next" in build
+    # The next version comes from the same ISCC call (one list of defines), only the version and folder differ.
+    assert len(re.findall(r"(?m)^\s*Run \$Iscc\b", build)) == 1
+    assert len(re.findall(r"(?m)^[^#\n]*Compile-Installer \$", build)) == 2  # this version and the next
+
+
+def test_ci_runs_the_installer_smoke_check_on_this_build_and_the_next():
+    job = installer_job(CI.read_text(encoding="utf-8"))
+    assert "-NextVersion" in job
+    smoke = [line for line in job.splitlines() if "installer_smoke.ps1" in line]
+    assert len(smoke) == 1
+    assert "-Installer" in smoke[0] and "-Upgrade" in smoke[0] and "installer-next" in smoke[0]
+    assert "-SmokeRoot" in smoke[0]
+    # Before the upload: an installer that fails install, upgrade or uninstall is never kept as the artifact.
+    assert job.index("installer_smoke.ps1") < job.index("upload-artifact")
+
+
+def test_the_installer_job_can_be_started_by_hand():
+    ci = CI.read_text(encoding="utf-8")
+    on = re.search(r"(?ms)^on:\n(.*?)^\S", ci).group(1)
+    assert re.search(r"(?m)^  workflow_dispatch:", on)
+    condition = re.search(r"(?m)^    if: (.+)$", installer_job(ci)).group(1)
+    assert "github.event_name == 'workflow_dispatch'" in condition

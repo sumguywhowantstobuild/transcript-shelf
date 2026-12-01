@@ -25,12 +25,17 @@ Leave out the test run (CI has a job for it).
 
 .PARAMETER BundleOnly
 Stop after the PyInstaller build and its smoke test (no Inno Setup needed).
+
+.PARAMETER NextVersion
+Also compile the same bundle at the next patch version into build\installer-next, for the installer smoke check's
+upgrade (packaging\installer_smoke.ps1). It is never uploaded or published.
 #>
 param(
     [string]$Python = '',
     [string]$IsccPath = '',
     [switch]$SkipTests,
-    [switch]$BundleOnly
+    [switch]$BundleOnly,
+    [switch]$NextVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -116,7 +121,7 @@ function Find-Iscc {
 Set-Location $Root
 
 Step 'Clean the build folders'
-foreach ($folder in $Venv, $Work, $Dist, $Installer, (Join-Path $Build 'smoke')) {
+foreach ($folder in $Venv, $Work, $Dist, $Installer, (Join-Path $Build 'installer-next'), (Join-Path $Build 'smoke')) {
     if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
 }
 New-Item -ItemType Directory -Path $Build -Force | Out-Null
@@ -174,12 +179,26 @@ if (Test-Path -LiteralPath $Art) { Remove-Item -LiteralPath $Art -Recurse -Force
 $env:QT_QPA_PLATFORM = 'offscreen'
 Run $VenvPython @((Join-Path $PSScriptRoot 'installer_art.py'), $Art)
 
+# One compile, called once per installer, so the next version can never differ from this one by more than its number.
+function Compile-Installer([string]$AppVersion, [string]$OutputDir) {
+    New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+    # To the screen, not the pipeline: what ISCC prints must not become part of the path this returns.
+    Run $Iscc @('/Qp', "/DAppVersion=$AppVersion", "/DAppMutexName=$MutexName", "/DBundleDir=$Bundle",
+        "/DOutputDir=$OutputDir", "/DArtDir=$Art", (Join-Path $PSScriptRoot 'installer.iss')) | Out-Host
+    $written = Join-Path $OutputDir "Transcriber-Setup-$AppVersion.exe"
+    if (-not (Test-Path -LiteralPath $written)) { throw "The installer was not written: $written" }
+    return $written
+}
+
 Step 'Compile the installer'
-New-Item -ItemType Directory -Path $Installer -Force | Out-Null
-Run $Iscc @('/Qp', "/DAppVersion=$Version", "/DAppMutexName=$MutexName", "/DBundleDir=$Bundle",
-    "/DOutputDir=$Installer", "/DArtDir=$Art", (Join-Path $PSScriptRoot 'installer.iss'))
-$Setup = Join-Path $Installer "Transcriber-Setup-$Version.exe"
-if (-not (Test-Path -LiteralPath $Setup)) { throw "The installer was not written: $Setup" }
+$Setup = Compile-Installer $Version $Installer
+
+if ($NextVersion) {
+    $parts = $Version.Split('.')
+    $Next = '{0}.{1}.{2}' -f $parts[0], $parts[1], ([int]$parts[2] + 1)
+    Step "Compile the same bundle as $Next (the upgrade the installer smoke check runs; never published)"
+    $null = Compile-Installer $Next (Join-Path $Build 'installer-next')
+}
 
 Step 'Write the installer''s SHA-256'
 $hash = (Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash.ToLowerInvariant()
