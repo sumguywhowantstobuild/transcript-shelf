@@ -40,7 +40,9 @@ from study_transcriber.deleted import read_deleted
 from study_transcriber.engine_setup import SetupStep
 from study_transcriber.gate import WindowReservation, WorkerGate
 from study_transcriber.line import Line
-from study_transcriber.repo import MARKER, _is_link, _probe_problem, note_path, repo_problem
+from study_transcriber import repo as _repo
+from study_transcriber.repo import (ALLOW_PATH, BLOCKED_BY_PROTECTION, MARKER, _is_link, _probe_problem, note_path,
+                                    repo_problem)
 from study_transcriber.settings import FileChanged, Settings, SettingsError, file_stamp, load_settings, write_values
 from study_transcriber.startup import tools_from
 
@@ -432,7 +434,7 @@ def start_engine(home: Path, settings: Settings, device: str, gate: WorkerGate, 
 # ---- the transcripts folder ----------------------------------------------------------------------------------------------
 
 _FOLDER_IDS = {"documents": "FDD39AD0-238F-46AF-ADB4-6C85480369C7", "programs": "A77F5D77-2E2B-44C3-A6A2-ABA601054A51",
-               "desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641"}
+               "desktop": "B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "profile": "5E6C858F-0E22-4760-9AFE-EA3317B67173"}
 _GIT_SECONDS = 60
 _IDENTITY_SECONDS = 30
 _PLATFORM_FOLDERS = frozenset(rules.PLATFORMS)
@@ -465,9 +467,12 @@ def _known_folder(which: str) -> Path | None:
 
 
 def suggested_folder() -> Path:
-    """The Documents known folder (falling back to ``%USERPROFILE%\\Documents``) plus ``Transcripts``."""
-    documents = _known_folder("documents") or Path(os.environ.get("USERPROFILE") or Path.home()) / "Documents"
-    return documents / "Transcripts"
+    """The person's own user folder (the Profile known folder, falling back to ``%USERPROFILE%``) plus ``Transcripts``.
+    Not Documents: Windows' ransomware protection (Controlled folder access), when it is on, guards Documents, Pictures,
+    Music and Videos against programs it does not know, and a new Transcriber is one (Task 19 live check, Defender event
+    1123); the user folder itself is not among the places it guards. OneDrive does not sync it either."""
+    profile = _known_folder("profile") or Path(os.environ.get("USERPROFILE") or Path.home())
+    return profile / "Transcripts"
 
 
 def _git(git, folder: Path, *args: str, literal: bool = False) -> proc.Result:
@@ -543,17 +548,30 @@ def _folder_problem(home: Path, settings: Settings, folder: Path) -> str | None:
     return None
 
 
+def _protection_advice() -> str:
+    """What to do when Windows' ransomware protection refuses the picked folder (the design: the steps to allow Transcriber
+    or to move the folder), said after the refusal on the setup screen."""
+    return (f" Pick a folder it does not guard, such as {suggested_folder()}, or allow Transcriber in {ALLOW_PATH} "
+            "(Add an allowed app, then Recently blocked apps, and pick TranscriberApp.exe), then quit Transcriber and open "
+            "it again.")
+
+
 def _make_folder(folder: Path) -> None:
     try:
         folder.mkdir(parents=True, exist_ok=True)
-    except OSError:
+    except OSError as error:
+        # Judged at the nearest folder above that is there (the one a new folder was refused in); none, as for a drive
+        # that is not there, is never the protection.
+        there = next((above for above in folder.parents if above.is_dir()), None)
+        if there is not None and _repo.refused_in(error, there) and _repo.ransomware_protection_on():
+            raise _Refused(f"The folder at {folder} could not be created{BLOCKED_BY_PROTECTION}{_protection_advice()}") from None
         raise _Refused(_NOT_MADE) from None
 
 
 def _probes(folder: Path) -> None:
     problem = _probe_problem(folder, f"The folder at {folder}")
     if problem is not None:
-        raise _Refused(problem)
+        raise _Refused(problem + (_protection_advice() if problem.endswith(BLOCKED_BY_PROTECTION) else ""))
 
 
 def _shipped(stored: str) -> bytes:

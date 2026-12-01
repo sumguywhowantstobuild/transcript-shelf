@@ -345,9 +345,107 @@ def test_unwritable_folder_refused(tmp_path, monkeypatch):
         return real_open(file, mode, *args, **kwargs)
 
     monkeypatch.setattr(repo_module, "open", refuse, raising=False)
+    monkeypatch.setattr(repo_module, "ransomware_protection_on", lambda: False)
     message = repo_problem(make_settings(tmp_path, repo))
-    assert "transcripts folder" in message and "cannot be written to" in message
+    assert "transcripts folder" in message and message.endswith("cannot be written to.")
     assert list(repo.glob(".write-probe*")) == []
+
+
+def test_a_refused_write_with_ransomware_protection_on_names_it(tmp_path, monkeypatch):
+    """Task 19 live check: Windows' Controlled folder access blocked the installed app in Documents (Defender event 1123)."""
+    repo = git_init(tmp_path / "transcripts")
+    real_open = open
+
+    def refuse(file, mode="r", *args, **kwargs):
+        if "x" in mode or "w" in mode:
+            raise PermissionError("blocked")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(repo_module, "open", refuse, raising=False)
+    monkeypatch.setattr(repo_module, "ransomware_protection_on", lambda: True)
+    message = repo_problem(make_settings(tmp_path, repo))
+    assert message == f"The transcripts folder at {repo} cannot be written to{repo_module.BLOCKED_BY_PROTECTION}"
+
+
+def _windows_block(file, mode="r", *args, **kwargs):
+    """How Windows' Controlled folder access really refuses an unknown program's new file (a probe exe, 2026-11-28):
+    ``FileNotFoundError`` errno 2, not access denied, although the folder is there."""
+    raise FileNotFoundError(2, "No such file or directory", str(file))
+
+
+def test_the_protections_real_refusal_not_found_in_a_folder_that_is_there_names_it(tmp_path, monkeypatch):
+    """Task 19 live re-run: the notice said only "cannot be written to" because the block comes back as file-not-found."""
+    repo = git_init(tmp_path / "transcripts")
+    real_open = open
+
+    def blocked(file, mode="r", *args, **kwargs):
+        if "x" in mode or "w" in mode:
+            return _windows_block(file, mode)
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(repo_module, "open", blocked, raising=False)
+    monkeypatch.setattr(repo_module, "ransomware_protection_on", lambda: True)
+    message = repo_problem(make_settings(tmp_path, repo))
+    assert message == f"The transcripts folder at {repo} cannot be written to{repo_module.BLOCKED_BY_PROTECTION}"
+    assert list(repo.glob(".write-probe*")) == []
+
+
+def test_not_found_with_the_protection_off_keeps_the_plain_words(tmp_path, monkeypatch):
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    monkeypatch.setattr(repo_module, "open", _windows_block, raising=False)
+    monkeypatch.setattr(repo_module, "ransomware_protection_on", lambda: False)
+    assert repo_module._probe_problem(folder, "The folder") == "The folder cannot be written to."
+
+
+def test_not_found_because_the_folder_is_gone_never_blames_the_protection(tmp_path, monkeypatch):
+    monkeypatch.setattr(repo_module, "open", _windows_block, raising=False)
+    monkeypatch.setattr(repo_module, "ransomware_protection_on", lambda: True)
+    assert repo_module._probe_problem(tmp_path / "gone", "The folder") == "The folder cannot be written to."
+
+
+def test_a_write_that_fails_for_another_reason_never_blames_the_protection(tmp_path, monkeypatch):
+    repo = git_init(tmp_path / "transcripts")
+    real_open = open
+
+    def full(file, mode="r", *args, **kwargs):
+        if "x" in mode:
+            raise OSError(28, "No space left on device")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(repo_module, "open", full, raising=False)
+    monkeypatch.setattr(repo_module, "ransomware_protection_on", lambda: True)
+    assert repo_problem(make_settings(tmp_path, repo)).endswith("cannot be written to.")
+
+
+def test_the_protection_setting_is_read_from_its_policy_first_and_never_raises(monkeypatch):
+    import winreg
+
+    assert isinstance(repo_module.ransomware_protection_on(), bool)  # the real machine's setting, read only
+    values = {repo_module._PROTECTION_POLICY_KEY: 2, repo_module._PROTECTION_KEY: 1}
+
+    class Opened:
+        def __init__(self, key):
+            self.key = key
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def open_key(root, key):
+        if key not in values:
+            raise FileNotFoundError(key)
+        return Opened(key)
+
+    monkeypatch.setattr(winreg, "OpenKey", open_key)
+    monkeypatch.setattr(winreg, "QueryValueEx", lambda opened, name: (values[opened.key], winreg.REG_DWORD))
+    assert repo_module.ransomware_protection_on() is False  # a policy of 2 (audit only) wins over the setting's 1
+    del values[repo_module._PROTECTION_POLICY_KEY]
+    assert repo_module.ransomware_protection_on() is True
+    values.clear()
+    assert repo_module.ransomware_protection_on() is False
 
 
 def test_git_that_cannot_run_refused(tmp_path):

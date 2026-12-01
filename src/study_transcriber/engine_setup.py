@@ -231,7 +231,7 @@ def _owned(folder: Path) -> bool:
     return folder.is_dir() and not _is_link(folder) and _marker_ok(folder)
 
 
-def _is_ours(engine: Path) -> bool:
+def is_ours(engine: Path) -> bool:
     """A real folder (no link) that this tool made: it carries the plain marker file, or it is a recognised legacy install (the
     first setup's version 1 manifest, a plain local file, with every file it lists present: Ariel's own engine has no other
     proof). A version 2 manifest alone proves nothing, because any file can be copied into any folder. Only such a folder is
@@ -474,7 +474,7 @@ def keep_switched_device(home: Path, engine: Path, reservation: Reservation, *,
     engine = Path(os.path.abspath(engine))
     old = _sibling(engine, ".old")
     try:
-        if not _is_ours(engine):
+        if not is_ours(engine):
             return SetupResult(False, _not_ours(engine))
         found = _manifest(engine)
         if isinstance(found, str):
@@ -510,7 +510,7 @@ def undo_switch(home: Path, engine: Path, reservation: Reservation, *,
     try:
         if not _owned(old):
             return SetupResult(False, _NO_OLD_ENGINE)
-        if os.path.lexists(engine) and not _is_ours(engine):
+        if os.path.lexists(engine) and not is_ours(engine):
             return SetupResult(False, _not_ours(engine))
         backup = _manifest(old)
         if isinstance(backup, str) or engine_problem(old, backup.device) is not None:
@@ -643,7 +643,7 @@ def _recover_old(engine: Path, new: Path, old: Path, helper, run, home, report, 
             _rename(old, engine, sleep)  # a swap that stopped half-way: the working engine comes back
         else:
             _remove_owned(old)  # nothing whole to put back, and nothing in place for it to replace
-    elif not _is_ours(engine):
+    elif not is_ours(engine):
         return  # somebody else's folder: its Python is never run, and ``_check_existing`` says so
     elif (engine / MANIFEST).is_file():
         # Both exist: a swap stopped after the new engine went in. The old one is the last engine known to work, so it
@@ -667,7 +667,7 @@ def _recover_old(engine: Path, new: Path, old: Path, helper, run, home, report, 
 
 # Step 3
 def _check_existing(engine: Path) -> None:
-    if os.path.lexists(engine) and not _is_ours(engine):
+    if os.path.lexists(engine) and not is_ours(engine):
         raise _Stop(_not_ours(engine))
 
 

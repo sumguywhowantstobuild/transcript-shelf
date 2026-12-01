@@ -11,12 +11,14 @@ holds links back. The one start-up failure that does end the run is a process th
 program the tool starts could then outlive it.
 """
 
+import ctypes
 import dataclasses
 import os
 import shutil
 import threading
 import time
 from collections.abc import Callable
+from ctypes import wintypes
 from datetime import date
 from pathlib import Path
 
@@ -49,6 +51,11 @@ from study_transcriber.window import MainWindow
 from study_transcriber.worker import Context, worker_loop
 
 _TITLE = "Transcriber"
+# The name of the mutex the running app holds. The installer's AppMutex looks for it (``packaging/version_info.py
+# mutex`` reads it from here for the build), so setup and uninstall refuse while the app runs. Not the lock or the
+# pipe: those answer a second copy, this only has to exist.
+APP_MUTEX = "study-transcriber-running"
+_held = None  # the mutex handle, kept for the life of the process (the system closes it when the process ends)
 _NO_CLEANUP = "Transcriber could not set up the clean-up of the programs it starts, so it did not open."
 _NOT_ANSWERING = "Transcriber is already running but isn't answering."
 _NOT_ANSWERING_MORE = ("Wait a minute and open it again. If it still doesn't answer, end Transcriber in Task Manager; "
@@ -57,6 +64,26 @@ _COMMAND_FILING = "A transcriber command is filing links right now. Open Transcr
 _STARTED_WITH_PROBLEM ="Started with a problem; see the notice."
 _NEWER_LINE = "This line was saved by a newer Transcriber, so it was not opened."
 _NEWER_LINE_MORE = "Install the newer version, or move line.db out of the working folder to start with an empty line."
+
+
+def create_mutex(name: str) -> int | None:
+    """Create (or open, when a copy already made it) the named mutex and return its handle, or None when Windows
+    would not. Never raises: the mutex only lets the installer see that the app runs."""
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        return kernel32.CreateMutexW(None, False, name) or None
+    except Exception:
+        return None
+
+
+def hold_mutex() -> None:
+    """Create ``APP_MUTEX`` once and keep its handle for the rest of the process. A failure leaves the app running
+    without it (the installer then cannot tell it runs, and says nothing)."""
+    global _held
+    if _held is None:
+        _held = create_mutex(APP_MUTEX)
 
 
 def _error_box(text: str, more: str = "") -> None:
@@ -309,6 +336,7 @@ def _sweep_old_runs(home: Path, line) -> None:
 def main_window(argv: list[str] | None = None) -> int:
     """Start the desktop app and run it until the window closes. Returns 0 (also for a second launch that brought
     the first copy to the front) or 1 (a box said why it did not open)."""
+    hold_mutex()  # first of all: the installer must see the app as soon as it starts
     application = QApplication.instance() or QApplication([_TITLE, *(argv or [])])
     theme.apply(application, "dark")
     try:

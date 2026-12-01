@@ -99,7 +99,15 @@ The folder may sit inside another git repository or a synced folder, such as One
 says that other software can then copy the notes. In library mode, `repo_problem` additionally checks what it checks
 today.
 
-**Folders and files in a picked folder.** Setup suggests creating a new folder, `%USERPROFILE%\Documents\Transcripts`.
+**Folders and files in a picked folder.** Setup suggests creating a new folder, `%USERPROFILE%\Transcripts` (changed
+2026-11-27 from `Documents\Transcripts`, Ariel's pick after the installer's live check: Windows' ransomware protection,
+Controlled folder access, guards Documents, Pictures, Music and Videos against programs it does not know when it is on,
+and blocked the installed app there; the user folder itself is not guarded. A write refused while that protection is on
+is named as such, with the steps to allow Transcriber in Windows Security or to move the folder. Windows reports that
+block as file-not-found, so a missing file in a place that exists counts as refused. The steps pick Transcriber from
+Windows Security's Recently blocked apps, since the installed path is long and in a hidden folder; under them, Open
+Windows Security goes to its Ransomware protection page and Copy program location copies the installed program's path
+for Browse all apps: 2026-11-28, from the live re-run).
 Picking an existing folder is allowed. The order is fixed: first the picked folder itself is checked (it exists or is
 created, it is not a link or junction, and it is not inside the working folder's `captions\` or the configured engine
 folder, wherever `ENGINE_PATH` points); then the file and hard-link probes run; then the marker and `README.md` are

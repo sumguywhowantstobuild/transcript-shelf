@@ -11,6 +11,9 @@
 * ``transcriber check <rel> [--root <folder>]`` runs the note checker for sessions. The root is the folder with the marker
   file, found by walking up from the current folder, in either mode; ``rel`` must be a note path (``note_path``).
 
+``transcriber --cleanup`` (as the first and only word) is the uninstaller's call (Task 19): it removes what the tool made, then
+reports in a message box only if something was left (``uninstall.main``; 0 when the clean-up ran, 1 when it could not).
+
 Exit codes: 0 all added or filed (already filed counts), 1 a link failed (``run``), 2 some input was not a link or a list
 could not be used (the rest still goes through), 3 it cannot start now (the window is open, setup is not finished, something
 is missing at start). What is printed is plain words: answers on standard output, one line for each entry; reasons and errors
@@ -36,6 +39,7 @@ from datetime import date
 from pathlib import Path
 
 from study_transcriber import setup_steps as steps
+from study_transcriber import uninstall
 from study_transcriber.checker import check_file
 from study_transcriber.line import WAITING, Item, MemoryLine
 from study_transcriber.linestore import DamagedFile, LineStore, NewerFile, open_line
@@ -79,6 +83,7 @@ NO_ROOT = "No transcripts folder was found here. Run this inside it, or give --r
 NOT_A_NOTE = "{rel} is not a note path in the transcripts folder (it must be <platform>/<name>.md)."
 STOPPED = "Stopped."
 UNEXPECTED = "Something unexpected went wrong ({kind})."
+CLEANUP_ALONE = "--cleanup is the uninstaller's own call and takes nothing after it, so nothing was cleaned up."
 
 
 class _CantStart(Exception):
@@ -611,9 +616,15 @@ def main(argv: list[str] | None = None, *, env: Mapping[str, str] | None = None,
     here). ``env`` (default the process's own), ``which``, ``tools`` and ``git`` are replaced in tests."""
     _use_utf8()
     env = os.environ if env is None else env
+    words = list(sys.argv[1:] if argv is None else argv)
+    if words[:1] == ["--cleanup"]:  # the uninstaller's own call (Task 19): the first and only word, never one of the commands
+        if len(words) > 1:
+            _complain(CLEANUP_ALONE)
+            return EXIT_BAD_INPUT
+        return uninstall.main([])
     parser = _parser()
     try:
-        args = parser.parse_args(_normalise(list(sys.argv[1:] if argv is None else argv)))
+        args = parser.parse_args(_normalise(words))
         if args.command == "add" and bool(args.file) == bool(args.words):
             parser.error("give a link (with its tags), or --file <list>, not both" if args.file else
                          "give a link (with its tags), or --file <list>")

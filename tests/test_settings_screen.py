@@ -1263,9 +1263,45 @@ def test_the_minimum_width_of_the_window_still_holds_with_settings_open(window_f
 def test_the_help_notice_buttons_still_open_the_settings_file(window_for):
     opened = []
     window = window_for("")
-    window._open_outside = opened.append
+    window._open_settings_file = opened.append
+    window._open_outside = lambda target: pytest.fail("settings.env never goes through the notes opener")
     window._notice_action(Notice("ERROR", "check:x", "t"), "open_settings")
     assert opened == [window._home / "settings.env"]
+
+
+def test_the_settings_file_opens_in_notepad_by_its_full_path(tmp_path, monkeypatch):
+    """The notes opener refuses settings.env (seen in the Task 19 live check: the button never worked), so the file goes to
+    Windows' own Notepad, named by its full path, and nothing else is opened that way."""
+    from conftest import REAL_OPEN_SETTINGS_FILE
+
+    from study_transcriber import opener, proc
+
+    monkeypatch.setattr(proc, "open_settings_file", REAL_OPEN_SETTINGS_FILE)  # the real one; Notepad itself is recorded
+    settings = tmp_path / "settings.env"
+    settings.write_text("TRANSCRIPTS_PATH=x\n", encoding="utf-8")
+    assert opener.allowed(settings) is False  # why it cannot go through open_outside
+    started = []
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setattr(proc, "start_outside", started.append)
+    proc.open_settings_file(settings)
+    assert started == [[r"C:\Windows\System32\notepad.exe", str(settings)]]
+    other = tmp_path / "other.env"
+    other.write_text("x", encoding="utf-8")
+    for refused in (other, tmp_path / "missing" / "settings.env", Path("settings.env")):
+        with pytest.raises(ValueError):
+            proc.open_settings_file(refused)
+    assert len(started) == 1
+
+
+def test_a_settings_file_that_cannot_be_opened_says_so(window_for):
+    window = window_for("")
+
+    def refuse(path):
+        raise OSError("Notepad would not start")
+
+    window._open_settings_file = refuse
+    window._notice_action(Notice("ERROR", "check:x", "t"), "open_settings")
+    assert window.replyLine.text() == "› The settings file could not be opened."
 
 
 # ---- Task 22, half 1: folder mode in Settings -------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 """What happened since the window was last opened, and the notices with their fixes: pure functions, no window."""
 
+import sys
 import time
 from datetime import date
 from pathlib import Path
@@ -343,6 +344,52 @@ def test_a_drive_without_hard_links_is_a_titled_notice_with_a_fix():
     assert found.title == "The transcripts folder can't be used" and found.text == NO_HARD_LINKS
     assert (found.fix, found.other) == ("check_again", "open_settings") and found.steps
     assert any("main drive" in step for step in found.steps)
+
+
+def test_a_folder_blocked_by_ransomware_protection_says_how_to_allow_the_app(monkeypatch, tmp_path):
+    from study_transcriber.repo import BLOCKED_BY_PROTECTION
+
+    message = rf"The transcripts folder at C:\Users\x\Documents\Transcripts cannot be written to{BLOCKED_BY_PROTECTION}"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "Programs" / "Transcriber" / "TranscriberApp.exe"))
+    (found,) = notices.startup_notices(None, [message], [], [])
+    assert found.title == "Windows is blocking the transcripts folder" and found.text == message
+    assert (found.fix, found.other) == ("check_again", "open_settings")
+    assert "Allow an app through Controlled folder access" in found.steps[0] and "Open Windows Security" in found.steps[0]
+    # Windows lists a program it just blocked under Recently blocked apps, so nobody needs the long path in AppData
+    # (Task 19 live re-run: the path could not be copied out of the steps); Browse all apps is the fallback.
+    assert "Recently blocked apps" in found.steps[1] and "TranscriberApp.exe" in found.steps[1]
+    assert "transcriber.exe" in found.steps[1] and "Copy program location" in found.steps[1]
+    assert "AppData" not in found.steps[1]
+    assert "open it again" in found.steps[2]
+    assert found.step_buttons == (("Open Windows Security", "open_windows_security"),
+                                  ("Copy program location", "copy_program_location"))
+    assert "TRANSCRIPTS_PATH" in found.note
+
+
+def test_the_program_location_is_the_installed_app_and_none_from_the_source(monkeypatch, tmp_path):
+    from study_transcriber import repo
+
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    assert repo.app_program_path() is None
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "Programs" / "Transcriber" / "transcriber.exe"))
+    assert repo.app_program_path() == tmp_path / "Programs" / "Transcriber" / "TranscriberApp.exe"  # the window's one
+
+
+def test_windows_security_opens_at_its_ransomware_page_through_explorer(monkeypatch):
+    """Windows Security takes ``windowsdefender://`` addresses (not documented by Microsoft; an unknown page opens its
+    home page). Explorer is named by its full path, outside the job, and nothing else is ever opened this way."""
+    from conftest import REAL_OPEN_WINDOWS_SECURITY
+
+    from study_transcriber import proc
+
+    monkeypatch.setattr(proc, "open_windows_security", REAL_OPEN_WINDOWS_SECURITY)
+    started = []
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    monkeypatch.setattr(proc, "start_outside", started.append)
+    proc.open_windows_security()
+    assert started == [[r"C:\Windows\explorer.exe", "windowsdefender://ransomwareprotection"]]
 
 
 def test_a_backup_count_that_could_not_be_read_is_a_notice_in_its_own_words():

@@ -7,9 +7,11 @@ on:
 permissions:
   contents: read
 
-# One run per branch: a pull request's push and pull_request events share a group, so the older run is cancelled.
+# One run per event and full ref: a newer push cancels the older push run of that branch, a newer pull request run the
+# older one of that pull request (refs/pull/<n>/merge). Events and refs/heads versus refs/tags stay in separate groups,
+# so a push can never cancel the pull request or tag run that builds the installer.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -95,6 +97,48 @@ jobs:
           python -m venv "$RUNNER_TEMP/engine-venv"
           "$RUNNER_TEMP/engine-venv/Scripts/python.exe" -m pip install --require-hashes --only-binary=:all: --no-cache-dir --disable-pip-version-check -r src/study_transcriber/engine/requirements-engine.txt
 
+  installer:
+    name: Installer
+    # Pull requests into main and tags only (the release builds): Windows minutes count 2x, so other pushes skip it. The
+    # tests run in their own job above, so the build leaves them out.
+    if: (github.event_name == 'pull_request' && github.base_ref == 'main') || startsWith(github.ref, 'refs/tags/')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      # Inno Setup 7.1.1 from the publisher's own GitHub release (14,336,568 bytes). The download is refused unless its
+      # SHA-256 is this one, the same value the release page shows for the file.
+      INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe
+      INNO_SHA256: 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install Inno Setup (SHA-256 checked)
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          Invoke-WebRequest -Uri $env:INNO_URL -OutFile $setup
+          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne $env:INNO_SHA256) { throw "Inno Setup download has SHA-256 $hash, expected $env:INNO_SHA256" }
+          $folder = Join-Path $env:RUNNER_TEMP 'InnoSetup7'
+          $ran = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=$folder" -Wait -PassThru
+          if ($ran.ExitCode -ne 0) { throw "Inno Setup's installer exited with $($ran.ExitCode)" }
+          if (-not (Test-Path -LiteralPath (Join-Path $folder 'ISCC.exe'))) { throw 'ISCC.exe is not where the install was told to put it' }
+      # build.ps1 also runs the smoke check (the bundle's files, then the built transcriber.exe on a made-up note): one
+      # place for it, so CI and a laptop build check the same way.
+      - name: Build the installer (clean environment, hashed packages, PyInstaller, smoke check, Inno Setup)
+        shell: pwsh
+        run: ./packaging/build.ps1 -SkipTests -IsccPath (Join-Path $env:RUNNER_TEMP 'InnoSetup7\ISCC.exe')
+      - name: Keep the installer and its SHA-256
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: transcriber-installer
+          path: build/installer/*
+          if-no-files-found: error
+
   deps:
     name: Dependency audit
     # Linux again: the audit only reads the pinned file, and Windows minutes count 2x.
@@ -117,5 +161,7 @@ jobs:
         run: pip-audit -r requirements.txt --require-hashes --strict
       - name: Audit the pinned dev dependencies
         run: pip-audit -r requirements-dev.txt --require-hashes --strict
+      - name: Audit the pinned build dependencies
+        run: pip-audit -r requirements-build.txt --require-hashes --strict
       - name: Audit the pinned engine dependencies
         run: pip-audit -r src/study_transcriber/engine/requirements-engine.txt --require-hashes --strict

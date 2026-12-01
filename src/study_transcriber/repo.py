@@ -21,6 +21,7 @@ The notes go into the transcripts folder (``settings.transcripts``), kept as a p
 import os
 import re
 import secrets
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -33,6 +34,24 @@ from study_transcriber.settings import Settings
 MARKER = ".study-transcriber-repo"
 _GIT_SECONDS = 30
 _HEAD_BYTES = 8192  # the front matter is far smaller; only the top of a note is read to find its id
+# Said after "The transcripts folder at <path> cannot be written to" when Windows refused the write and its ransomware
+# protection is on: that protection blocks programs it does not know from Documents, Pictures, Music and Videos, and a
+# new Transcriber is one (Task 19 live check, Defender event 1123). ``notices`` gives the steps to allow it.
+BLOCKED_BY_PROTECTION = ": Windows' ransomware protection (Controlled folder access) is blocking Transcriber there."
+# Where a person allows a program through that protection, in Windows Security's own words (said by the notice and by setup).
+ALLOW_PATH = ("Windows Security, then Virus & threat protection, then Manage ransomware protection, then Allow an app "
+              "through Controlled folder access")
+
+
+def app_program_path() -> Path | None:
+    """The installed window program, ``TranscriberApp.exe`` beside the running one, for the person to paste into Windows
+    Security's Browse all apps; None when run from the source (there is no program of its own to allow)."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent / "TranscriberApp.exe"
+    return None
+_PROTECTION_KEY = r"SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access"
+_PROTECTION_POLICY_KEY = (r"SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard"
+                          r"\Controlled Folder Access")
 _PROBE_PREFIX = ".write-probe-"
 _PROBE_TRIES = 8  # random names tried before giving up (a name that is taken is never touched, so another is tried)
 NO_HARD_LINKS = ("Notes can't be saved on this drive (it doesn't support the way the tool saves files safely). "
@@ -288,14 +307,44 @@ def _probe_problem(folder: Path, here: str) -> str | None:
             return NO_HARD_LINKS
         made.append(target)
         return None
-    except OSError:  # the file could not be made (the link's own failure is told apart inside ``_link_probe_file``)
-        return f"{here} cannot be written to."
+    except OSError as error:  # the file could not be made (the link's own failure is told apart in ``_link_probe_file``)
+        blocked = refused_in(error, folder) and ransomware_protection_on()
+        return f"{here} cannot be written to{BLOCKED_BY_PROTECTION if blocked else '.'}"
     finally:
         for path in made:
             try:
                 path.unlink()
             except OSError:
                 pass
+
+
+def refused_in(error: OSError, place: Path) -> bool:
+    """Whether making something in ``place`` failed because Windows refused it, the way its ransomware protection does:
+    access denied, or "not found" although ``place`` is there (how Controlled folder access answers an unknown program,
+    shown by a probe exe on 2026-11-28; tests that raised access denied had missed it). A place that is gone is no
+    refusal."""
+    if isinstance(error, PermissionError):
+        return True
+    return isinstance(error, FileNotFoundError) and os.path.isdir(place)
+
+
+def ransomware_protection_on() -> bool:
+    """Whether Windows' ransomware protection (Controlled folder access) blocks unknown programs: its setting, or a policy
+    that sets it, is 1 (block); 2 is audit only (nothing is blocked). Read only, without administrator rights; any fault in
+    reading counts as not on, so the plain "cannot be written to" is said."""
+    try:
+        import winreg
+    except ImportError:
+        return False
+    for key in (_PROTECTION_POLICY_KEY, _PROTECTION_KEY):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as opened:
+                value, kind = winreg.QueryValueEx(opened, "EnableControlledFolderAccess")
+        except OSError:
+            continue
+        if kind == winreg.REG_DWORD:
+            return value == 1
+    return False
 
 
 def _make_probe_file(folder: Path) -> Path | None:

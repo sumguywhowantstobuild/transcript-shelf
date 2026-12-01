@@ -125,6 +125,43 @@ def no_job_object(monkeypatch):
     monkeypatch.setattr("study_transcriber.app.contain_self", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def no_app_mutex(monkeypatch):
+    """``app.main_window`` holds the named mutex the installer looks for, for the life of the process. A test run must not
+    hold it (it would stop an install while the tests run); the real one is tested in test_packaging.py."""
+    monkeypatch.setattr("study_transcriber.app.hold_mutex", lambda: None)
+
+
+from study_transcriber import proc as _proc  # noqa: E402
+
+REAL_OPEN_SETTINGS_FILE = _proc.open_settings_file  # the real one, for the test that checks it with a recorder in place
+
+
+@pytest.fixture(autouse=True)
+def no_real_notepad(monkeypatch):
+    """``proc.open_settings_file`` starts Windows' Notepad on the person's screen. No test may: the window takes it at
+    start, so a stand-in that fails the test is put in its place; a test that needs it replaces it again."""
+
+    def refuse(path):
+        pytest.fail(f"a test reached the real Notepad opener for {path}")
+
+    monkeypatch.setattr(_proc, "open_settings_file", refuse)
+
+
+REAL_OPEN_WINDOWS_SECURITY = _proc.open_windows_security  # the real one, checked with ``start_outside`` recorded
+
+
+@pytest.fixture(autouse=True)
+def no_real_windows_security(monkeypatch):
+    """``proc.open_windows_security`` opens Windows Security on the person's screen. No test may: the window takes it at
+    start, so a stand-in that fails the test is put in its place; a test that needs it replaces it again."""
+
+    def refuse():
+        pytest.fail("a test reached the real Windows Security opener")
+
+    monkeypatch.setattr(_proc, "open_windows_security", refuse)
+
+
 @pytest.fixture(params=["memory", "store"])
 def line(request, tmp_path):
     """The same line protocol tests run against the in-memory line and the one on disk."""

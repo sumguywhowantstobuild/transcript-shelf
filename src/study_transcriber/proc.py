@@ -163,6 +163,31 @@ def open_outside(target: str | Path) -> None:
     start_outside([*helper, "--", str(target)])
 
 
+SETTINGS_NAME = "settings.env"
+
+
+def open_settings_file(path: Path) -> None:
+    """The tool's own ``settings.env`` in Windows' Notepad, named by its full path, outside the job. Not through
+    ``open_outside``: its allow-list is for notes, folders and addresses built from outside text, and a fresh Windows
+    account has no program for ``.env`` files anyway. Only a plain file called ``settings.env`` is opened; anything else
+    is a ValueError, and OSError when Notepad cannot start."""
+    path = Path(path)
+    if path.name != SETTINGS_NAME or not path.is_absolute() or path.is_symlink() or not path.is_file():
+        raise ValueError("Only the tool's own settings file is opened this way.")
+    notepad = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "notepad.exe"
+    start_outside([str(notepad), str(path)])
+
+
+WINDOWS_SECURITY_PAGE = "windowsdefender://ransomwareprotection"  # its Ransomware protection page (an unknown page opens its home)
+
+
+def open_windows_security() -> None:
+    """Windows Security at its Ransomware protection page, through Windows' own Explorer named by its full path, outside
+    the job. Only this one fixed address is ever opened this way. OSError when Explorer cannot start."""
+    explorer = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "explorer.exe"
+    start_outside([str(explorer), WINDOWS_SECURITY_PAGE])
+
+
 def _text(raw: bytes | None) -> str:
     return (raw or b"").decode("utf-8", errors="replace")
 

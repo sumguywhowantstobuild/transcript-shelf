@@ -778,18 +778,21 @@ def test_try_clip_leaves_other_run_folders_alone(home, settings, monkeypatch):
 
 # ---- the transcripts folder ----------------------------------------------------------------------------------------
 
-def test_suggested_folder(tmp_path, monkeypatch):
-    docs = tmp_path / "Docs"
-    monkeypatch.setattr(steps, "_known_folder", lambda which: docs if which == "documents" else None)
-    assert steps.suggested_folder() == docs / "Transcripts"
+def test_suggested_folder_is_in_the_user_folder_not_documents(tmp_path, monkeypatch):
+    """Documents is guarded by Windows' ransomware protection when it is on (Task 19 live check); the user folder is not."""
+    user = tmp_path / "Users" / "someone"
+    monkeypatch.setattr(steps, "_known_folder", lambda which: {"profile": user, "documents": user / "Documents"}.get(which))
+    assert steps.suggested_folder() == user / "Transcripts"
     monkeypatch.setattr(steps, "_known_folder", lambda which: None)
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
-    assert steps.suggested_folder() == tmp_path / "profile" / "Documents" / "Transcripts"
+    assert steps.suggested_folder() == tmp_path / "profile" / "Transcripts"
 
 
-def test_the_real_documents_folder_is_found_and_not_touched():
-    found = steps._known_folder("documents")
-    assert found is not None and found.is_absolute() and found.name  # (read only: nothing is made)
+def test_the_real_documents_and_user_folders_are_found_and_not_touched():
+    for which in ("documents", "profile"):
+        found = steps._known_folder(which)
+        assert found is not None and found.is_absolute() and found.name, which  # (read only: nothing is made)
+    assert steps._known_folder("profile") == Path(os.environ["USERPROFILE"])
 
 
 def test_the_other_software_note_is_the_designs_words():
@@ -813,6 +816,115 @@ def test_empty_folder_passes_setup(tmp_path, home, settings, monkeypatch):
     assert result.ok and result.message == "Folder ready."
     assert looked == [(True, [".study-transcriber-repo", "README.md"])]  # looked once, with the marker already there
     assert repo.repo_problem(replace(settings, transcripts=folder)) is None
+
+
+def _guarded(tmp_path, monkeypatch, *, on: bool):
+    """Windows' ransomware protection set ``on`` or off, and a suggested folder that is a fixed place in the test folder."""
+    monkeypatch.setattr(repo, "ransomware_protection_on", lambda: on)
+    monkeypatch.setattr(steps, "suggested_folder", lambda: tmp_path / "Users" / "someone" / "Transcripts")
+
+
+def test_a_folder_the_protection_will_not_let_be_made_names_it_with_what_to_do(tmp_path, home, settings, monkeypatch):
+    _guarded(tmp_path, monkeypatch, on=True)
+    folder = tmp_path / "Documents" / "Transcripts"
+
+    def refused(self, *args, **kwargs):
+        raise PermissionError("blocked")
+
+    monkeypatch.setattr(Path, "mkdir", refused)
+    result = steps.prepare_folder(home, settings, folder, "folder", git=NoGit())
+    assert not result.ok
+    assert result.message.startswith(f"The folder at {folder} could not be created{repo.BLOCKED_BY_PROTECTION}")
+    assert str(tmp_path / "Users" / "someone" / "Transcripts") in result.message  # a place it does not guard
+    assert repo.ALLOW_PATH in result.message  # or allow Transcriber, by Windows Security's own path
+    assert "Recently blocked apps" in result.message and "TranscriberApp.exe" in result.message  # what to pick there
+    assert "Programs" not in result.message  # no long install path to type (Task 19 live re-run)
+
+
+def test_the_protections_real_refusal_of_a_new_folder_names_it(tmp_path, home, settings, monkeypatch):
+    """How Windows really refuses an unknown program's new folder in Documents (a probe exe, 2026-11-28): WinError 2,
+    file not found, though the folder above it is there."""
+    _guarded(tmp_path, monkeypatch, on=True)
+    (tmp_path / "Documents").mkdir()
+    folder = tmp_path / "Documents" / "Transcripts"
+
+    def blocked(self, *args, **kwargs):
+        raise FileNotFoundError(2, "The system cannot find the file specified", str(self))
+
+    monkeypatch.setattr(Path, "mkdir", blocked)
+    result = steps.prepare_folder(home, settings, folder, "folder", git=NoGit())
+    assert not result.ok
+    assert result.message.startswith(f"The folder at {folder} could not be created{repo.BLOCKED_BY_PROTECTION}")
+    assert repo.ALLOW_PATH in result.message
+
+
+def test_not_found_on_a_drive_that_is_not_there_keeps_the_plain_words(tmp_path, home, settings, monkeypatch):
+    _guarded(tmp_path, monkeypatch, on=True)
+    missing_drive = Path("Q:\\") if not Path("Q:\\").exists() else None
+    if missing_drive is None:
+        pytest.skip("this machine has a Q: drive")
+
+    def not_found(self, *args, **kwargs):
+        raise FileNotFoundError(2, "The system cannot find the path specified", str(self))
+
+    monkeypatch.setattr(Path, "mkdir", not_found)
+    result = steps.prepare_folder(home, settings, missing_drive / "Notes", "folder", git=NoGit())
+    assert result == StepResult(False, "The folder could not be created. Pick another folder.")
+
+
+def test_the_protections_real_refusal_of_a_write_in_setup_says_what_to_do(tmp_path, home, settings, monkeypatch):
+    _guarded(tmp_path, monkeypatch, on=True)
+    folder = tmp_path / "Documents" / "Transcripts"
+    folder.mkdir(parents=True)
+    real_open = open
+
+    def blocked(file, mode="r", *args, **kwargs):
+        if "x" in mode or "w" in mode:
+            raise FileNotFoundError(2, "No such file or directory", str(file))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(repo, "open", blocked, raising=False)
+    result = steps.prepare_folder(home, settings, folder, "folder", git=NoGit())
+    assert result.message.startswith(f"The folder at {folder} cannot be written to{repo.BLOCKED_BY_PROTECTION}")
+    assert repo.ALLOW_PATH in result.message
+
+
+def test_a_folder_not_made_with_the_protection_off_keeps_the_plain_words(tmp_path, home, settings, monkeypatch):
+    _guarded(tmp_path, monkeypatch, on=False)
+
+    def refused(self, *args, **kwargs):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(Path, "mkdir", refused)
+    result = steps.prepare_folder(home, settings, tmp_path / "Notes", "folder", git=NoGit())
+    assert result == StepResult(False, "The folder could not be created. Pick another folder.")
+
+
+def test_a_write_the_protection_refuses_in_setup_says_what_to_do(tmp_path, home, settings, monkeypatch):
+    _guarded(tmp_path, monkeypatch, on=True)
+    folder = tmp_path / "Documents" / "Transcripts"
+    folder.mkdir(parents=True)
+    real_open = open
+
+    def refuse(file, mode="r", *args, **kwargs):
+        if "x" in mode or "w" in mode:
+            raise PermissionError("blocked")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(repo, "open", refuse, raising=False)
+    result = steps.prepare_folder(home, settings, folder, "folder", git=NoGit())
+    assert not result.ok
+    assert result.message.startswith(f"The folder at {folder} cannot be written to{repo.BLOCKED_BY_PROTECTION}")
+    assert str(tmp_path / "Users" / "someone" / "Transcripts") in result.message and repo.ALLOW_PATH in result.message
+    assert "Recently blocked apps" in result.message
+    assert list(folder.iterdir()) == []  # nothing was left behind
+
+
+def test_the_notice_and_setup_name_the_same_windows_security_path():
+    from study_transcriber import notices
+    assert repo.ALLOW_PATH in notices.protection_steps()[0]
+    assert repo.ALLOW_PATH == ("Windows Security, then Virus & threat protection, then Manage ransomware protection, then "
+                               "Allow an app through Controlled folder access")
 
 
 def test_the_folder_is_created_when_it_is_missing(tmp_path, home, settings):

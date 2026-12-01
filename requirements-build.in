@@ -1,0 +1,9 @@
+-c requirements.txt
+-c requirements-dev.txt
+# The installer's bundle (Task 19). Compile with: pip-compile --generate-hashes --allow-unsafe --output-file=requirements-build.txt requirements-build.in
+# (--allow-unsafe: pip refuses a hashed file whose setuptools is left unpinned.) The constraint files keep the versions
+# shared with the runtime and development files identical, so the three install together. Each pin is at least two
+# weeks old when added.
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+setuptools==84.2.1
