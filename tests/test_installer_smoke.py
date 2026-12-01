@@ -23,9 +23,12 @@ needs_powershell = pytest.mark.skipif(POWERSHELL is None, reason="PowerShell run
 
 
 def without_runner(environ) -> dict[str, str]:
-    """This process's environment minus everything that marks a GitHub-hosted runner (the tests themselves run on one)."""
+    """This process's environment minus everything that marks a GitHub-hosted runner (the tests themselves run on one).
+    PSModulePath goes too: started from PowerShell 7 (CI's shell), Windows PowerShell 5.1 inherits 7's module path and
+    then cannot load its own modules (``Get-FileHash`` not recognized, seen on CI 2026-12-01); without it, 5.1 uses its
+    defaults."""
     return {name: value for name, value in environ.items()
-            if name.upper() not in ("GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "CI")}
+            if name.upper() not in ("GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "CI", "PSMODULEPATH")}
 
 
 def run_smoke(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess:
@@ -75,6 +78,10 @@ def test_the_script_runs_every_stage_and_waits_for_the_uninstall_with_a_limit():
     assert "_internal" in script  # the stray file an upgrade must clear
     assert re.search(r"UninstallSeconds\s*=\s*300", script)  # a box nobody sees fails at this limit, not at the job's
     assert "MU-" in script
+    # `check` refuses a full path: the note goes in as <platform>/<name>.md inside --root (the first CI run's failure).
+    check = [line for line in script.splitlines() if "'transcriber.exe') check" in line]
+    assert len(check) == 1 and "check --root $rootFull $relative" in check[0] and "FullName" not in check[0]
+    assert ".Replace('\\', '/')" in script
 
 
 def test_the_names_the_script_checks_are_the_apps_own():

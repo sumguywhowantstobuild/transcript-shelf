@@ -285,11 +285,15 @@ try {
     $Transcripts = Join-Path $env:RUNNER_TEMP 'MU-transcripts'
     Invoke-Setup $Installer $Version
     Test-Installed $Version
-    $note = @(Get-ChildItem -LiteralPath $SmokeRoot -Filter *.md -File -Recurse | Where-Object { $_.FullName -notmatch '\\\.git\\' })
+    # Listed from the resolved folder, so every note's full path starts with exactly $rootFull.
+    $rootFull = (Resolve-Path -LiteralPath $SmokeRoot).Path.TrimEnd('\')
+    $note = @(Get-ChildItem -LiteralPath $rootFull -Filter *.md -File -Recurse | Where-Object { $_.FullName -notmatch '\\\.git\\' })
     if ($note.Count -eq 1) {
+        # `check` takes the note as <platform>/<name>.md inside --root, as build.ps1 passes it (a full path is refused).
+        $relative = $note[0].FullName.Substring($rootFull.Length + 1).Replace('\', '/')
         # Windows PowerShell 5.1 turns a native program's stderr into errors under 'Stop': read it with 'Continue'.
         $ErrorActionPreference = 'Continue'
-        $output = & (Join-Path $App 'transcriber.exe') check --root $SmokeRoot $note[0].FullName 2>&1 | Out-String
+        $output = & (Join-Path $App 'transcriber.exe') check --root $rootFull $relative 2>&1 | Out-String
         $checked = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
         Report 'the installed transcriber.exe checks the made-up note' ($checked -eq 0) $output.Trim()
