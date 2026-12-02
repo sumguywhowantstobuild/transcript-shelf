@@ -12,7 +12,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication
 
-from study_transcriber import resources
+from study_transcriber import focusring, resources
 
 TOKENS: dict[str, dict[str, str]] = {
     "dark": {
@@ -50,7 +50,7 @@ QLineEdit#addBox { background: $field; color: $text; border: 1px solid $line; bo
 QLineEdit#addBox:focus { border: 1px solid $accentText; }
 QPushButton#addButton { background: $accent; color: $onAccent; border: 1px solid $accent; border-radius: 4px;
                         padding: 0 18px; }
-QPushButton#addButton:focus { border: 1px solid $text; }
+QPushButton#addButton[keyFocus="true"]:focus { border: 1px solid $text; }
 QPushButton#addButton:pressed { background: $accentText; border: 1px solid $accentText; }
 
 QFrame[role="countChip"] { background: $chip; border: 1px solid $hair; border-radius: 4px; }
@@ -75,13 +75,13 @@ QPushButton[role="outlined"][level="ERROR"] { color: $danger; border: 1px solid 
 QPushButton[role="outlined"][level="WARN"] { color: $warn; border: 1px solid $warnLine; }
 QPushButton[role="outlined"]:checked { background: $sel; }
 QPushButton[role="outlined"]:hover { border: 1px solid $text; }
-QPushButton[role="outlined"]:focus { border: 1px solid $accentText; }
+QPushButton[role="outlined"][keyFocus="true"]:focus { border: 1px solid $accentText; }
 QPushButton[role="outlined"]:pressed { background: $sel; }
 QPushButton#replyButton { padding: 0 8px; }
 QPushButton[role="link"] { background: transparent; color: $text; border: 1px solid transparent; border-radius: 3px;
                            padding: 0 2px; }
 QPushButton[role="link"][tone="accent"] { color: $accentText; }
-QPushButton[role="link"]:focus { border: 1px solid $accentText; }
+QPushButton[role="link"][keyFocus="true"]:focus { border: 1px solid $accentText; }
 
 QFrame#notice { background: transparent; border: 1px solid $hair; border-radius: 6px; }
 QFrame#notice[level="ERROR"] { border: 1px solid $dangerLine; }
@@ -99,7 +99,7 @@ QPushButton[role="tab"] { background: transparent; color: $muted; border: 0; bor
                           padding: 0 4px; }
 QPushButton[role="tab"][tone="danger"] { color: $danger; }
 QPushButton[role="tab"][selected="true"] { border-bottom: 2px solid $accent; }
-QPushButton[role="tab"]:focus { background: $sel; }
+QPushButton[role="tab"][keyFocus="true"]:focus { background: $sel; }
 
 QFrame#nowPanel { background: $panel; border: 1px solid $hair; border-radius: 6px; }
 QLabel#nowLabel { color: $accentText; }
@@ -116,7 +116,7 @@ QDialog#closeQuestion { background: $win; }
 QLabel#closeTitle { color: $text; }
 QLabel#closeBody { color: $muted; }
 QPushButton#keepButton { background: $accent; color: $onAccent; border: 1px solid $accent; border-radius: 4px; }
-QPushButton#keepButton:focus { border: 1px solid $text; }
+QPushButton#keepButton[keyFocus="true"]:focus { border: 1px solid $text; }
 QPushButton#keepButton:pressed { background: $accentText; border: 1px solid $accentText; }
 QDialog#closeQuestion QPushButton[role="outlined"] { border-radius: 4px; }
 
@@ -147,7 +147,7 @@ QLabel#waitingEmpty, QLabel#needsEmpty, QLabel#filedEmpty { color: $muted; }
 
 QPushButton#gearButton { background: transparent; color: $muted; border: 1px solid $line; border-radius: 4px; }
 QPushButton#gearButton:hover { border: 1px solid $text; }
-QPushButton#gearButton:focus { border: 1px solid $accentText; }
+QPushButton#gearButton[keyFocus="true"]:focus { border: 1px solid $accentText; }
 
 QWidget#settingsPage { background: $win; }
 QScrollArea#settingsScroll, QWidget#settingsContent { background: $win; border: 0; }
@@ -170,12 +170,12 @@ QListWidget[role="field"]::item:selected { background: $sel; color: $accentText;
 QListWidget[role="field"]:focus { border: 1px solid $accentText; }
 QPushButton[role="primary"] { background: $accent; color: $onAccent; border: 1px solid $accent; border-radius: 4px;
                               padding: 0 18px; }
-QPushButton[role="primary"]:focus { border: 1px solid $text; }
+QPushButton[role="primary"][keyFocus="true"]:focus { border: 1px solid $text; }
 QPushButton[role="primary"]:pressed { background: $accentText; border: 1px solid $accentText; }
 QPushButton[role="choice"] { background: transparent; color: $text; border: 1px solid $line; border-radius: 3px;
                              padding: 0 12px; }
 QPushButton[role="choice"]:hover { border: 1px solid $text; }
-QPushButton[role="choice"]:focus { border: 1px solid $accentText; }
+QPushButton[role="choice"][keyFocus="true"]:focus { border: 1px solid $accentText; }
 QPushButton[role="choice"]:checked { background: $sel; color: $accentText; border: 1px solid $accentLine;
                                      padding-left: 26px; }
 
@@ -228,7 +228,7 @@ QFrame[role="setupGroup"] { background: transparent; border: 0; border-bottom: 1
 QFrame[role="setupRow"] { background: transparent; border: 0; border-top: 1px solid $hair; }
 QPushButton[role="setupHead"] { background: transparent; color: $text; border: 1px solid transparent; border-radius: 3px;
                                 text-align: left; padding: 0; }
-QPushButton[role="setupHead"]:focus { border: 1px solid $accentText; }
+QPushButton[role="setupHead"][keyFocus="true"]:focus { border: 1px solid $accentText; }
 QLabel[role="setupName"] { color: $text; }
 QLabel[role="setupSummary"] { color: $muted; }
 QLabel[role="setupSummary"][tone="bad"] { color: $danger; }
@@ -236,7 +236,7 @@ QPushButton[role="modeChoice"] { background: transparent; border: 1px solid $hai
                                  padding: 0; }
 QPushButton[role="modeChoice"]:hover { border: 1px solid $line; }
 QPushButton[role="modeChoice"]:checked { background: $sel; border: 1px solid $accentLine; }
-QPushButton[role="modeChoice"]:focus { border: 1px solid $accentText; }
+QPushButton[role="modeChoice"][keyFocus="true"]:focus { border: 1px solid $accentText; }
 QFrame[role="programList"] { background: transparent; border: 1px solid $hair; border-radius: 6px; }
 QFrame[role="programRow"] { background: transparent; border: 0; border-bottom: 1px solid $hair; }
 QFrame[role="programRow"][last="true"] { border-bottom: 0; }
@@ -247,8 +247,8 @@ QLabel[role="command"] { color: $text; background: $panel; border: 1px solid $ha
 QPushButton#setupFinish { background: transparent; color: $muted; border: 1px solid $line; border-radius: 4px;
                           padding: 0 18px; }
 QPushButton#setupFinish[ready="true"] { background: $accent; color: $onAccent; border: 1px solid $accent; }
-QPushButton#setupFinish[ready="true"]:focus { border: 1px solid $text; }
-QPushButton#setupFinish:focus { border: 1px solid $accentText; }
+QPushButton#setupFinish[ready="true"][keyFocus="true"]:focus { border: 1px solid $text; }
+QPushButton#setupFinish[keyFocus="true"]:focus { border: 1px solid $accentText; }
 QLabel#setupFooterText { color: $muted; }
 QLabel#setupFooterText[kind="bad"] { color: $danger; }
 QLabel#setupFooterText[kind="ok"] { color: $text; }
@@ -318,6 +318,7 @@ def apply(app: QApplication, mode: str = "dark") -> str:
     else:
         mode = mode if mode in TOKENS else "dark"
         hints.setColorScheme(Qt.ColorScheme.Light if mode == "light" else Qt.ColorScheme.Dark)
+    focusring.install(app)  # the button focus rules ask for keyboard focus (focusring.py)
     load_fonts()
     t = TOKENS[mode]
     _mode = mode

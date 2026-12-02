@@ -1931,10 +1931,10 @@ def test_outlined_buttons_turn_their_border_to_the_text_colour_on_hover(make_fak
     hover = sheet[sheet.index('QPushButton[role="outlined"]:hover'):]
     hover = hover[:hover.index("}")]
     assert f"border: 1px solid {text}" in hover
-    focus = sheet[sheet.index('QPushButton[role="outlined"]:focus'):]
+    focus = sheet[sheet.index('QPushButton[role="outlined"][keyFocus="true"]:focus'):]
     focus = focus[:focus.index("}")]
     assert f"border: 1px solid {accent_text}" in focus  # keyboard focus keeps the amber text border
-    assert sheet.index('QPushButton[role="outlined"]:focus') > sheet.index('QPushButton[role="outlined"]:hover')
+    assert sheet.index('QPushButton[role="outlined"][keyFocus="true"]:focus') > sheet.index('QPushButton[role="outlined"]:hover')
 
 
 @pytest.mark.parametrize("mode", ["dark", "light"])

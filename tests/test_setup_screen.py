@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from fake_github import FakeGitHub, response
 from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QWidget
 from test_theme import contrast
 
@@ -2541,6 +2542,28 @@ def test_enter_and_space_open_and_close_a_step(qtbot, make, steps, world):
         assert open_keys(screen) == ["programs"], key
         qtbot.keyClick(head(screen, "programs"), key)
         assert open_keys(screen) == [], key
+
+
+def test_the_row_outline_shows_for_the_keyboard_only(qtbot, make, steps, world, line):
+    """Ariel's re-check (2026-12-02): the amber outline on the row focused when the window opens, and on a clicked row,
+    read as a stray highlight. It shows only once the person moves by keyboard."""
+    from study_transcriber import focusring
+
+    screen = folder_mode(qtbot, make, steps, world)
+    screen.activateWindow()
+    qtbot.waitUntil(screen.isActiveWindow, timeout=3000)
+    focusring.watcher().reset()  # as the app just opened: nothing pressed yet
+    head(screen, "engine").setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def ringed(key):
+        return head(screen, key).hasFocus() and head(screen, key).property(focusring.PROPERTY) is True
+
+    assert head(screen, "engine").hasFocus() and not ringed("engine")
+    QTest.mouseClick(head(screen, "programs"), Qt.MouseButton.LeftButton)
+    assert head(screen, "programs").hasFocus() and not ringed("programs")
+    QTest.keyClick(head(screen, "programs"), Qt.Key.Key_Tab)
+    focused = screen.focusWidget()
+    assert focused.property(focusring.PROPERTY) is True and focused.hasFocus()
 
 
 def test_focus_inside_a_folded_step_goes_to_the_next_open_head(qtbot, make, steps, world, line):

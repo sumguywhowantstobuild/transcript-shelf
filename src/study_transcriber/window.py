@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from study_transcriber import notices as notice_words
-from study_transcriber import proc, progress, theme, ui
+from study_transcriber import focusring, proc, progress, theme, ui
 from study_transcriber.commit import BackupState, is_note_path
 from study_transcriber.inbox import InboxChecks, Outcome
 from study_transcriber.line import ENGINE_FAILURE, Line, folder_key
@@ -182,7 +182,8 @@ class _GearButton(QPushButton):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        colour = QColor(theme.tokens()["text" if self.underMouse() or self.hasFocus() else "muted"])
+        keyboard = self.hasFocus() and self.property(focusring.PROPERTY) is True  # the ring for the keyboard only
+        colour = QColor(theme.tokens()["text" if self.underMouse() or keyboard else "muted"])
         centre = QPointF(self.width() / 2, self.height() / 2)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(colour, 1.8))
