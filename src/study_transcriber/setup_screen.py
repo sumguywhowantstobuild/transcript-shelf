@@ -1295,26 +1295,16 @@ class SetupScreen(QWidget):
         if moved:
             (self._rows[key] if key is not None else self._rows[old]).head.setFocus(Qt.FocusReason.OtherFocusReason)
 
-    def _body_width(self, row: _Row) -> int:
-        return max(1, row.frame.width() - self._indent())
-
     def _open_row(self, row_key: str) -> None:
-        row = self._rows[row_key]
-        self._animator.finish(row.body)  # a fold still running would hide the body again when it ends
-        row.body.show()
-        # A row that opens during the first open appears with its row: its own part is still under an opacity effect, and
-        # effects are never nested.
-        if row.rise.graphicsEffect() is None:
-            self._animator.reveal(row.body, self._body_width(row), on_frame=self._ensure_open_row_visible,
-                                  on_end=self._ensure_open_row_visible)
+        # Rows open and fold at once, whatever Windows' animation setting: a row growing by hundreds of pixels moved in uneven
+        # steps on a 165 Hz screen, since Qt steps a widget animation on its own clock (Ariel's re-check, 2026-12-02).
+        self._rows[row_key].body.show()
         self._ensure_pending = True
         self._ensure_timer.start(0)
         self._settle_timer.start(450)
 
     def _close_row(self, row_key: str) -> None:
-        row = self._rows[row_key]
-        if not self._animator.fold(row.body):
-            row.body.hide()
+        self._rows[row_key].body.hide()
 
     def _range_changed(self, low: int, high: int) -> None:
         if self._ensure_pending:

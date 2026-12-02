@@ -237,11 +237,8 @@ hidden, or its window is minimised.
 - **The rise.** It animates each part's margins inside its wrapper, never the widget's position: the top margin from
   8 to 0 and the bottom margin from 0 to 8 together, so the wrapper's height never changes and nothing below jumps. The layout resets
   positions on every relayout, and relayouts happen during the first open: the first look, rows opening.
-- **The reveal.** Its target height comes from the content's `heightForWidth` at the current width, because labels wrap.
-  At the end the maximum height is released (back to `QWIDGETSIZE_MAX`), so content that grows later (the engine box,
-  the program rows) is never clipped.
-- **No nested opacity effects.** A row that opens during the first open appears with its row and gets no reveal of its
-  own.
+- **Rows open at once** (amended 2026-12-02): a row opening or folding never animates, so no opacity effect is ever
+  nested inside a part's own.
 - **Effects are removed at their end** (`setGraphicsEffect(None)`), not only the animation deleted. No effect stays on
   a part that holds a text field.
 
@@ -270,8 +267,8 @@ Everything is still by about 1.1 s.
 
 ### Inside the screen
 
-- **Opening a row:** its content fades in and grows from 0 to its height over 320 ms. The row that closes folds over
-  200 ms at the same time.
+- **Opening a row:** it opens at once, and the row that closes folds at once (amended 2026-12-02; it was a 320 ms reveal
+  and a 200 ms fold).
 - **A step finishing:** its tick fills and pops from 40% to full size over 300 ms (`OutBack`).
 - **Working:** the tick's ring turns once every 0.8 s while the step works.
 - **The count's track:** it slides to its new length over 200 ms.
@@ -283,7 +280,7 @@ moves:
 
 - every part shows at its end state;
 - a working tick is a still ring with a gap;
-- rows open and close at once.
+- rows open and close at once, as they always do.
 
 The setting is read each time the screen is shown, so turning it off applies at the next show. If the call fails,
 motion stays on.
@@ -345,3 +342,8 @@ download and creates the transcripts folder, and it changes when the mode is sav
   but recommended:", so it is plain that Finish never waits for it (Ariel's ask, pick A).
 - The window's title bar follows the theme: `theme.apply` sets Qt's colour scheme, in which Windows draws title bars;
   System hands it back to Windows. The tray reads the taskbar's own shade from Windows' system theme.
+- Rows open and fold at once, whatever Windows' animation setting (was a 320 ms reveal with a 200 ms fold). Ariel's
+  re-check felt opening rows laggy and uneven: the display runs at 165 Hz and Qt steps a widget animation on its own
+  clock, not the screen's, so a row growing by hundreds of pixels moved in uneven steps; a shared 200 ms still felt
+  uneven, and rows at once (Windows' animation effects off) felt better (Ariel's go on option A). The first open, the
+  tick's pop, the working ring and the track stay: they move a few pixels.

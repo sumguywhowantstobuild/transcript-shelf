@@ -1,5 +1,5 @@
 """The setup screen's motion (Task 16c): whether Windows' animation effects are on, and the animator that fades parts in,
-rises them, reveals and folds a step, pops a tick and slides a track. Offscreen Qt, plain widgets: the screen's own use of
+rises them, pops a tick and slides a track (steps open at once since Task 21d). Offscreen Qt, plain widgets: the screen's own use of
 it is in test_setup_screen.py. The suite runs with motion off (``conftest.no_motion``); each test here that wants it on
 builds an ``Animator`` with ``enabled = True``."""
 
@@ -8,7 +8,7 @@ import sys
 import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QFocusEvent
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
 
 from study_transcriber import motion
 
@@ -160,53 +160,9 @@ def test_an_effect_is_removed_when_its_animation_ends(qtbot, stage):
     assert rise.graphicsEffect() is not None
     qtbot.waitUntil(lambda: stage.animator.active() == 0, timeout=3000)
     assert rise.graphicsEffect() is None  # removed, not only the animation deleted
-    body = QWidget(stage)
-    column = QVBoxLayout(body)
-    column.addWidget(QLineEdit())
-    body.setGeometry(0, 200, 300, 60)
-    body.show()
-    assert stage.animator.reveal(body, 300, duration=120)
-    assert body.graphicsEffect() is not None  # one effect at a time on a part
-    qtbot.waitUntil(lambda: stage.animator.active() == 0, timeout=3000)
-    assert body.graphicsEffect() is None and body.findChild(QLineEdit).graphicsEffect() is None
-    assert stage.animator.fold(body, duration=100)
-    qtbot.waitUntil(lambda: stage.animator.active() == 0, timeout=3000)
-    assert not body.isVisible() and body.graphicsEffect() is None and body.maximumHeight() == motion.QWIDGETSIZE_MAX
-
-
-def wrapped_body(parent, words: str):
-    body = QWidget(parent)
-    column = QVBoxLayout(body)
-    column.setContentsMargins(0, 0, 0, 0)
-    label = QLabel(words)
-    label.setWordWrap(True)
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    column.addWidget(label)
-    body.label, body.column = label, column
-    return body
-
-
-def test_a_revealed_step_can_grow_after_its_reveal(qtbot, stage):
-    body = wrapped_body(stage, "Words that wrap onto several lines when the body is narrow. " * 3)
-    body.setGeometry(0, 150, 200, 20)
-    body.show()
-    narrow, wide = motion.target_height(body, 120), motion.target_height(body, 800)
-    assert narrow > wide > 0  # the target comes from heightForWidth: labels wrap
-    assert stage.animator.reveal(body, 120, duration=150)
-    assert body.maximumHeight() < 16777215
-    qtbot.waitUntil(lambda: stage.animator.active() == 0, timeout=3000)
-    assert body.maximumHeight() == motion.QWIDGETSIZE_MAX == 16777215  # released, so what grows later is not clipped
-    body.resize(200, body.height())
-    before = body.layout().sizeHint().height()
-    body.column.addWidget(QLabel("A row that appears later (the engine box, the program rows)."))
-    qtbot.wait(30)  # a widget added to a shown parent is shown on the next turn of the event loop
-    assert body.layout().sizeHint().height() > before and body.maximumHeight() == 16777215
 
 
 def test_nothing_animates_when_motion_is_off_and_the_caller_is_told(qtbot, stage):
     stage.animator.enabled = False
     assert stage.animator.fade_rise(stage.rises[0], 0, 300) is False
     assert stage.rises[0].graphicsEffect() is None and stage.animator.active() == 0
-    body = wrapped_body(stage, "x")
-    body.show()
-    assert stage.animator.reveal(body, 100) is False and stage.animator.fold(body) is False

@@ -1,12 +1,13 @@
 """Motion for the first-time setup screen (Task 16c): whether Windows' animation effects are on, and the animations the screen
-uses (a part fading in and rising, a step revealing and folding, a tick popping, a track sliding, a ring turning).
+uses (a part fading in and rising, a tick popping, a track sliding, a ring turning). Steps open and fold at once: a row
+growing by hundreds of pixels moved in uneven steps on a 165 Hz screen, since Qt steps a widget animation on its own clock,
+not the screen's (Ariel's re-check, 2026-12-02); the motions left move a few pixels.
 
 All of it runs on the Qt main thread with Qt's own animation classes, eased out, and nothing waits on it: an animation stops at
 its end (every effect removed, every size released) the moment its widget is clicked, given focus by the person, or hidden, or
 its window is minimised. Parts rise by their wrapper's margins (the top from 8 px to 0, the bottom from 0 to 8, so the wrapper's
 height never changes), never by moving the widget: the layout puts every widget back where it belongs on each relayout, and
-relayouts happen all through the first open. A reveal's target height is the content's ``heightForWidth`` at the width it will
-have, and at its end the maximum height goes back to ``QWIDGETSIZE_MAX`` so content that grows later is never clipped.
+relayouts happen all through the first open.
 """
 
 import ctypes
@@ -40,16 +41,6 @@ def _read_animation_flag(user32=None) -> bool | None:
 def reduced() -> bool:
     """True when Windows' animation effects are off: nothing moves then. If the call fails, motion stays on."""
     return _read_animation_flag() is False
-
-
-def target_height(body: QWidget, width: int) -> int:
-    """The height ``body``'s content wants at ``width`` (labels wrap, so it is not a constant)."""
-    layout = body.layout()
-    if layout is None:
-        return body.sizeHint().height()
-    if layout.hasHeightForWidth():
-        return layout.totalHeightForWidth(width)
-    return layout.sizeHint().height()
 
 
 class Rise(QWidget):
@@ -142,62 +133,6 @@ class Animator(QObject):
             rise.set_progress(1.0)
 
         self._start(rise, group, end)
-        return True
-
-    def reveal(self, body: QWidget, width: int, duration: int = 320, on_frame: Callable[[], None] | None = None,
-               on_end: Callable[[], None] | None = None) -> bool:
-        """``body`` (already shown) fades in and grows from 0 to its height at ``width``. At the end its maximum height is released."""
-        if not self.allowed(body):
-            return False
-        self.finish(body)
-        target = target_height(body, width)
-        effect = QGraphicsOpacityEffect(body)
-        effect.setOpacity(0.0)
-        body.setGraphicsEffect(effect)
-        body.setMaximumHeight(0)
-        animation = QVariantAnimation(body)
-        animation.setStartValue(0.0)
-        animation.setEndValue(1.0)
-        animation.setDuration(duration)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-        def frame(value) -> None:
-            effect.setOpacity(float(value))
-            body.setMaximumHeight(max(0, round(target * float(value))))
-            if on_frame is not None:
-                on_frame()
-
-        animation.valueChanged.connect(frame)
-
-        def end() -> None:
-            body.setGraphicsEffect(None)
-            body.setMaximumHeight(QWIDGETSIZE_MAX)
-            if on_end is not None:
-                on_end()
-
-        self._start(body, animation, end)
-        return True
-
-    def fold(self, body: QWidget, duration: int = 200, on_end: Callable[[], None] | None = None) -> bool:
-        """``body`` shrinks to nothing and is hidden. Its maximum height is released after, for the next time it is shown."""
-        if not self.allowed(body):
-            return False
-        self.finish(body)
-        start = body.height()
-        animation = QVariantAnimation(body)
-        animation.setStartValue(1.0)
-        animation.setEndValue(0.0)
-        animation.setDuration(duration)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        animation.valueChanged.connect(lambda value: body.setMaximumHeight(max(0, round(start * float(value)))))
-
-        def end() -> None:
-            body.hide()
-            body.setMaximumHeight(QWIDGETSIZE_MAX)
-            if on_end is not None:
-                on_end()
-
-        self._start(body, animation, end)
         return True
 
     def pop(self, ring, duration: int = 300) -> bool:

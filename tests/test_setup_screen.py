@@ -2679,11 +2679,9 @@ def test_a_row_that_opens_during_the_first_open_gets_no_reveal_of_its_own(qtbot,
     assert body(screen, "engine").graphicsEffect() is None  # no opacity effect nested inside the row's own
     assert body(screen, "engine").maximumHeight() == motion.QWIDGETSIZE_MAX
     qtbot.waitUntil(lambda: screen._animator.active() == 0, timeout=5000)
-    click_head(screen, "programs")  # later, a row that opens does reveal itself
-    assert body(screen, "programs").graphicsEffect() is not None
-    qtbot.waitUntil(lambda: screen._animator.active() == 0, timeout=5000)
-    assert body(screen, "programs").graphicsEffect() is None and body(screen, "programs").maximumHeight() == motion.QWIDGETSIZE_MAX
-    assert not body(screen, "engine").isVisible()
+    click_head(screen, "programs")  # later too, a row opens at once (Task 21d)
+    assert body(screen, "programs").isVisible() and body(screen, "programs").graphicsEffect() is None
+    assert body(screen, "programs").maximumHeight() == motion.QWIDGETSIZE_MAX and not body(screen, "engine").isVisible()
 
 
 def test_a_working_ring_turns_and_a_still_one_stands_still_when_motion_is_off(qtbot, make, steps, world, monkeypatch):
@@ -2702,6 +2700,30 @@ def test_a_working_ring_turns_and_a_still_one_stands_still_when_motion_is_off(qt
     qtbot.waitUntil(lambda: child(moving, QWidget, "stepTickEngine").grab().toImage() != before, timeout=2000)
     moving.hide()  # a hidden window: the ring's timer stops
     assert not moving._spinner.active()
+
+
+def test_rows_open_and_fold_at_once_even_with_motion_on(qtbot, make, steps, world, line, monkeypatch):
+    """Ariel's re-check (2026-12-02): growing rows felt laggy and uneven on a 165 Hz screen (Qt steps an animation on its own
+    clock, not the screen's); a shorter shared timing still felt uneven; rows with Windows' animations off felt better. Rows
+    now open and fold at once for everyone; the small motions (the first open, a tick's pop, the track) stay."""
+    monkeypatch.setattr(motion, "reduced", lambda: False)  # Windows' animation effects on
+    steps.rows_found = False
+    screen = make("KEEP_AS=folder\n", marks=("mode",))
+    settled(qtbot, screen)
+    qtbot.waitUntil(lambda: screen._animator.active() == 0, timeout=3000)
+    assert open_keys(screen) == ["engine"]
+    click_head(screen, "programs")
+    assert screen._animator.active() == 0  # nothing started: no grow, no fold
+    assert open_keys(screen) == ["programs"] and not body(screen, "engine").isVisible()
+    for key in ("programs", "engine"):
+        assert body(screen, key).graphicsEffect() is None and body(screen, key).maximumHeight() == motion.QWIDGETSIZE_MAX
+    click_head(screen, "folder")
+    assert screen._animator.active() == 0 and open_keys(screen) == ["folder"]
+    world.engine = True  # a step that finishes still pops its tick: the small motions stay
+    screen.refresh_checks()
+    qtbot.waitUntil(lambda: screen._animator.active() > 0, timeout=3000)
+    assert ring_kind(screen, "engine") == "done"
+    screen._animator.finish_all()
 
 
 # ---- Task 16c, the fix round (review findings) ---------------------------------------------------------------------------------
@@ -2838,10 +2860,9 @@ def test_closing_a_row_and_opening_it_again_at_once_leaves_its_controls_showing(
     monkeypatch.setattr(motion, "reduced", lambda: False)
     screen = folder_mode(qtbot, make, steps, world)
     qtbot.waitUntil(lambda: open_keys(screen) == ["engine"] and screen._animator.active() == 0, timeout=3000)
-    click_head(screen, "engine")  # it starts to fold ...
-    assert screen._animator.active() > 0
-    click_head(screen, "engine")  # ... and is opened again before the fold ends
-    qtbot.waitUntil(lambda: screen._animator.active() == 0, timeout=3000)
+    click_head(screen, "engine")  # it folds (at once: Task 21d) ...
+    assert open_keys(screen) == [] and screen._animator.active() == 0
+    click_head(screen, "engine")  # ... and is opened again straight after
     assert open_keys(screen) == ["engine"] and head(screen, "engine").accessibleDescription() == "Open"
     assert child(screen, QPushButton, "engineStart").isVisible() and body(screen, "engine").maximumHeight() == motion.QWIDGETSIZE_MAX
 
@@ -2902,9 +2923,8 @@ def test_the_reopened_screen_applies_its_first_result_without_motion(qtbot, make
     qtbot.waitUntil(lambda: open_keys(screen) != [], timeout=3000)  # the first result opened the first unfinished step ...
     assert screen._animator.active() == 0 and body(screen, open_keys(screen)[0]).graphicsEffect() is None  # ... with no reveal
     assert track.fraction() > 0 and track.shown() == track.fraction()  # and the count did not slide
-    click_head(screen, "programs")  # later changes in the reopened screen still move
-    assert screen._animator.active() > 0
-    screen._animator.finish_all()
+    click_head(screen, "programs")  # a row opens at once there too (Task 21d)
+    assert open_keys(screen) == ["programs"] and screen._animator.active() == 0
 
 
 def test_an_open_head_shows_no_summary_beside_its_name(qtbot, make, steps, world):
