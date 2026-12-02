@@ -338,6 +338,9 @@ download and creates the transcripts folder, and it changes when the mode is sav
 
 - A missing program is the Programs step's To do state (an empty ring in `muted`, plain words), as the Row summaries
   table already says; the build showed it as Needs you, so a fresh account opened on a red row.
+- Inside the open row it reads the same (Ariel's pick B): each missing program has the empty ring, "Missing" is in
+  `text` and "Optional" in `muted`, so only Found (`ok`) has a colour of its own; red stays for a step that failed. The
+  folder step's Git line is the same row.
 - Try one link reads "Optional · recommended" (spoken "optional but recommended"), and its step text begins "Optional,
   but recommended:", so it is plain that Finish never waits for it (Ariel's ask, pick A).
 - The window's title bar follows the theme: `theme.apply` sets Qt's colour scheme, in which Windows draws title bars;

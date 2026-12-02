@@ -240,9 +240,9 @@ QPushButton[role="modeChoice"][keyFocus="true"]:focus { border: 1px solid $accen
 QFrame[role="programList"] { background: transparent; border: 1px solid $hair; border-radius: 6px; }
 QFrame[role="programRow"] { background: transparent; border: 0; border-bottom: 1px solid $hair; }
 QFrame[role="programRow"][last="true"] { border-bottom: 0; }
-QLabel[role="programTag"] { color: $ok; }
-QLabel[role="programTag"][tone="bad"] { color: $danger; }
-QLabel[role="programTag"][tone="warn"] { color: $warn; }
+QLabel[role="programTag"] { color: $muted; }
+QLabel[role="programTag"][tone="todo"] { color: $text; }
+QLabel[role="programTag"][tone="ok"] { color: $ok; }
 QLabel[role="command"] { color: $text; background: $panel; border: 1px solid $hair; border-radius: 4px; padding: 3px 8px; }
 QPushButton#setupFinish { background: transparent; color: $muted; border: 1px solid $line; border-radius: 4px;
                           padding: 0 18px; }

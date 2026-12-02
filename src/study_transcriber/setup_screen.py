@@ -1578,7 +1578,7 @@ class SetupScreen(QWidget):
         layout.setSpacing(12)
         tick = _Ring(18)
         tick.setObjectName(name("Tick"))
-        tick.set_kind("done" if row.found else "problem" if row.required else "todo")
+        tick.set_kind("done" if row.found else "todo")  # missing is a step to do, as the folded row says, never red
         layout.addWidget(tick, 0, Qt.AlignmentFlag.AlignTop)
         column = QVBoxLayout()
         column.setSpacing(2)
@@ -1611,7 +1611,8 @@ class SetupScreen(QWidget):
         layout.addLayout(column, 1)
         tag = _label(name("Tag"), theme.mono(11, QFont.Weight.Medium))
         tag.setProperty("role", "programTag")
-        word, tone = ("Found", "") if row.found else ("Missing", "bad") if row.required else ("Optional", "warn")
+        # Missing in the plain text colour, Optional quieter: only Missing holds Finish back
+        word, tone = ("Found", "ok") if row.found else ("Missing", "todo") if row.required else ("Optional", "")
         ui.plain(tag, word)
         _set_property(tag, "tone", tone)
         layout.addWidget(tag, 0, Qt.AlignmentFlag.AlignTop)

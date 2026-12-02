@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from fake_github import FakeGitHub, response
 from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QWidget
 from test_theme import contrast
@@ -735,6 +736,34 @@ def test_programs_rows_winget_and_ytdlp(qtbot, make, steps, world):
     settled(qtbot, screen)
     assert len(steps.called("program_rows")) == before + 1
     assert state_word(screen, "programs") == "done" and text_of(screen, "programTag0") == "Found"
+
+
+def tag_colour(root, name) -> str:
+    tag = child(root, QLabel, name)
+    tag.ensurePolished()
+    return tag.palette().color(QPalette.ColorRole.WindowText).name().upper()
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_a_missing_program_is_a_step_to_do_inside_the_open_row_too(qtbot, qapp, make, steps, world, mode):
+    # Task 21e (Ariel's pick B, 2026-12-02): the folded row says "to do" for a missing program, so the open row says the
+    # same: an empty ring, "Missing" in the plain text colour, "Optional" quieter still; red only for something that failed
+    theme.apply(qapp, mode)
+    t = theme.TOKENS[mode]
+    steps.rows_found = steps.git_found = False
+    steps.ytdlp_found = True
+    screen = make("KEEP_AS=library\n", marks=("mode",))
+    settled(qtbot, screen)
+    screen.select("programs")
+    rows = [(text_of(screen, f"programTag{i}"), child(screen, QWidget, f"programTick{i}").kind, tag_colour(screen, f"programTag{i}"))
+            for i in range(4)]
+    assert rows == [("Missing", "todo", t["text"]), ("Found", "done", t["ok"]), ("Missing", "todo", t["text"]),
+                    ("Optional", "todo", t["muted"])]
+    # the folder step's Git line is the same row
+    library = folder_mode(qtbot, make, steps, world, mode="library")
+    library.select("folder")
+    assert child(library, QWidget, "folderGitTick").kind == "todo"
+    assert (text_of(library, "folderGitTag"), tag_colour(library, "folderGitTag")) == ("Missing", t["text"])
 
 
 # ---- Task 16b: new installs seen, the result line, where to paste, step states, tick buttons ------------------------------
