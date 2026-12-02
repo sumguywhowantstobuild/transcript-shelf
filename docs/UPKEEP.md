@@ -15,7 +15,8 @@ What updates itself, and what does not (Settings, **Updates**, says the same):
 | FFmpeg, Git, Deno | Through their own installers (for example `winget upgrade --id Gyan.FFmpeg -e`). Transcriber checks at each start that they are found. |
 
 To install a newer Transcriber: quit it from its tray icon (**Quit**), run the new installer, and open it again. The
-installer refuses while Transcriber runs. It replaces the program and keeps your settings, line, engine and
+installer refuses while Transcriber is open or a `transcriber run` is working (a quick `transcriber add` does not stop
+it), so wait for a run to finish first. It replaces the program and keeps your settings, line, engine and
 transcripts. If a newer version needs a newer speech engine, the board says so and first setup's **Speech engine** step
 fetches it.
 
@@ -94,7 +95,7 @@ opens them. Transcriber never deletes them.
    own files (settings, the line, yt-dlp, run folders, the speech engine it made, the subtitle copies), and its folder
    from your `PATH`; then the installer removes the program. It deletes by name only: anything else in the working
    folder stays, and a box names what was kept (the same list is in `%TEMP%\transcriber-uninstall.txt`). Close
-   Transcriber and any `transcriber` command first; the clean-up asks you to **Retry** or **Cancel** while one runs.
+   Transcriber and any `transcriber run` first; the uninstaller refuses while either is running.
 4. **Programs installed only for this** (if you want them gone): FFmpeg (`winget uninstall --id Gyan.FFmpeg -e`), Git
    (`Git.Git`), Deno (`DenoLand.Deno`). Buzz, the speech app an early version used, if you installed it, is removed
    from Installed apps like any other; this version does not use it.

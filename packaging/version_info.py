@@ -1,11 +1,11 @@
 """The build's one source of values, read from the package's own files so nothing is typed twice.
 
     python packaging/version_info.py version          prints the version (``_version.py``), for the installer's define
-    python packaging/version_info.py mutex            prints the app's mutex name (``APP_MUTEX`` in ``app.py``)
+    python packaging/version_info.py mutex            prints the app's mutex name (``APP_MUTEX`` in ``mutex.py``)
     python packaging/version_info.py write <file>     writes the Windows version resource PyInstaller reads
 
-The mutex name is read from ``app.py``'s source (not imported: that would load Qt) so ``installer.iss``'s ``AppMutex``
-and the program's own mutex cannot differ.
+The mutex name is read from ``mutex.py``'s source (not imported) so ``installer.iss``'s ``AppMutex`` and the mutex the
+window and a running command hold cannot differ.
 """
 
 import ast
@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = ROOT / "src" / "study_transcriber"
 VERSION_FILE = PACKAGE / "_version.py"
-APP_FILE = PACKAGE / "app.py"
+APP_FILE = PACKAGE / "mutex.py"  # where ``APP_MUTEX`` is assigned (the window and the command both import it)
 
 NAME = "Transcriber"
 DESCRIPTION = "Transcriber: turns video links into transcript notes"

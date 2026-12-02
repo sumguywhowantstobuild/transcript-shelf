@@ -1,16 +1,20 @@
-"""The uninstall's clean-up: what ``transcriber.exe --cleanup`` does before the installer removes the program files.
+"""The uninstall's clean-up: what ``TranscriberApp.exe --cleanup`` does before the installer removes the program files. It runs
+from the windowed program (``__main__.py``), started in view, so the boxes below can be seen; the ``transcriber`` command does
+not reach it.
 
 ``cleanup`` deletes by name, never by exclusion. It removes the laptop key from Credential Manager and, in the working folder,
 only what the tool itself makes:
 
-* the files named in ``TOOL_FILES`` and the ``runs`` folder;
+* the files named in ``TOOL_FILES``, and from the ``runs`` folder only the children the start-up sweep recognises as its own
+  (``cleanup.is_run_folder_name``); anything else in ``runs`` stays and is named, and ``runs`` goes once it is empty;
 * an ``engine`` folder the engine setup made (``engine_setup.is_ours``: its ownership marker, or the first setup's complete
   install; a manifest alone can be copied anywhere), and the same under ``ENGINE_PATH`` when the settings name another
   place (never when the settings cannot be read: then only ``<working folder>\\engine`` is looked at);
 * ``engine.new`` and ``engine.old`` (beside each engine) only when they carry the ownership marker the engine setup writes;
 * from ``captions`` only the marker, the ``<digits>.srt`` files and the store's own temporary files, and only when the folder
   carries the marker; anything else inside it is kept, and the folder goes only when nothing is left in it;
-* a crash's leftovers (``_LEFTOVERS``), only as plain files named in the exact shape their writers make.
+* a crash's leftovers (``_LEFTOVERS``) and a damaged line moved aside (``linestore.DAMAGED_NAME``: ``line.db.damaged-<stamp>``
+  and its ``-wal`` and ``-shm``), only as plain files named in the exact shape their writers make.
 
 Everything else stays and is named in the report, so a transcripts repo kept inside the working folder survives whether or
 not the settings can be read. A link or junction is never followed: it is removed (as the link, never what it leads to) only
@@ -36,7 +40,9 @@ from pathlib import Path
 
 from study_transcriber import credential
 from study_transcriber.captions_store import CAPTIONS_DIR
+from study_transcriber.cleanup import is_run_folder_name
 from study_transcriber.engine_setup import OWNED_MARKER, is_ours
+from study_transcriber.linestore import DAMAGED_NAME
 from study_transcriber.lock import COMMAND_MARK, Lock, acquire
 from study_transcriber.repo import MARKER
 from study_transcriber.settings import Settings, home_dir, load_settings
@@ -249,15 +255,41 @@ def _delete_folder(work: _Work, folder: Path, guard: _Guard) -> None:
 # ---- the parts -----------------------------------------------------------------------------------------------------------------
 
 def _clean_runs(work: _Work, runs: Path, guard: _Guard) -> None:
+    """The children of ``runs`` the start-up sweep would recognise as the tool's own (``cleanup.is_run_folder_name``: a folder,
+    or a link taken as the link), each through the same guards as any folder; everything else in it stays and is named, and
+    ``runs`` itself goes only once nothing is left in it (end-of-plan review: deleted by name, as the sweep does)."""
     kind = _kind(runs)
     if kind == "none":
         return
     if kind == "link":
         _finish(work, runs, lambda: _remove_link(runs))  # the link goes, its target is never entered
-    elif kind == "folder":
-        _delete_folder(work, runs, guard)  # rmtree removes a link inside it as a link and does not follow it
-    else:
+        return
+    if kind != "folder":
         work.keep(runs)
+        return
+    try:
+        with os.scandir(runs) as entries:
+            names = sorted(entry.name for entry in entries)
+    except OSError:
+        work.keep(runs)  # a folder that cannot be looked through is kept whole
+        return
+    for name in names:
+        child = runs / name
+        child_kind = _kind(child)
+        if is_run_folder_name(name) and child_kind == "link":
+            _finish(work, child, lambda child=child: _remove_link(child))
+        elif is_run_folder_name(name) and child_kind == "folder":
+            _delete_folder(work, child, guard)
+        else:
+            work.keep(child)  # not a name the tool gives a run folder, or not a folder: not ours
+    try:
+        with os.scandir(runs) as entries:
+            empty = next(entries, None) is None
+    except OSError:
+        work.fail(runs)
+        return
+    if empty:
+        _finish(work, runs, lambda: os.rmdir(runs))
 
 
 def _clean_engine(work: _Work, engine: Path, guard: _Guard) -> None:
@@ -360,7 +392,8 @@ def _clean_home(work: _Work, home: Path, settings: Settings | None, release: Cal
         with os.scandir(home) as entries:
             names = sorted(entry.name for entry in entries)
         for name in names:
-            if _LEFTOVERS.fullmatch(name) and _kind(home / name) == "file":  # a link or folder so named is not ours
+            # a link or folder so named is not ours; the moved-aside damaged line (``linestore``'s own name) is the tool's
+            if (_LEFTOVERS.fullmatch(name) or DAMAGED_NAME.fullmatch(name)) and _kind(home / name) == "file":
                 _delete_named(work, home / name)
     except OSError:
         work.fail(home)

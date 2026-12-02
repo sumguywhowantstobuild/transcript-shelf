@@ -111,8 +111,9 @@ Where things live:
 5. The installer also adds its folder to your own `PATH`, so a new terminal can run `transcriber add`, `transcriber
    run` and `transcriber check`.
 
-The installer refuses to run while Transcriber is open: close it from its tray icon first (**Quit**). An upgrade is
-the same installer for a newer version; it replaces the program and keeps your settings, line and engine.
+The installer refuses to run while Transcriber is open or a `transcriber run` is working (a quick `transcriber add` does
+not stop it): close the window from its tray icon first (**Quit**), or wait for the run to finish. An upgrade is the same
+installer for a newer version; it replaces the program and keeps your settings, line and engine.
 
 ### Installing from source
 
@@ -156,10 +157,12 @@ an hour.
 
 ## Where subtitles live
 
-When a note is filed, the engine's own captions for it are kept as `<number>.srt` in `captions\` inside the working
-folder (not in your transcripts folder). **Save subtitles…** in the reader makes short lines timed to the speech
-from them. Deleting a note does not delete its captions, and uninstalling Transcriber removes them (save the ones
-you want first).
+When a note is filed, its captions are kept as `<number>.srt` in `captions\` inside the working folder (not in your
+transcripts folder). What is kept are the short lines timed to the speech that the engine made; they are checked against
+what was said when the note is filed, and **Save subtitles…** in the reader saves them. If they fail that check, the
+engine's own long captions (about 30 seconds each) are kept instead, and the same button saves them; its save dialog
+is then titled **Save long captions (about 30 seconds each)**. Deleting a note does not delete its captions, and uninstalling Transcriber removes them (save
+the ones you want first).
 
 ## The phone route
 
@@ -184,6 +187,7 @@ expire. Transcriber's own guide buttons in Settings open that file.
 - **A folder inside OneDrive or another Git repository.** It works, but that software may copy your notes too; the
   step says so.
 - **SmartScreen warns about the installer.** Expected until it is signed; see "Installing from the installer".
-- **The installer says Transcriber is running.** Quit it from its tray icon, then run the installer again.
+- **The installer says Transcriber is running.** Quit it from its tray icon (or let a `transcriber run` finish), then
+  run the installer again.
 - **HTTP Shortcuts asks "Text to send" on every share.** An older shortcut left variables with the same names, and
   the app merged them with the imported ones. Delete the old variables (see [PHONE.md](PHONE.md#detours)).

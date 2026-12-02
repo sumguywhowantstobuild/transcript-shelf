@@ -6,6 +6,7 @@ call to ``main`` with no folder given cannot find ``%LOCALAPPDATA%\\study-transc
 target ``tests/conftest.py`` swaps in (kept in memory), and the message box is always replaced (never shown).
 """
 
+import contextlib
 import ctypes
 import dataclasses
 import os
@@ -282,7 +283,70 @@ def test_an_engine_setting_that_would_take_the_working_folder_or_the_notes_with_
 def test_a_repo_inside_the_runs_folder_is_kept_with_it(home):
     repo = make_repo(home / "runs" / "notes")
     report = run_cleanup(home, settings_for(home, transcripts=repo))
-    assert (repo / ".git" / "HEAD").exists() and home / "runs" in report.kept
+    assert (repo / ".git" / "HEAD").exists() and repo in report.kept and (home / "runs").is_dir()
+
+
+def test_a_repo_inside_a_run_folder_is_kept_with_that_folder(home):
+    run = home / "runs" / "1-20261119-100000"
+    repo = make_repo(run / "notes")
+    other = write(home / "runs" / "2-20261119-100000" / "audio.mp3")
+    report = run_cleanup(home, settings_for(home, transcripts=repo))
+    assert (repo / ".git" / "HEAD").exists() and report.kept == (run,)
+    assert not other.exists() and other.parent in report.removed
+
+
+def test_runs_loses_only_the_tools_own_run_folders_and_the_rest_stays_and_is_named(home, boxes):
+    """End-of-plan review (reviewer 2, finding 2): the start-up sweep deletes by name and says anything else in ``runs`` is
+    not the tool's; the uninstall now agrees. A stray file and a stray folder survive and are listed under Kept, ``runs``
+    stays with them, and the box says so."""
+    ours = [write(home / "runs" / name / "audio.mp3").parent for name in ("1-20261119-100000", "7-20261120-090000-2",
+                                                                          "setup-clip-0123456789ab")]
+    stray_file = write(home / "runs" / "my-notes.txt")
+    stray_folder = write(home / "runs" / "my-folder" / "thesis.md").parent
+    report = run_cleanup(home)
+    assert [path for path in ours if path.exists()] == [] and all(path in report.removed for path in ours)
+    assert stray_file.read_text() == "x" and (stray_folder / "thesis.md").exists()
+    assert set(report.kept) == {stray_file, stray_folder}
+    assert (home / "runs").is_dir() and home / "runs" not in report.removed
+    write(home / "line.db")
+    assert uninstall.main([]) == 0 and len(boxes) == 1
+    assert str(stray_file) in boxes[0] and str(stray_folder) in boxes[0] and "Kept:" in boxes[0]
+
+
+def test_runs_goes_once_nothing_but_the_tools_folders_were_in_it(home):
+    write(home / "runs" / "1-20261119-100000" / "audio.mp3")
+    report = run_cleanup(home)
+    assert not home.exists() and home / "runs" in report.removed and report.kept == ()
+
+
+def test_a_plain_file_named_like_a_run_folder_is_kept(home):
+    """The sweep removes only a real folder or a link with such a name: a file is not what the tool makes there."""
+    file = write(home / "runs" / "1-20261119-100000")
+    report = run_cleanup(home)
+    assert file.read_text() == "x" and report.kept == (file,)
+
+
+@pytest.mark.parametrize("name", ["1-20261119-100000", "123-20261119-100000-2", "123-20261119-100000-99", "setup-clip-0123456789ab",
+                                  "1-20261119-100000-1", "1-20261119-100000-100", "1-20261119-100000-", "1-2026111-100000",
+                                  "x1-20261119-100000", "1-20261119-100000.bak", "setup-clip-0123456789AB", "setup-clip-0123456789a",
+                                  "setup-clip-0123456789abc", "١-20261119-100000", "notes", "runs", "MU-run-1"])
+def test_the_uninstall_deletes_a_run_folder_exactly_when_the_sweep_would_recognise_it(home, name):
+    """One test of the shape, ``cleanup.is_run_folder_name``: the uninstall asks it, it keeps no copy."""
+    from study_transcriber.cleanup import is_run_folder_name
+
+    folder = write(home / "runs" / name / "audio.mp3").parent
+    report = run_cleanup(home)
+    if is_run_folder_name(name):
+        assert not folder.exists() and folder in report.removed
+    else:
+        assert folder.exists() and folder in report.kept
+    assert sum(is_run_folder_name(candidate) for candidate in ("1-20261119-100000", "setup-clip-0123456789ab")) == 2  # (not all false)
+
+
+def test_the_uninstall_has_no_run_folder_name_of_its_own():
+    """Reused, not copied: nothing in uninstall.py spells the shape (its digits and dashes) or the clip folder's name."""
+    source = Path(uninstall.__file__).read_text(encoding="utf-8")
+    assert "is_run_folder_name" in source and "setup-clip" not in source and "[0-9]{8}-[0-9]{6}" not in source
 
 
 def test_cleanup_never_follows_junction(home, tmp_path):
@@ -290,9 +354,9 @@ def test_cleanup_never_follows_junction(home, tmp_path):
     make_engine(outside / "engine-inside")  # a manifest behind the link must not make the link an engine
     write(outside / OWNED_MARKER)
     write(outside / "engine.json")
-    # inside runs: removed as a link, the folder it leads to untouched
+    # inside runs, named as a run folder: removed as a link, the folder it leads to untouched; a stray file stays
     write(home / "runs" / "keep.txt")
-    make_junction(home / "runs" / "link", outside)
+    make_junction(home / "runs" / "9-20261119-100000", outside)
     # links where the tool wants a real folder: looked at, never entered, kept and reported
     make_junction(home / "engine", outside)
     make_junction(home / "engine.new", outside)
@@ -303,7 +367,8 @@ def test_cleanup_never_follows_junction(home, tmp_path):
     report = run_cleanup(home, settings_for(home))
     assert (outside / "sentinel.txt").read_text() == "x" and (outside / "engine.json").exists()
     assert (outside / "engine-inside" / MANIFEST).exists() and (outside / OWNED_MARKER).exists()
-    assert not (home / "runs").exists()
+    assert not os.path.lexists(home / "runs" / "9-20261119-100000") and home / "runs" / "9-20261119-100000" in report.removed
+    assert (home / "runs" / "keep.txt").exists() and home / "runs" / "keep.txt" in report.kept  # named, never deleted
     for kept in ("engine", "engine.new", "engine.old", CAPTIONS_DIR, "projects"):
         assert os.path.lexists(home / kept) and home / kept in report.kept
     assert report.failed == ()
@@ -440,14 +505,47 @@ def test_a_tools_record_that_is_a_folder_is_kept(home):
     assert (folder / "inside.txt").exists() and report.kept == (folder,)
 
 
-def test_the_damaged_line_copies_the_downloads_elsewhere_and_unknown_names_stay(home, tmp_path):
-    kept = [write(home / name) for name in ("line.db.damaged-20261127-101500", "line.db.damaged-20261127-101500-wal",
-                                            "line.db.damaged-20261127-101500-shm")]
+def test_the_download_copy_beside_another_ytdlp_path_and_unknown_names_stay(home, tmp_path):
     elsewhere = write(tmp_path / "tools" / "yt-dlp.exe.new-0123456789ab")  # beside a YTDLP_PATH that is not in the home
     other = write(home / "something-else.tmp")
     report = run_cleanup(home, settings_for(home))
-    assert all(path.exists() for path in (*kept, elsewhere, other))
-    assert set(report.kept) == {*kept, other}
+    assert all(path.exists() for path in (elsewhere, other))
+    assert set(report.kept) == {other}
+
+
+def test_a_damaged_line_moved_aside_goes_with_its_companions_and_is_not_called_unknown(home, boxes):
+    """End-of-plan review (reviewer 2, finding 3): ``line.db.damaged-<stamp>`` and its ``-wal`` and ``-shm`` are made by the
+    tool itself (``linestore._move_aside``, which is what writes the files here) and hold the person's links, titles and
+    tags. They go, by their exact name, and are never listed in the box as "not made by Transcriber"."""
+    from study_transcriber.linestore import _move_aside
+
+    write(home / "line.db", "damaged")
+    write(home / "line.db-wal", "journal")
+    write(home / "line.db-shm", "index")
+    aside = _move_aside(home / "line.db")
+    made = [aside, Path(f"{aside}-wal"), Path(f"{aside}-shm")]
+    assert all(path.is_file() for path in made) and not (home / "line.db").exists()
+    report = run_cleanup(home)
+    assert [path for path in made if os.path.lexists(path)] == []
+    assert all(path in report.removed for path in made) and report.kept == () and report.failed == ()
+    write(home / aside.name)
+    write(home / f"{aside.name}-wal")
+    assert uninstall.main([]) == 0 and boxes == [] and not home.exists()
+
+
+def test_near_misses_of_the_damaged_line_name_stay_and_are_named(home, tmp_path):
+    outside = write(tmp_path / "precious" / "sentinel.txt").parent
+    near = [write(home / name) for name in (
+        "line.db.damaged-", "line.db.damaged-2026112-101500", "line.db.damaged-20261127-10150",
+        "line.db.damaged-20261127-101500-old", "line.db.damaged-20261127-101500.bak", "line.db.damaged-20261127-101500-wal2",
+        "x-line.db.damaged-20261127-101500", "line.db.damaged-2026112a-101500", "line.db.Damaged-20261127-101500",
+        "line.db.damaged-٢٠٢٦١١٢٧-١٠١٥٠٠", "line.db.damaged-20261127-101500-shm-wal", "line.db.damaged-20261127-101500-wal-shm")]
+    folder = write(home / "line.db.damaged-20261127-101501" / "inside.txt").parent  # the exact shape, but a folder
+    make_junction(home / "line.db.damaged-20261127-101502", outside)  # and a link
+    report = run_cleanup(home)
+    assert all(path.exists() for path in near) and (folder / "inside.txt").exists() and (outside / "sentinel.txt").exists()
+    assert os.path.lexists(home / "line.db.damaged-20261127-101502")
+    assert set(report.kept) == {*near, folder, home / "line.db.damaged-20261127-101502"}
 
 
 def test_caption_temporary_files_go_only_in_a_marked_folder_and_only_by_their_exact_shape(home):
@@ -550,7 +648,10 @@ def test_a_library_inside_runs_survives_when_the_settings_cannot_be_read(home):
     write(home / "line.db")
     report = run_cleanup(home, None)
     assert (repo / ".git" / "HEAD").exists() and (repo / "youtube" / "2026-11-19-a-talk-abc.md").exists()
-    assert home / "runs" in report.kept and not (home / "line.db").exists()
+    assert repo in report.kept and not (home / "line.db").exists()
+    held = make_repo(home / "runs" / "1-20261119-100000" / "notes")  # inside a folder named as a run's: that one stays too
+    report = run_cleanup(home, None)
+    assert (held / ".git" / "HEAD").exists() and held.parent in report.kept
 
 
 def test_a_library_found_inside_an_engine_folder_keeps_it(home):
@@ -575,7 +676,7 @@ def test_a_folder_that_cannot_be_looked_through_is_kept(home, monkeypatch):
 def test_the_library_look_does_not_enter_a_junction(home, tmp_path):
     outside = make_repo(tmp_path / "outside" / "repo")
     write(home / "runs" / "1-20261119-100000" / "audio.mp3")
-    make_junction(home / "runs" / "link", outside)
+    make_junction(home / "runs" / "3-20261119-100000", outside)  # named as a run folder: the link goes, not what it leads to
     report = run_cleanup(home, None)
     assert home / "runs" in report.removed and (outside / ".git" / "HEAD").exists()
 
@@ -721,11 +822,12 @@ def test_a_working_folder_that_is_not_there_still_lets_the_key_go(tmp_path, cana
 
 
 def test_a_library_marker_spelled_in_other_capitals_is_still_seen(home):
-    repo = home / "runs" / "notes"
+    run = home / "runs" / "1-20261119-100000"  # a name the clean-up would delete, so only the library look keeps it
+    repo = run / "notes"
     write(repo / ".git" / "HEAD", "ref: refs/heads/main\n")
     write(repo / ".STUDY-Transcriber-Repo", "marker\n")
     report = run_cleanup(home, None)
-    assert (repo / ".git" / "HEAD").exists() and home / "runs" in report.kept
+    assert (repo / ".git" / "HEAD").exists() and run in report.kept
 
 
 def test_the_lock_the_cleanup_takes_is_let_go_and_its_file_goes(home):
@@ -935,39 +1037,53 @@ def test_the_real_message_box_is_a_plain_ok_box_from_user32(monkeypatch):
 
 # ---- the command --------------------------------------------------------------------------------------------------------
 
-def test_the_command_routes_cleanup_to_the_uninstall(monkeypatch):
-    calls: list[list[str]] = []
+@contextlib.contextmanager
+def every_delete_refused(monkeypatch):
+    """Anything that would delete the tool's data fails the test (and is noted): the clean-up, its entry and the key. Undone
+    when the block ends, before the fixture that removes this test's own key entry runs."""
+    reached: list[str] = []
 
-    def fake(argv):
-        calls.append(argv)
-        return 7
+    def stop(name):
+        def refuse(*args, **kwargs):
+            reached.append(name)
+            pytest.fail(f"{name} was reached from the command")
+        return refuse
 
-    monkeypatch.setattr(uninstall, "main", fake)
-    assert cli.main(["--cleanup"]) == 7
-    assert calls == [[]]
-
-
-def test_the_command_reads_cleanup_from_the_process_arguments_when_none_are_given(monkeypatch):
-    calls: list[list[str]] = []
-    monkeypatch.setattr(uninstall, "main", lambda argv: calls.append(argv) or 0)
-    monkeypatch.setattr(sys, "argv", ["transcriber", "--cleanup"])
-    assert cli.main() == 0 and calls == [[]]
+    with monkeypatch.context() as patched:
+        for owner, name in ((uninstall, "main"), (uninstall, "cleanup"), (credential, "delete")):
+            patched.setattr(owner, name, stop(f"{owner.__name__}.{name}"))
+        yield reached
 
 
-@pytest.mark.parametrize("argv", [["--cleanup", "extra"], ["--cleanup", "--cleanup"], ["--cleanup", "add"],
+def test_the_command_no_longer_cleans_up_and_says_where_to_uninstall(monkeypatch, capsys):
+    """End-of-plan review, F6: a terminal call must never delete the key, the settings, the line and the engine. The
+    uninstaller's own call is ``TranscriberApp.exe --cleanup`` (its own route, tested in test_packaging.py)."""
+    with every_delete_refused(monkeypatch) as reached:
+        assert cli.main(["--cleanup"]) == cli.EXIT_BAD_INPUT
+    captured = capsys.readouterr()
+    assert captured.out == "" and reached == []
+    assert "Installed apps" in captured.err and "--cleanup" in captured.err
+
+
+def test_the_command_does_not_import_the_clean_up_at_all():
+    """The command holds nothing that could delete the tool's data: a later edit cannot route to it by accident."""
+    assert "uninstall" not in vars(cli)
+
+
+@pytest.mark.parametrize("argv", [["--cleanup"], ["--cleanup", "extra"], ["--cleanup", "--cleanup"], ["--cleanup", "add"],
                                   ["--cleanup", "--help"], ["extra", "--cleanup"], ["--cleanup=1"]])
-def test_cleanup_with_other_arguments_is_refused(argv, monkeypatch, capsys):
-    called: list[list[str]] = []
-    monkeypatch.setattr(uninstall, "main", lambda args: called.append(args) or 0)
-    assert cli.main(argv) == cli.EXIT_BAD_INPUT
-    assert called == []
-    assert capsys.readouterr().out == ""
+def test_cleanup_in_any_spelling_is_refused_and_deletes_nothing(argv, monkeypatch, capsys):
+    with every_delete_refused(monkeypatch) as reached:
+        assert cli.main(argv) == cli.EXIT_BAD_INPUT
+    assert capsys.readouterr().out == "" and reached == []
 
 
-def test_a_refused_cleanup_says_why(monkeypatch, capsys):
-    monkeypatch.setattr(uninstall, "main", lambda args: pytest.fail("the clean-up must not run"))
-    assert cli.main(["--cleanup", "extra"]) == cli.EXIT_BAD_INPUT
-    assert "--cleanup" in capsys.readouterr().err
+def test_the_command_reads_cleanup_from_the_process_arguments_when_none_are_given(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["transcriber", "--cleanup"])
+    with every_delete_refused(monkeypatch) as reached:
+        assert cli.main() == cli.EXIT_BAD_INPUT
+    assert reached == []
+    assert "Installed apps" in capsys.readouterr().err
 
 
 def test_other_commands_are_not_changed_by_the_route(monkeypatch):

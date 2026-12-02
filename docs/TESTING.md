@@ -7,7 +7,7 @@ automatic checks cannot.
 ## Running the tests
 
 Every check in one call, from the project's own environment (set up as in `docs/SETUP.md`, with
-`pip install --require-hashes -r requirements-dev.txt`):
+`pip install --require-hashes --only-binary=:all: -r requirements-dev.txt`):
 
 ```
 .venv\Scripts\python.exe scripts\check.py
@@ -21,8 +21,8 @@ It runs side by side, and passes only when all three ran and passed:
   (`winget install Google.OSVScanner`).
 
 Each check's output is in `.check-logs\<name>.log`. Measured on the development laptop on 2026-12-02 with `--workers
-4` (the setting for sharing the machine with other work): 5479 tests passed, 11 skipped and 2 expected failures, in
-5 minutes 54 seconds of test time; the whole check, with the secret scan and the audit running beside it, took 355
+4` (the setting for sharing the machine with other work): 5518 tests passed, 11 skipped and 2 expected failures, in
+6 minutes 17 seconds of test time; the whole check, with the secret scan and the audit running beside it, took 378
 seconds. On every core it is faster; one process is slower still. CI's Windows test job took about 11 minutes when last measured (Task 22), against a 20-minute limit. The skipped
 tests need something this account or machine lacks (a right to make file links, Node for the phone scripts, or the
 screenshots only a builder takes). The two expected failures are two parked cases in `tests/test_worker.py`, marked
@@ -77,7 +77,7 @@ tests that prove it. Every name is a real test; `grep "def test_<name>" tests` f
 | Captions kept per filing; making a folder a library | `test_a_kept_file_is_the_engines_bytes_under_the_filing_id_in_a_marked_folder`, `test_make_library_commits_only_listed_paths` |
 | Run folders cleaned up | `test_filed_run_removed`, `test_failed_run_kept`, `test_sweep_removes_old_unreferenced`, `test_sweep_keeps_old_referenced` |
 | First open and the calmer setup screen | `test_only_one_step_is_open_at_a_time`, `test_a_finished_open_step_folds_and_the_next_opens`, `test_the_first_open_plays_once_at_start_while_setup_is_not_done_and_not_again_that_run` |
-| Installer and uninstaller | `test_the_installer_is_per_user_with_a_stable_id_and_the_planned_folder`, `test_an_upgrade_clears_only_the_old_library_folder_before_copying`, `test_the_path_entry_is_added_once_and_only_that_entry_is_removed`, `test_the_uninstall_runs_the_cleanup_first_as_the_frozen_connection_says` |
+| Installer and uninstaller | `test_the_installer_is_per_user_with_a_stable_id_and_the_planned_folder`, `test_an_upgrade_clears_only_the_old_library_folder_before_copying`, `test_the_path_entry_is_added_once_and_only_that_entry_is_removed`, `test_the_uninstall_runs_the_cleanup_first_as_the_frozen_connection_says`, `test_the_windowed_programs_entry_hands_cleanup_to_the_uninstall_before_any_window_or_qt`, `test_cleanup_in_any_spelling_is_refused_and_deletes_nothing`, `test_run_holds_the_apps_mutex_while_it_works_so_the_installer_refuses_an_upgrade_underneath_it`, `test_runs_loses_only_the_tools_own_run_folders_and_the_rest_stays_and_is_named`, `test_a_damaged_line_moved_aside_goes_with_its_companions_and_is_not_called_unknown` |
 
 The security plan (kept with the project's notes) names the tests that prove each security row.
 
@@ -93,7 +93,8 @@ The security plan (kept with the project's notes) names the tests that prove eac
 - **Windows notifications and the tray icon** as Windows really draws them, and Windows' own boxes (SmartScreen,
   the ransomware-protection prompt, the uninstall's boxes).
 - **The installer on a real PC.** CI installs, upgrades and uninstalls it on a clean runner, but no one sees the boxes
-  there.
+  there. The tests show the uninstaller starts the clean-up from the windowed program, in view (no hidden start); that
+  its box really appears in front of other windows is step 6 below.
 - **How it looks and moves on a real display:** colour contrast is measured by the tests, but the first-open motion,
   light and dark and a narrow window are looked at by a person.
 
@@ -126,9 +127,9 @@ plants text. Tick each item and write the date.
    and install it over the open app. *See:* the installer refuses and tells
    you to close it; after **Quit**, it installs; the settings, line and engine are kept; one entry in Installed apps.
 6. **A stray file and an uninstall during `transcriber run`.** Put a made-up file in the working folder, start
-   `transcriber run <link>`, then start the uninstall. *See, in front of other windows:* the box saying Transcriber
-   looks to be still running with **Retry** and **Cancel**; press **Cancel** (nothing changes). When the run ends,
-   uninstall again. *See in front:* the box naming what was kept (the stray file); the program, the engine and the
+   `transcriber run <link>`, then start the uninstall. *See:* the uninstaller refuses because Transcriber is running
+   (the run holds the same lock as the window); nothing changes. When the run ends, uninstall again. *See, in front of
+   other windows:* the box naming what was kept (the stray file); the program, the engine and the
    laptop key are gone (`cmdkey /list`); your transcripts folder is untouched; nothing is left in Installed apps; and
    `transcriber` is gone from a new terminal.
 

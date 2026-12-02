@@ -1,6 +1,6 @@
 ; Inno Setup 7.1.x script for the per-user Transcriber installer. Compile with packaging\build.ps1, which passes the four
 ; values below (nothing here is typed twice):
-;   /DAppVersion=<_version.py>   /DAppMutexName=<APP_MUTEX in app.py>   /DBundleDir=<PyInstaller's Transcriber folder>
+;   /DAppVersion=<_version.py>   /DAppMutexName=<APP_MUTEX in mutex.py>   /DBundleDir=<PyInstaller's Transcriber folder>
 ;   /DOutputDir=<where the installer is written>
 ; The compiler's own version (ISPP's Ver): Inno Setup's programs carry an empty version resource and ISCC's banner
 ; prints none, so this is the one reliable place to check it.
@@ -11,7 +11,7 @@
   #error "AppVersion is not defined: compile with packaging\build.ps1 (it reads _version.py)."
 #endif
 #ifndef AppMutexName
-  #error "AppMutexName is not defined: compile with packaging\build.ps1 (it reads APP_MUTEX from app.py)."
+  #error "AppMutexName is not defined: compile with packaging\build.ps1 (it reads APP_MUTEX from mutex.py)."
 #endif
 #ifndef BundleDir
   #error "BundleDir is not defined: compile with packaging\build.ps1."
@@ -32,7 +32,8 @@ PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\Transcriber
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; The running app holds this mutex (app.py); setup and uninstall refuse while it exists. Setup never closes the app itself.
+; The running window (app.py) and a running `transcriber run` (cli.py) hold this mutex (mutex.py); setup and uninstall
+; refuse while it exists. Setup never closes the app itself.
 AppMutex={#AppMutexName}
 CloseApplications=no
 ; The install folder is added to the user's own PATH (see [Code]); other programs are told to read it again.
@@ -97,8 +98,11 @@ Filename: "{app}\TranscriberApp.exe"; Description: "{cm:LaunchProgram,Transcribe
 
 [UninstallRun]
 ; First of the uninstall: the program deletes its own key, settings, line and engine by name (half A, uninstall.py), and
-; shows a box naming anything it kept. Inno then removes the program files.
-Filename: "{app}\transcriber.exe"; Parameters: "--cleanup"; Flags: runhidden waituntilterminated; RunOnceId: "TranscriberCleanup"
+; shows a box naming anything it kept, or a Retry/Cancel box while the window or a command still runs. Inno then removes
+; the program files. It runs from the windowed program, started in view (never `runhidden`, and no other hide flag): Windows
+; applies a program's start flag to the first window it shows, so a hidden start would hide those boxes, and the
+; uninstaller (which waits for it) would wait for a box nobody can see. The console program deletes nothing.
+Filename: "{app}\TranscriberApp.exe"; Parameters: "--cleanup"; Flags: waituntilterminated; RunOnceId: "TranscriberCleanup"
 
 [Code]
 const

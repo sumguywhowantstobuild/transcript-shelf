@@ -1680,8 +1680,10 @@ class SetupScreen(QWidget):
             self._card_tick.hide()
         device = self.engine_device()
         size = size_words(engine_setup.download_total(device))
-        _set_text(self.engineWords, f"Turns speech into text on this laptop; nothing is sent anywhere. You need about {size} "
-                                    "free; it is downloaded once, and every file is checked against a fingerprint before use.")
+        # The room the setup really requires at its peak (``space_needed``, the value its own refusal uses), not the download.
+        _set_text(self.engineWords, "Turns speech into text on this laptop; nothing is sent anywhere. You need about "
+                                    f"{engine_setup.space_words(device)} free while it sets up; {size} is downloaded once, and every "
+                                    "file is checked against a fingerprint before use.")
         self.engineNote.setVisible(device == "cpu")
         _set_text(self.engineStart, f"Download the engine ({size})")
         # Who holds the focus is read before any button hides or goes off: Qt moves it on at once when its holder does.

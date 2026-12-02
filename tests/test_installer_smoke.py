@@ -84,6 +84,24 @@ def test_the_script_runs_every_stage_and_waits_for_the_uninstall_with_a_limit():
     assert ".Replace('\\', '/')" in script
 
 
+def test_the_script_follows_the_clean_up_to_the_windowed_program():
+    """End-of-plan review (2026-12-02): the uninstaller's clean-up is ``TranscriberApp.exe --cleanup``, started in view. The
+    script waits on that program, plants a run folder named as the clean-up deletes them (a plain stray name would now stay
+    and fail "the working folder is gone"), and proves the windowed program's route on the real bundle by giving it a word
+    after the flag, which it refuses with exit 1 before touching anything."""
+    from study_transcriber.cleanup import is_run_folder_name
+
+    script = SMOKE.read_text(encoding="utf-8")
+    assert "runhidden" not in script  # no hidden start any more, and no comment saying a box is hidden by it
+    processes = next(line for line in script.splitlines() if "ProcessName -eq" in line)
+    assert "'TranscriberApp'" in processes and "'transcriber'" in processes
+    planted = re.findall(r"runs\\([^\\'\s]+)", script)
+    assert planted and all(is_run_folder_name(name) for name in planted), planted
+    refusal = [line for line in script.splitlines() if "'--cleanup'" in line]
+    assert len(refusal) == 1 and "TranscriberApp.exe" in refusal[0] and "MU-" in refusal[0]
+    assert "ExitCode -eq 1" in script
+
+
 def test_the_names_the_script_checks_are_the_apps_own():
     """A name copied wrong would fail CI or quiet a diagnostic, never pass: still, tie each to its one source."""
     script = SMOKE.read_text(encoding="utf-8")

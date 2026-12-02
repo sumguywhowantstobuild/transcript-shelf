@@ -148,6 +148,66 @@ def test_every_setting_name_in_the_guides_is_one_the_tool_reads():
     assert unknown_setting_names(read_docs()) == []
 
 
+PIP_INSTALL = re.compile(r"pip install ([^`]*)")
+
+
+def hashed_installs(docs: dict[str, str]) -> list[tuple[str, str]]:
+    """Every ``pip install ... -r <file>`` the guides give (doc, the command's words), with line breaks made into spaces so a
+    command wrapped over two lines is read whole. Fails on finding none."""
+    found = [(name, match.group(1)) for name, text in docs.items()
+             for match in PIP_INSTALL.finditer(" ".join(text.split())) if " -r " in f" {match.group(1)}"]
+    assert found, "no pip install commands found in the docs"
+    return found
+
+
+def installs_without_the_binary_only_flag(docs: dict[str, str]) -> list[str]:
+    return [f"{name}: pip install {words}" for name, words in hashed_installs(docs)
+            if "--only-binary=:all:" not in words or "--require-hashes" not in words]
+
+
+def test_every_pinned_install_the_guides_give_is_hashed_and_binary_only():
+    """The Global Constraints: every pinned file is installed with ``--require-hashes --only-binary=:all:`` (a source build
+    would run a package's own code on the person's machine). Reviewer 2's finding 5: TESTING.md's command had dropped it."""
+    docs = read_docs()
+    assert len(hashed_installs(docs)) >= 3 and {name for name, _ in hashed_installs(docs)} >= {"README.md", "SETUP.md", "TESTING.md"}
+    assert installs_without_the_binary_only_flag(docs) == []
+
+
+def test_the_install_check_fails_when_it_finds_no_install_command():
+    with pytest.raises(AssertionError, match="no pip install commands"):
+        hashed_installs({"X.md": "Nothing here installs anything. `pip install -e . --no-deps` has no -r file."})
+
+
+def test_a_pinned_install_without_the_flag_is_caught():
+    assert installs_without_the_binary_only_flag({"X.md": "`pip install --require-hashes -r requirements-dev.txt`"}) == [
+        "X.md: pip install --require-hashes -r requirements-dev.txt"]
+    assert installs_without_the_binary_only_flag({"X.md": "`pip install\n--require-hashes --only-binary=:all: -r a.txt`"}) == []
+
+
+def test_the_guides_say_the_installer_also_refuses_while_a_run_is_working():
+    """End-of-plan review, F2: a running ``transcriber run`` holds the app's mutex like the window, so the installer refuses
+    underneath it too. SETUP.md and UPKEEP.md each say so where they say the installer refuses, and say a quick ``add``
+    does not hold it."""
+    for name in ("SETUP.md", "UPKEEP.md"):
+        text = " ".join((ROOT / "docs" / name).read_text(encoding="utf-8").split())
+        sentences = [s for s in re.split(r"(?<=\.)\s", text) if "installer refuses" in s]
+        assert sentences, name
+        assert any("transcriber run" in s for s in sentences), (name, sentences)
+        assert any("transcriber add" in s for s in sentences), (name, sentences)
+
+
+def test_setup_describes_the_kept_captions_as_the_code_does():
+    """Review finding F4 (worker.py's ``_keep_captions``): the short lines are made when the note is filed; when they fail their
+    check, the engine's long captions (about 30 seconds each) are kept instead, saved under their own label. The guide must
+    not say the button makes the short lines from the captions."""
+    text = " ".join((ROOT / "docs" / "SETUP.md").read_text(encoding="utf-8").split())
+    section = text.partition("## Where subtitles live")[2].partition(" ## ")[0]  # (the next heading, once lines are joined)
+    assert section, "the section was not found"
+    assert "makes short lines" not in section
+    for needed in ("short lines", "when the note is filed", "fail", "long captions", "about 30 seconds", "Save long captions"):
+        assert needed in section, needed
+
+
 def test_every_relative_link_and_anchor_between_the_docs_resolves():
     assert broken_links_in({path: path.read_text(encoding="utf-8") for path in DOCS}, minimum=11) == {}
 

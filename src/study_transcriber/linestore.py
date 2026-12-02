@@ -26,6 +26,7 @@ damage; a locked or busy file is never moved.
 
 import contextlib
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -546,10 +547,16 @@ def open_line(path: Path, timeout: float = _TIMEOUT_SECONDS,
     return store, message
 
 
+DAMAGED_STAMP = "%Y%m%d-%H%M%S"
+# The names ``_move_aside`` makes, whole (the uninstall deletes these by name and nothing that merely looks like them):
+# ``line.db.damaged-<stamp>`` and its ``-wal`` and ``-shm``.
+DAMAGED_NAME = re.compile(r"line\.db\.damaged-[0-9]{8}-[0-9]{6}(?:-wal|-shm)?", re.ASCII)
+
+
 def _move_aside(path: Path) -> Path:
     """Rename line.db to line.db.damaged-<YYYYMMDD-HHMMSS>; -wal and -shm follow under the same name,
     so the old trio stays a database SQLite can still open. Nothing is overwritten."""
-    aside = path.with_name(f"{path.name}.damaged-{datetime.now():%Y%m%d-%H%M%S}")
+    aside = path.with_name(f"{path.name}.damaged-{datetime.now():{DAMAGED_STAMP}}")
     path.rename(aside)
     for suffix in ("-wal", "-shm"):
         side = Path(f"{path}{suffix}")

@@ -112,6 +112,11 @@ def space_needed(device: str) -> int:
     return -(-peak // _GIGABYTE) * _GIGABYTE
 
 
+def space_words(device: str) -> str:
+    """``space_needed`` for ``device`` as the words the screen and the refusal both use (``4 GB``): one value, said one way."""
+    return f"{space_needed(device) // _GIGABYTE} GB"
+
+
 def _free_space(path: Path) -> int:
     return shutil.disk_usage(path).free
 
@@ -614,9 +619,8 @@ def _check_space(engine: Path, device: str) -> None:
     probe = engine.parent
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
-    needed = space_needed(device)
-    if _free_space(probe) < needed:
-        raise _Stop(f"Not enough free space: the speech engine needs about {needed // _GIGABYTE} GB free on "
+    if _free_space(probe) < space_needed(device):
+        raise _Stop(f"Not enough free space: the speech engine needs about {space_words(device)} free on "
                     f"{engine.drive or engine.anchor}.")
 
 

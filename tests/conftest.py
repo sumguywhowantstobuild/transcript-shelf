@@ -127,9 +127,11 @@ def no_job_object(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_app_mutex(monkeypatch):
-    """``app.main_window`` holds the named mutex the installer looks for, for the life of the process. A test run must not
-    hold it (it would stop an install while the tests run); the real one is tested in test_packaging.py."""
+    """``app.main_window`` and a running ``transcriber run`` hold the named mutex the installer looks for. A test run must
+    not hold it (it would stop an install while the tests run); the real ones are tested in test_packaging.py and
+    test_cli.py, under a made-up name."""
     monkeypatch.setattr("study_transcriber.app.hold_mutex", lambda: None)
+    monkeypatch.setattr("study_transcriber.cli._hold_mutex", lambda: None)
 
 
 from study_transcriber import proc as _proc  # noqa: E402

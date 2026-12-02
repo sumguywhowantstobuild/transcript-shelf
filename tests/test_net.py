@@ -371,12 +371,26 @@ def test_user_agent_is_the_package_name_and_version():
     assert len(net.USER_AGENT.split("/")) == 2 and net.USER_AGENT.split("/")[1]
 
 
-def test_user_agent_says_unknown_without_package_metadata(monkeypatch):
-    def missing(name):
-        raise net.importlib.metadata.PackageNotFoundError(name)
+def test_user_agent_carries_the_version_from_the_version_file(monkeypatch):
+    """End-of-plan review, F7: the installed app's package metadata is not in the bundle, so the version read from it came
+    out as "unknown". The one place the version lives is ``_version.py`` (what the installer and the window read too)."""
+    from study_transcriber import _version
 
-    monkeypatch.setattr(net.importlib.metadata, "version", missing)
-    assert net._user_agent() == "study-transcriber/unknown"
+    assert net.USER_AGENT == f"study-transcriber/{_version.__version__}"
+    monkeypatch.setattr(_version, "__version__", "9.8.7")
+    assert net._user_agent() == "study-transcriber/9.8.7"
+
+
+def test_user_agent_does_not_depend_on_package_metadata(monkeypatch):
+    """Missing metadata (as in the bundle) changes nothing: the metadata is not asked at all."""
+    from study_transcriber import _version
+
+    def never(name):
+        raise AssertionError("the package metadata was asked for the version")
+
+    monkeypatch.setattr("importlib.metadata.version", never)
+    assert net._user_agent() == f"study-transcriber/{_version.__version__}"
+    assert "importlib.metadata" not in (Path(net.__file__).read_text(encoding="utf-8"))
 
 
 def test_net_user_agent_has_no_personal_details(server, trusting, tmp_path):

@@ -2115,6 +2115,34 @@ def test_the_count_says_n_of_3_needed_steps(qtbot, make, steps, world):
     assert text_of(screen, "setupCount") == "3 of 3 needed steps done"
 
 
+def test_the_free_space_the_engine_step_states_is_what_the_engine_setup_requires(qtbot, make, steps, world, tmp_path, monkeypatch):
+    """End-of-plan review, F3: the step said "about 1.1 GB free" (the download), then the setup refused below 4 GB. The words
+    now come from ``engine_setup.space_needed`` for the device chosen, the value the refusal uses."""
+    import re
+
+    screen = folder_mode(qtbot, make, steps, world)
+    figures = {}
+    for device in ("gpu", "cpu"):
+        screen.select_device(device)
+        words = text_of(screen, "engineWords")
+        shown = re.search(r"about (\d+) GB free", words)
+        assert shown is not None, words
+        figures[device] = int(shown.group(1))
+        assert figures[device] * 1_000_000_000 == engine_setup.space_needed(device)
+        # the same figure as the refusal at the setup's first step, for the same device
+        monkeypatch.setattr(engine_setup, "_free_space", lambda path, need=engine_setup.space_needed(device): need - 1)
+        with pytest.raises(engine_setup._Stop) as refused:
+            engine_setup._check_space(tmp_path / "engine", device)
+        assert f"about {figures[device]} GB free" in str(refused.value)
+        # what the download is stays said as a download, and is not what must be free
+        assert f"{setup_screen.size_words(engine_setup.download_total(device))} is downloaded" in words
+        assert f"about {setup_screen.size_words(engine_setup.download_total(device))} free" not in words
+    assert figures["gpu"] != figures["cpu"]  # the processor's engine needs less room, and the step follows the choice
+    monkeypatch.setattr(engine_setup, "space_needed", lambda device: 7_000_000_000)  # one value, read when the step is drawn
+    screen._refresh()
+    assert "about 7 GB free" in text_of(screen, "engineWords")
+
+
 def test_each_rows_summary_follows_its_state(qtbot, make, steps, world, line, home, tmp_path):
     steps.card = HOSTILE
     screen = folder_mode(qtbot, make, steps, world)
@@ -2123,7 +2151,7 @@ def test_each_rows_summary_follows_its_state(qtbot, make, steps, world, line, ho
     assert summary(screen, "engine") == f"{gpu}, downloads once"
     screen.select_device("cpu")
     assert summary(screen, "engine") == f"{cpu}, downloads once"  # the size by the device chosen
-    assert f"about {cpu} free" in text_of(screen, "engineWords")  # and in the step
+    assert f"{cpu} is downloaded" in text_of(screen, "engineWords")  # and in the step, as what is downloaded
     screen.select_device("gpu")
     assert summary(screen, "folder") == "Pick where notes go"
     assert summary(screen, "programs") == "All found"

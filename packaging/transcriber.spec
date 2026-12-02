@@ -1,8 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller spec (6.22.x): one onedir folder, two programs sharing its _internal\ folder.
 #   TranscriberApp.exe  the window (no console); starts at the package's own __main__.py, which also routes the
-#                       command words and --open-outside (proc.open_outside starts the running program with it)
-#   transcriber.exe     the command (console), for automations, sessions and the uninstaller's --cleanup
+#                       command words, --open-outside (proc.open_outside starts the running program with it) and the
+#                       uninstaller's --cleanup (no console to hide, so its message boxes are seen)
+#   transcriber.exe     the command (console), for automations and sessions; it deletes nothing of the tool's data
 # Run from build.ps1:  pyinstaller --noconfirm --distpath <dist> --workpath <work> packaging\transcriber.spec
 import sys
 from pathlib import Path

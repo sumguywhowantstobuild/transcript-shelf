@@ -197,15 +197,32 @@ def test_a_mutex_that_cannot_be_created_never_stops_the_app(monkeypatch):
         def WinDLL(*args, **kwargs):
             raise OSError("no kernel32")
 
-    monkeypatch.setattr(app, "ctypes", NoKernel)
-    assert app.create_mutex("study-transcriber-test-never") is None
+    from study_transcriber import mutex
+
+    monkeypatch.setattr(mutex, "ctypes", NoKernel)
+    assert mutex.create_mutex("study-transcriber-test-never") is None
+    mutex.close_mutex(None)  # and nothing to let go of
     monkeypatch.setattr(app, "_held", None)
     REAL_HOLD_MUTEX()  # no error
     assert app._held is None
 
 
+def test_the_one_mutex_name_and_its_functions_live_in_a_module_without_qt(tmp_path):
+    """End-of-plan review, F2: the command holds the app's mutex too, and the command loads no Qt, so the name and the
+    functions that make and close it are in ``mutex.py`` (``app.py`` and ``cli.py`` both use them)."""
+    app_source = (PACKAGE / "app.py").read_text(encoding="utf-8")
+    assert not re.search(r"(?m)^APP_MUTEX\s*=", app_source) and "def create_mutex" not in app_source
+    code = ("import sys\n"
+            "from study_transcriber import cli, mutex\n"
+            "print(mutex.APP_MUTEX, any(name.startswith('PySide6') for name in sys.modules))\n")
+    ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.split() == [app.APP_MUTEX, "False"]
+
+
 def test_the_installer_looks_for_the_apps_own_mutex_name(version_info):
-    assert version_info.read_mutex_name() == app.APP_MUTEX  # read from app.py's source, not typed twice
+    assert version_info.read_mutex_name() == app.APP_MUTEX  # read from mutex.py's source, not typed twice
+    assert version_info.APP_FILE.name == "mutex.py"
     assert directives("Setup")["AppMutex"] == "{#AppMutexName}"
     iss = ISS.read_text(encoding="utf-8")
     assert re.search(r"(?im)^#ifndef AppMutexName\s*\n\s*#error", iss)
@@ -333,12 +350,16 @@ def test_an_upgrade_clears_only_the_old_library_folder_before_copying():
 
 
 def test_the_uninstall_runs_the_cleanup_first_as_the_frozen_connection_says():
+    """End-of-plan review (2026-12-02): the clean-up runs from the windowed program, started in view. A hidden start would
+    hide its Retry/Cancel and "Kept:" boxes (Windows applies the start flag to the first window a program shows), and the
+    uninstaller would wait for a box nobody can see. The one flag is the wait: no ``runhidden``, no ``runminimized``."""
     entries = section_entries("UninstallRun")
     assert len(entries) == 1
     (entry,) = entries
-    assert 'Filename: "{app}\\transcriber.exe"' in entry and 'Parameters: "--cleanup"' in entry
+    assert 'Filename: "{app}\\TranscriberApp.exe"' in entry and 'Parameters: "--cleanup"' in entry
+    assert "transcriber.exe" not in entry.lower().replace("transcriberapp.exe", "")  # the console program deletes nothing
     flags = re.search(r'Flags: ([a-z ]+?);', entry).group(1).split()
-    assert {"runhidden", "waituntilterminated"} <= set(flags)
+    assert flags == ["waituntilterminated"]
     assert re.search(r'RunOnceId: "[A-Za-z]+"', entry)
 
 
@@ -439,30 +460,49 @@ def test_the_wave_stays_clear_of_the_words_and_the_buttons(installer_art, qapp):
             assert colour.red() - colour.blue() < 30, (x, y)  # no amber bar under the buttons
 
 
-def test_the_console_programs_entry_hands_cleanup_to_the_command_without_qt(tmp_path):
-    """``transcriber.exe --cleanup`` (what the uninstaller runs) starts at ``cli_entry.py``: it reaches ``cli.main`` with the
-    arguments as given and loads no Qt. ``cli.main`` is replaced here: the real cleanup is never run. The child is sealed
-    off too, so an entry that went straight to the clean-up could not reach the real key or working folder: it points at
-    a scratch folder, and the clean-up and every key call stop the child before doing anything."""
+def sealed_entry_run(tmp_path, entry: Path, program: str, *arguments: str) -> subprocess.CompletedProcess:
+    """Run an entry file the way its program starts it, in a child sealed off from the real key and working folder: it
+    points at a scratch folder, and the clean-up and every key call stop the child before doing anything. ``uninstall.main``
+    is replaced by a recorder, so the real clean-up never runs. It prints the exit code, what ``uninstall.main`` was given,
+    and whether Qt or the window's module was loaded."""
     code = ("import runpy, sys\n"
-            "from study_transcriber import cli, credential, uninstall\n"
+            "from study_transcriber import credential, uninstall\n"
             "def refuse(*args, **kwargs):\n"
             "    raise SystemExit('the real clean-up or key was reached')\n"
-            "uninstall.main = uninstall.cleanup = refuse\n"
+            "uninstall.cleanup = refuse\n"
             "credential.delete = credential.save = credential.load = credential.exists = refuse\n"
             "seen = []\n"
-            "cli.main = lambda argv: seen.append(argv) or 6\n"
-            f"sys.argv = ['transcriber.exe', '--cleanup']\n"
+            "uninstall.main = lambda argv: seen.append(argv) or 6\n"
+            f"sys.argv = [{program!r}, *{list(arguments)!r}]\n"
             "try:\n"
-            f"    runpy.run_path({str(PACKAGING / 'cli_entry.py')!r}, run_name='__main__')\n"
+            f"    runpy.run_path({str(entry)!r}, run_name='__main__')\n"
             "except SystemExit as ended:\n"
-            "    print(ended.code, seen, any(name.startswith('PySide6') for name in sys.modules))\n")
+            "    print(ended.code, seen, any(name.startswith('PySide6') for name in sys.modules), "
+            "'study_transcriber.app' in sys.modules)\n")
     sealed = {**os.environ, "STUDY_TRANSCRIBER_HOME": str(tmp_path / "home"), "TEMP": str(tmp_path),
               "TMP": str(tmp_path), "LOCALAPPDATA": str(tmp_path / "appdata")}
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                            timeout=60, env=sealed)
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                          timeout=60, env=sealed)
+
+
+def test_the_windowed_programs_entry_hands_cleanup_to_the_uninstall_before_any_window_or_qt(tmp_path):
+    """``TranscriberApp.exe --cleanup`` (what the uninstaller runs) starts at the package's ``__main__.py``: the clean-up is
+    handled first, with what follows the flag, and neither Qt nor the window's module is loaded."""
+    result = sealed_entry_run(tmp_path, PACKAGE / "__main__.py", "TranscriberApp.exe", "--cleanup")
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "6 [['--cleanup']] False"
+    assert result.stdout.strip() == "6 [[]] False False"
+    result = sealed_entry_run(tmp_path, PACKAGE / "__main__.py", "TranscriberApp.exe", "--cleanup", "extra")
+    assert result.stdout.strip() == "6 [['extra']] False False"  # the uninstall itself refuses anything after the flag
+
+
+def test_the_console_programs_entry_no_longer_cleans_up(tmp_path):
+    """Review finding F6: ``transcriber --cleanup`` typed in a terminal (the install folder is on the person's PATH) must
+    never delete the key, the settings, the line and the engine. The command refuses it in plain words, and never reaches
+    the clean-up."""
+    result = sealed_entry_run(tmp_path, PACKAGING / "cli_entry.py", "transcriber.exe", "--cleanup")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "2 [] False False"
+    assert "Installed apps" in result.stderr and "--cleanup" in result.stderr
 
 
 def test_the_build_script_stops_on_a_failed_step_and_checks_the_inno_version():

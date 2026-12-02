@@ -11,14 +11,12 @@ holds links back. The one start-up failure that does end the run is a process th
 program the tool starts could then outlive it.
 """
 
-import ctypes
 import dataclasses
 import os
 import shutil
 import threading
 import time
 from collections.abc import Callable
-from ctypes import wintypes
 from datetime import date
 from pathlib import Path
 
@@ -32,6 +30,7 @@ from study_transcriber.inbox import InboxChecks
 from study_transcriber.instance import InstanceServer, ask_first_to_show, server_name
 from study_transcriber.linestore import NewerFile, open_line
 from study_transcriber.lock import acquire, clear_command_mark, command_holds
+from study_transcriber.mutex import APP_MUTEX, create_mutex
 from study_transcriber.notices import Notice, Recheck, read_last_open, startup_notices
 from study_transcriber.proc import contain_self, open_outside
 from study_transcriber.proc import run as _run_program  # the engine's own check at a start (replaced in tests)
@@ -51,10 +50,8 @@ from study_transcriber.window import MainWindow
 from study_transcriber.worker import Context, worker_loop
 
 _TITLE = "Transcriber"
-# The name of the mutex the running app holds. The installer's AppMutex looks for it (``packaging/version_info.py
-# mutex`` reads it from here for the build), so setup and uninstall refuse while the app runs. Not the lock or the
-# pipe: those answer a second copy, this only has to exist.
-APP_MUTEX = "study-transcriber-running"
+# The mutex the running app holds is ``mutex.APP_MUTEX`` (the installer's AppMutex looks for it, and a running ``transcriber
+# run`` holds it too); it is made by ``mutex.create_mutex``, here under the names the app and its tests have always used.
 _held = None  # the mutex handle, kept for the life of the process (the system closes it when the process ends)
 _NO_CLEANUP = "Transcriber could not set up the clean-up of the programs it starts, so it did not open."
 _NOT_ANSWERING = "Transcriber is already running but isn't answering."
@@ -64,18 +61,6 @@ _COMMAND_FILING = "A transcriber command is filing links right now. Open Transcr
 _STARTED_WITH_PROBLEM ="Started with a problem; see the notice."
 _NEWER_LINE = "This line was saved by a newer Transcriber, so it was not opened."
 _NEWER_LINE_MORE = "Install the newer version, or move line.db out of the working folder to start with an empty line."
-
-
-def create_mutex(name: str) -> int | None:
-    """Create (or open, when a copy already made it) the named mutex and return its handle, or None when Windows
-    would not. Never raises: the mutex only lets the installer see that the app runs."""
-    try:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
-        kernel32.CreateMutexW.restype = wintypes.HANDLE
-        return kernel32.CreateMutexW(None, False, name) or None
-    except Exception:
-        return None
 
 
 def hold_mutex() -> None:

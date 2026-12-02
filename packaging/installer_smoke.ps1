@@ -235,12 +235,14 @@ function Test-Installed([string]$AtVersion) {
 function New-MadeUpState([string]$Transcripts) {
     New-Item -ItemType Directory -Path (Join-Path $Transcripts 'youtube') -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $Transcripts 'youtube\MU-a-made-up-note.md') -Value '# MU- made-up note' -Encoding utf8
-    foreach ($folder in 'runs\MU-run-1', 'engine\python', 'captions') {
+    # The run folder is named as the tool names its own (<link id>-<date>-<time>): the clean-up deletes in runs only by that
+    # name, so a name with MU- in it would stay (the made-up part is what is inside it).
+    foreach ($folder in 'runs\1-20261101-000000', 'engine\python', 'captions') {
         New-Item -ItemType Directory -Path (Join-Path $Work $folder) -Force | Out-Null
     }
     [IO.File]::WriteAllText((Join-Path $Work 'settings.env'), "TRANSCRIPTS_PATH=$Transcripts`n")
     Set-Content -LiteralPath (Join-Path $Work 'line.db') -Value 'MU-not-a-database' -Encoding ascii
-    Set-Content -LiteralPath (Join-Path $Work 'runs\MU-run-1\audio.mp3') -Value 'MU-not-audio' -Encoding ascii
+    Set-Content -LiteralPath (Join-Path $Work 'runs\1-20261101-000000\audio.mp3') -Value 'MU-not-audio' -Encoding ascii
     # The engine and captions carry the marker the engine setup and the captions store write (a plain file), so the
     # uninstall knows them as the tool's own.
     foreach ($marked in 'engine', 'captions') {
@@ -255,10 +257,11 @@ function New-MadeUpState([string]$Transcripts) {
 
 function Test-Key { return (Test-KeyListed (& cmdkey.exe "/list:$KeyTarget" | Out-String) $KeyTarget) }
 
-# The uninstaller (its copy in the temporary folder, _iu*), unins000.exe and the clean-up's transcriber.exe.
+# The uninstaller (its copy in the temporary folder, _iu*), unins000.exe and the clean-up's TranscriberApp.exe (the windowed
+# program the uninstaller starts in view; 'transcriber' is the console command, which nothing here should leave running).
 function Get-UninstallProcesses {
     return @(Get-Process -ErrorAction SilentlyContinue |
-        Where-Object { $_.ProcessName -like '_iu*' -or $_.ProcessName -like 'unins*' -or $_.ProcessName -eq 'transcriber' })
+        Where-Object { $_.ProcessName -like '_iu*' -or $_.ProcessName -like 'unins*' -or $_.ProcessName -eq 'TranscriberApp' -or $_.ProcessName -eq 'transcriber' })
 }
 
 function Invoke-Uninstall {
@@ -268,7 +271,8 @@ function Invoke-Uninstall {
     $program = $command.Trim().Trim('"')
     Report 'the entry names its uninstaller' (Test-Path -LiteralPath $program -PathType Leaf) $program
     # Inno's uninstaller starts a copy of itself from the temporary folder and ends at once, so the wait is on what it
-    # removes, with a limit: a box nobody can see (the clean-up's, under runhidden) would hold it until then.
+    # removes, with a limit: a box that is never answered (the clean-up's) would hold it until then. The clean-up is started
+    # in view, never hidden, so a person would see and answer it (no box shows here: nothing is kept or running).
     $null = Start-Process -FilePath $program -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
     $done = Wait-Until { -not (Test-Path -LiteralPath $Entry) -and -not (Test-Path -LiteralPath $App) -and
         @(Get-UninstallProcesses).Count -eq 0 } $UninstallSeconds
@@ -300,6 +304,15 @@ try {
     } else {
         Report 'the smoke folder holds one made-up note' $false "found $($note.Count)"
     }
+
+    # The uninstaller's clean-up is the windowed program's own route (TranscriberApp.exe --cleanup). With a word after the flag
+    # the clean-up refuses before it touches anything and ends with exit 1; if the route were missing the program would open
+    # its window instead and the wait would run out. Nothing is cleaned up here.
+    $route = Start-Process -FilePath (Join-Path $App 'TranscriberApp.exe') -ArgumentList '--cleanup', 'MU-refused' -PassThru
+    $null = $route.Handle  # so the exit code can still be read once it has ended
+    $routed = $route.WaitForExit(60000)
+    if (-not $routed) { try { $route.Kill() } catch { } }
+    Report 'TranscriberApp.exe --cleanup is the clean-up (a word after it is refused, exit 1)' ($routed -and $route.ExitCode -eq 1) $(if ($routed) { "exit code $($route.ExitCode)" } else { 'still running after 60 s' })
 
     New-MadeUpState $Transcripts
     $stray = Join-Path $App '_internal\MU-stale-from-the-old-build.txt'

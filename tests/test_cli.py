@@ -52,6 +52,7 @@ B = "https://www.youtube.com/v/two"
 FILED = "Filed: A talk (YouTube)"
 NOT_A_LINK = "That isn't a link or a video file."
 ADDED = "Added as number {}. Its title shows once the download starts."
+REAL_HOLD_MUTEX = cli._hold_mutex  # conftest's autouse fixture replaces the module's own with a no-op for every test
 
 
 class Ran(NamedTuple):
@@ -1023,6 +1024,86 @@ def test_run_marks_the_lock_as_a_commands_while_it_works_and_clears_it_after(cmd
     held = acquire(install.home)
     assert held is not None
     held.release()
+
+
+def named_mutex_exists(name: str) -> bool:
+    """Whether a mutex of that name exists, looked up without making it (the way Inno's ``AppMutex`` looks)."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.OpenMutexW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenMutexW(0x00100000, False, name)  # SYNCHRONIZE
+    if handle:
+        kernel32.CloseHandle(handle)
+    return bool(handle)
+
+
+def test_run_holds_the_apps_mutex_while_it_works_so_the_installer_refuses_an_upgrade_underneath_it(cmd, install, monkeypatch):
+    """End-of-plan review, F2: Inno's ``AppMutex`` saw only the window. A running ``transcriber run`` holds the same mutex
+    for as long as it works (a made-up name stands in for the real one, so a test run never stops an install here), and lets
+    it go when it ends, however it ends."""
+    from study_transcriber import mutex
+
+    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    monkeypatch.setattr(mutex, "APP_MUTEX", name)
+    monkeypatch.setattr(cli, "_hold_mutex", REAL_HOLD_MUTEX)
+    seen: list[bool] = []
+    real = cli.worker_loop
+
+    def watching(ctx, finished, **kwargs):
+        seen.append(named_mutex_exists(name))
+        return real(ctx, finished, **kwargs)
+
+    monkeypatch.setattr(cli, "worker_loop", watching)
+    assert not named_mutex_exists(name)
+    assert cmd("run", A).code == 0
+    assert seen == [True] and not named_mutex_exists(name)
+    monkeypatch.setattr(cli, "worker_loop", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+    assert cmd("run", B).code == 1 and not named_mutex_exists(name)  # an ended run lets go of it too
+
+
+def test_run_refused_for_a_window_never_holds_the_mutex(cmd, install, monkeypatch):
+    from study_transcriber import mutex
+
+    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    monkeypatch.setattr(mutex, "APP_MUTEX", name)
+    monkeypatch.setattr(cli, "_hold_mutex", lambda: pytest.fail("the mutex was taken for a run that was refused"))
+    held = acquire(install.home)  # a window
+    try:
+        assert cmd("run", A).code == 3
+    finally:
+        held.release()
+    assert not named_mutex_exists(name)
+
+
+def test_the_commands_mutex_is_the_one_the_window_holds_and_the_installer_looks_for(monkeypatch):
+    """One name, not two: the command's hold reads the same constant the window and the build do (``mutex.APP_MUTEX``)."""
+    from study_transcriber import app, mutex
+
+    assert app.APP_MUTEX == mutex.APP_MUTEX and app.create_mutex is mutex.create_mutex
+    made: list[str] = []
+    monkeypatch.setattr(mutex, "create_mutex", lambda name: made.append(name) or 99)
+    assert REAL_HOLD_MUTEX() == 99 and made == [mutex.APP_MUTEX]
+
+
+def test_the_windows_own_hold_and_the_commands_do_not_block_each_other(monkeypatch):
+    """Creating a mutex that exists opens it (Windows answers "already exists", and still gives a handle), so a window that
+    starts while a command holds the name, or a command that does after the window, still gets its own handle."""
+    from study_transcriber import mutex
+
+    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    first, second = mutex.create_mutex(name), mutex.create_mutex(name)
+    try:
+        assert first and second
+    finally:
+        mutex.close_mutex(second)
+        assert named_mutex_exists(name)  # the first holder still keeps it
+        mutex.close_mutex(first)
+    assert not named_mutex_exists(name)
+    mutex.close_mutex(None)  # nothing to let go of: no error
 
 
 def test_run_refused_for_a_window_leaves_no_mark_and_does_not_touch_a_windows_lock(cmd, install):
