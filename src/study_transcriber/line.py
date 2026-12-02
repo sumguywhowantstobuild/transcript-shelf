@@ -92,7 +92,8 @@ class Line(Protocol):
     def next(self, only: int | None = None) -> Item | None: ...
     def set_step(self, id: int, step: str) -> None: ...
     def set_info(self, id: int, title: str, platform: str) -> None: ...
-    def done(self, id: int, filed: FiledNote | None = None) -> None: ...  # the filed row goes in with it
+    # The filed row goes in with it; returns the run folder the row records (None when none), read in the same step.
+    def done(self, id: int, filed: FiledNote | None = None) -> str | None: ...
     # ``failure`` and ``device`` replace what the last failure recorded (both "" for any failure that is not the engine's).
     def fail(self, id: int, step: str, message: str, failure: str = "", device: str = "") -> None: ...
     def set_run_dir(self, id: int, path: str) -> None: ...
@@ -170,12 +171,13 @@ class MemoryLine:
             if id in self._items:
                 self._items[id] = replace(self._items[id], title=title, platform=platform)
 
-    def done(self, id: int, filed: FiledNote | None = None) -> None:
+    def done(self, id: int, filed: FiledNote | None = None) -> str | None:
         with self._lock:
-            del self._items[id]
+            item = self._items.pop(id)
             self._done += 1
             if filed is not None:
                 self._filed.append(filed)
+            return item.run_dir
 
     def fail(self, id: int, step: str, message: str, failure: str = "", device: str = "") -> None:
         self._update(id, state=FAILED, step=step, message=message, failure=failure, attempted_device=device)

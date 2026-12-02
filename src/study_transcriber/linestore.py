@@ -26,6 +26,7 @@ damage; a locked or busy file is never moved.
 
 import contextlib
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -327,15 +328,18 @@ class LineStore:
         with self._write() as c:
             c.execute("UPDATE links SET title = ?, platform = ? WHERE id = ?", (title, platform, id))
 
-    def done(self, id: int, filed: FiledNote | None = None) -> None:
-        """The link is finished; the filed row goes in with it, in the same transaction."""
+    def done(self, id: int, filed: FiledNote | None = None) -> str | None:
+        """The link is finished; the filed row goes in with it, in the same transaction. Returns the run folder the row records
+        (None when it records none), read in that transaction, so the caller removes the folder of this very row."""
         with self._write() as c:
+            row = c.execute("SELECT run_dir FROM links WHERE id = ?", (id,)).fetchone()
             c.execute("UPDATE links SET state = ? WHERE id = ?", (DONE, id))
             if filed is not None:
                 c.execute("INSERT INTO filed (rel, title, platform, tags, filed_at, folder, filing_id, captions) "
                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                           (filed.rel, filed.title, filed.platform, json.dumps(list(filed.tags)), filed.filed_at,
                            filed.folder, filed.filing_id, filed.captions))
+            return row[0] if row else None
 
     def fail(self, id: int, step: str, message: str, failure: str = "", device: str = "") -> None:
         """The failure is stored with its kind and the device it ran on, in the same statement; each new one replaces them."""
@@ -420,6 +424,22 @@ class LineStore:
         finally:
             c.execute("COMMIT")
         return Snapshot(done, Item(*row) if row else None, waiting, failed)
+
+    def run_dirs_to_keep(self) -> set[Path]:
+        """The run folders the sweep at start must leave alone, read in one statement (so one snapshot): those of every link
+        waiting, in progress or failed (an interrupted link of any age included: it carries on or waits for the person), and
+        of a done link whose filed row has no captions result yet (``captions`` NULL: the folder is still the only copy of
+        what the result will be made from). A row with no recorded folder adds nothing."""
+        rows = self._conn().execute(
+            "SELECT run_dir, audio FROM links WHERE state IN (?, ?, ?) "
+            "UNION SELECT links.run_dir, NULL FROM links JOIN filed ON filed.filing_id = links.id "
+            "WHERE links.state = ? AND filed.captions IS NULL",
+            (WAITING, IN_PROGRESS, FAILED, DONE)).fetchall()
+        keep = {Path(run_dir) for run_dir, _ in rows if run_dir}
+        # A link with a saved download or file copy but no recorded folder is run again from the audio's own folder (the
+        # worker's fallback, ``audio.parent``), so that folder is the one in use.
+        keep.update(Path(audio).parent for _, audio in rows if audio)
+        return keep
 
     # -- the filed list and the meta values --------------------------------------
 
@@ -527,10 +547,16 @@ def open_line(path: Path, timeout: float = _TIMEOUT_SECONDS,
     return store, message
 
 
+DAMAGED_STAMP = "%Y%m%d-%H%M%S"
+# The names ``_move_aside`` makes, whole (the uninstall deletes these by name and nothing that merely looks like them):
+# ``line.db.damaged-<stamp>`` and its ``-wal`` and ``-shm``.
+DAMAGED_NAME = re.compile(r"line\.db\.damaged-[0-9]{8}-[0-9]{6}(?:-wal|-shm)?", re.ASCII)
+
+
 def _move_aside(path: Path) -> Path:
     """Rename line.db to line.db.damaged-<YYYYMMDD-HHMMSS>; -wal and -shm follow under the same name,
     so the old trio stays a database SQLite can still open. Nothing is overwritten."""
-    aside = path.with_name(f"{path.name}.damaged-{datetime.now():%Y%m%d-%H%M%S}")
+    aside = path.with_name(f"{path.name}.damaged-{datetime.now():{DAMAGED_STAMP}}")
     path.rename(aside)
     for suffix in ("-wal", "-shm"):
         side = Path(f"{path}{suffix}")

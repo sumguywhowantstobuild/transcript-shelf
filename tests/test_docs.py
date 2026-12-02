@@ -1,0 +1,222 @@
+"""The guides stay honest: every test name written in the docs is a real test, every setting name is one the tool reads, and
+every relative link and #anchor between the docs resolves (the phone page's guide buttons included). Each check counts what
+it found and fails on zero, and a made-up name or a wrong anchor is shown to be caught."""
+
+import re
+from pathlib import Path
+
+import pytest
+
+from study_transcriber import phone_screen
+from study_transcriber.settings import NAMES
+
+ROOT = Path(__file__).resolve().parent.parent
+TESTS = Path(__file__).resolve().parent
+DOCS = [ROOT / "README.md", ROOT / "CHANGELOG.md", *sorted((ROOT / "docs").glob("*.md"))]
+TEST_NAME = re.compile(r"`(test_[A-Za-z0-9_]+)`")
+SETTING_LIKE = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
+LINK = re.compile(r"\]\(([^)\s]+)\)")
+FENCE = re.compile(r"^\s*(```|~~~)")
+OTHER_ENVIRONMENT_NAMES: set[str] = set()  # names the docs may write that are not settings (none yet)
+
+
+def real_test_names() -> set[str]:
+    names: set[str] = set()
+    for path in TESTS.glob("test_*.py"):
+        names.update(re.findall(r"^\s*(?:async )?def (test_\w+)\(", path.read_text(encoding="utf-8"), re.MULTILINE))
+    return names
+
+
+def written_test_names(text: str) -> list[str]:
+    return TEST_NAME.findall(text)
+
+
+def setting_names_in(text: str) -> list[str]:
+    return SETTING_LIKE.findall(re.sub(r"```.*?```", "", text, flags=re.DOTALL))
+
+
+def slug(heading: str) -> str:
+    """GitHub's anchor for a heading: lower case, punctuation dropped, spaces to hyphens."""
+    text = re.sub(r"[^a-z0-9 _-]", "", heading.strip().lower().replace("`", ""))
+    return text.replace(" ", "-")
+
+
+def anchors_of(text: str) -> set[str]:
+    found, fenced = set(), False
+    for line in text.splitlines():
+        if FENCE.match(line):
+            fenced = not fenced
+        elif not fenced and (heading := re.match(r"#{1,6} +(.+?)\s*#*$", line)):
+            found.add(slug(heading.group(1)))
+    return found
+
+
+def broken_links(source: Path, text: str) -> tuple[int, list[str]]:
+    """How many relative links ``text`` holds, and which of them do not resolve (a file, a folder, or a heading)."""
+    count, broken = 0, []
+    for target in LINK.findall(text):
+        if re.match(r"[a-z][a-z0-9+.-]*:", target, re.IGNORECASE):
+            continue  # an outside address
+        count += 1
+        path, _, anchor = target.partition("#")
+        file = (source.parent / path) if path else source
+        if not file.exists():
+            broken.append(target)
+        elif anchor and (not file.is_file() or anchor not in anchors_of(file.read_text(encoding="utf-8"))):
+            broken.append(target)
+    return count, broken
+
+
+# ---- the checks themselves, shown to fire --------------------------------------------------------------------------------
+
+def test_a_made_up_test_name_is_caught_and_a_real_one_is_not():
+    real = real_test_names()
+    assert real, "the scan found no tests at all"
+    assert "test_made_up_name_that_does_not_exist" not in real
+    assert "test_a_made_up_test_name_is_caught_and_a_real_one_is_not" in real
+    assert written_test_names("see `test_made_up_name_that_does_not_exist` and `test_x`") == [
+        "test_made_up_name_that_does_not_exist", "test_x"]
+
+
+def test_the_real_checks_fail_when_they_find_nothing():
+    """Each of the three checks the docs tests run is run here on an empty input (and on text with none of what it looks
+    for): it must raise, not pass."""
+    real = real_test_names()
+    for empty in ({}, {"A.md": ""}, {"A.md": "no names, settings or links here"}):
+        with pytest.raises(AssertionError, match="no test names"):
+            unknown_test_names(empty, real)
+        with pytest.raises(AssertionError, match="no setting names"):
+            unknown_setting_names(empty)
+        with pytest.raises(AssertionError, match="too few links"):
+            broken_links_in({ROOT / "README.md": text for text in empty.values()}, minimum=1)
+    assert unknown_test_names({"A.md": "`test_made_up_name_that_does_not_exist`"}, real) == {
+        "test_made_up_name_that_does_not_exist": "A.md"}
+    assert unknown_setting_names({"A.md": "`TRANSCRIPT_PATH`"}) == ["TRANSCRIPT_PATH"]
+
+
+def test_a_misspelt_setting_and_a_wrong_anchor_are_caught(tmp_path):
+    assert [n for n in setting_names_in("`TRANSCRIPT_PATH` and `TRANSCRIPTS_PATH`") if n not in NAMES] == ["TRANSCRIPT_PATH"]
+    page = tmp_path / "a.md"
+    page.write_text("# Real heading\n\n```\n# not a heading\n```\n", encoding="utf-8")
+    count, broken = broken_links(page, "[x](#real-heading) [y](#nope) [z](missing.md) [w](https://example.invalid/)")
+    assert (count, broken) == (3, ["#nope", "missing.md"])
+    assert slug("Making the phone key") == "making-the-phone-key" and "not-a-heading" not in anchors_of(page.read_text("utf-8"))
+
+
+# ---- the docs ---------------------------------------------------------------------------------------------------------
+
+def read_docs() -> dict[str, str]:
+    return {path.name: path.read_text(encoding="utf-8") for path in DOCS}
+
+
+def unknown_test_names(docs: dict[str, str], real: set[str]) -> dict[str, str]:
+    """The test names the docs write that no test file defines (name to the doc that holds it). Fails on finding none."""
+    written: dict[str, str] = {}
+    for name, text in docs.items():
+        for test in written_test_names(text):
+            written.setdefault(test, name)
+    assert written, "no test names found in the docs"
+    return {test: name for test, name in written.items() if test not in real}
+
+
+def unknown_setting_names(docs: dict[str, str]) -> list[str]:
+    """The setting-like names the docs write that the tool does not read. Fails on finding none."""
+    found = {name for text in docs.values() for name in setting_names_in(text)}
+    assert found, "no setting names found in the docs"
+    return sorted(found - set(NAMES) - OTHER_ENVIRONMENT_NAMES)
+
+
+def broken_links_in(docs: dict[Path, str], minimum: int) -> dict[str, list[str]]:
+    """The relative links and anchors that do not resolve (document to its bad links). Fails on finding too few links."""
+    total, broken = 0, {}
+    for path, text in docs.items():
+        count, bad = broken_links(path, text)
+        total += count
+        if bad:
+            broken[path.name] = bad
+    assert total >= minimum, "too few links found in the docs"
+    return broken
+
+
+def test_every_test_name_in_the_guides_is_a_test_that_exists():
+    docs = read_docs()
+    assert len(written_test_names(docs["TESTING.md"])) > 20  # the table is there
+    assert unknown_test_names(docs, real_test_names()) == {}
+
+
+def test_every_setting_name_in_the_guides_is_one_the_tool_reads():
+    assert unknown_setting_names(read_docs()) == []
+
+
+PIP_INSTALL = re.compile(r"pip install ([^`]*)")
+
+
+def hashed_installs(docs: dict[str, str]) -> list[tuple[str, str]]:
+    """Every ``pip install ... -r <file>`` the guides give (doc, the command's words), with line breaks made into spaces so a
+    command wrapped over two lines is read whole. Fails on finding none."""
+    found = [(name, match.group(1)) for name, text in docs.items()
+             for match in PIP_INSTALL.finditer(" ".join(text.split())) if " -r " in f" {match.group(1)}"]
+    assert found, "no pip install commands found in the docs"
+    return found
+
+
+def installs_without_the_binary_only_flag(docs: dict[str, str]) -> list[str]:
+    return [f"{name}: pip install {words}" for name, words in hashed_installs(docs)
+            if "--only-binary=:all:" not in words or "--require-hashes" not in words]
+
+
+def test_every_pinned_install_the_guides_give_is_hashed_and_binary_only():
+    """The Global Constraints: every pinned file is installed with ``--require-hashes --only-binary=:all:`` (a source build
+    would run a package's own code on the person's machine). Reviewer 2's finding 5: TESTING.md's command had dropped it."""
+    docs = read_docs()
+    assert len(hashed_installs(docs)) >= 3 and {name for name, _ in hashed_installs(docs)} >= {"README.md", "SETUP.md", "TESTING.md"}
+    assert installs_without_the_binary_only_flag(docs) == []
+
+
+def test_the_install_check_fails_when_it_finds_no_install_command():
+    with pytest.raises(AssertionError, match="no pip install commands"):
+        hashed_installs({"X.md": "Nothing here installs anything. `pip install -e . --no-deps` has no -r file."})
+
+
+def test_a_pinned_install_without_the_flag_is_caught():
+    assert installs_without_the_binary_only_flag({"X.md": "`pip install --require-hashes -r requirements-dev.txt`"}) == [
+        "X.md: pip install --require-hashes -r requirements-dev.txt"]
+    assert installs_without_the_binary_only_flag({"X.md": "`pip install\n--require-hashes --only-binary=:all: -r a.txt`"}) == []
+
+
+def test_the_guides_say_the_installer_also_refuses_while_a_run_is_working():
+    """End-of-plan review, F2: a running ``transcriber run`` holds the app's mutex like the window, so the installer refuses
+    underneath it too. SETUP.md and UPKEEP.md each say so where they say the installer refuses, and say a quick ``add``
+    does not hold it."""
+    for name in ("SETUP.md", "UPKEEP.md"):
+        text = " ".join((ROOT / "docs" / name).read_text(encoding="utf-8").split())
+        sentences = [s for s in re.split(r"(?<=\.)\s", text) if "installer refuses" in s]
+        assert sentences, name
+        assert any("transcriber run" in s for s in sentences), (name, sentences)
+        assert any("transcriber add" in s for s in sentences), (name, sentences)
+
+
+def test_setup_describes_the_kept_captions_as_the_code_does():
+    """Review finding F4 (worker.py's ``_keep_captions``): the short lines are made when the note is filed; when they fail their
+    check, the engine's long captions (about 30 seconds each) are kept instead, saved under their own label. The guide must
+    not say the button makes the short lines from the captions."""
+    text = " ".join((ROOT / "docs" / "SETUP.md").read_text(encoding="utf-8").split())
+    section = text.partition("## Where subtitles live")[2].partition(" ## ")[0]  # (the next heading, once lines are joined)
+    assert section, "the section was not found"
+    assert "makes short lines" not in section
+    for needed in ("short lines", "when the note is filed", "fail", "long captions", "about 30 seconds", "Save long captions"):
+        assert needed in section, needed
+
+
+def test_every_relative_link_and_anchor_between_the_docs_resolves():
+    assert broken_links_in({path: path.read_text(encoding="utf-8") for path in DOCS}, minimum=11) == {}
+
+
+def test_the_phone_pages_guide_buttons_land_on_sections_that_exist():
+    """The page opens ``GUIDE_ADDRESS#<section>`` for four sections; each must be a heading in the file the address names."""
+    name = phone_screen.GUIDE_ADDRESS.rsplit("/", 1)[1]
+    guide = ROOT / "docs" / name
+    assert guide.is_file() and name == "PHONE.md"
+    anchors = anchors_of(guide.read_text(encoding="utf-8"))
+    assert len(phone_screen.GUIDE_SECTIONS) == 4
+    assert [s for s in phone_screen.GUIDE_SECTIONS if s not in anchors] == []

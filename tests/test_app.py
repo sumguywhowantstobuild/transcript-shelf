@@ -7,6 +7,7 @@ import runpy
 import subprocess
 import sys
 import threading
+import time
 import types
 import uuid
 from datetime import date
@@ -1046,6 +1047,96 @@ def test_a_link_stopped_twice_goes_to_needs_you_and_is_not_carried_on(start, qap
     assert waiting(tmp_path) == []
 
 
+def old_run_folder(home: Path, name: str, days: float = 30) -> Path:
+    """A run folder (with a file in it) last changed ``days`` ago."""
+    folder = home / "runs" / name
+    folder.mkdir(parents=True)
+    (folder / "audio.mp3").write_bytes(b"sound")
+    stamp = time.time() - days * 24 * 60 * 60
+    os.utime(folder, (stamp, stamp))
+    return folder
+
+
+def test_old_run_folders_nobody_needs_are_swept_at_start(start, qapp, tmp_path):
+    unreferenced = old_run_folder(tmp_path, "9-20261101-100000")
+    waiting, failed = old_run_folder(tmp_path, "1-20261101-100000"), old_run_folder(tmp_path, "2-20261101-100000")
+    recent = old_run_folder(tmp_path, "8-20261101-100000", days=2)
+    unrelated = old_run_folder(tmp_path, "my-notes")  # not a name the tool makes: never swept, whatever its age
+    saved, _ = open_line(tmp_path / "line.db")
+    saved.add("https://made-up.invalid/1", "")
+    saved.add("https://made-up.invalid/2", "")
+    saved.set_run_dir(1, str(waiting))
+    saved.set_run_dir(2, str(failed))
+    saved.next(only=2)
+    saved.fail(2, "transcribe", "made-up failure")
+    saved.close()
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert not unreferenced.exists()
+    assert (waiting / "audio.mp3").is_file() and (failed / "audio.mp3").is_file() and (recent / "audio.mp3").is_file()
+    assert (unrelated / "audio.mp3").is_file()
+
+
+def test_the_sweep_runs_after_recover_and_before_the_worker_can_take_a_link(start, qapp, monkeypatch, tmp_path):
+    from study_transcriber.linestore import LineStore
+
+    order, calls = [], []
+    real_recover = LineStore.recover
+
+    def recover(self):
+        order.append("recover")
+        return real_recover(self)
+
+    def sweep(runs, keep, now, *args, **kwargs):
+        order.append("sweep")
+        calls.append((runs, keep, now))
+        return []
+
+    monkeypatch.setattr(LineStore, "recover", recover)
+    monkeypatch.setattr(app, "sweep", sweep)
+    monkeypatch.setattr(app, "worker_loop", lambda ctx, finished: order.append("worker") or start.worker_started.set())
+    before = time.time()
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert order == ["recover", "sweep", "worker"]
+    ((runs, keep, now),) = calls
+    assert runs == tmp_path / "runs" and keep == set() and before <= now <= time.time()
+
+
+@pytest.mark.parametrize("fault", [OSError("no access"), RuntimeError("a bug")])
+def test_a_sweep_that_fails_never_stops_the_app_from_starting(start, qapp, monkeypatch, tmp_path, fault):
+    old = old_run_folder(tmp_path, "9-20261101-100000")
+
+    def broken(*args, **kwargs):
+        raise fault
+
+    monkeypatch.setattr(app, "sweep", broken)
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert start.window.shown is True and (old / "audio.mp3").is_file()
+
+
+def test_nothing_is_swept_when_the_line_cannot_say_what_to_keep(start, qapp, monkeypatch, tmp_path):
+    from study_transcriber.linestore import LineStore
+
+    old = old_run_folder(tmp_path, "9-20261101-100000")
+
+    def unreadable(self):
+        raise RuntimeError("the line could not be read")
+
+    monkeypatch.setattr(LineStore, "run_dirs_to_keep", unreadable)
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert (old / "audio.mp3").is_file()  # no list of what to keep, so nothing is judged old
+
+
+def test_a_start_with_a_damaged_line_sweeps_nothing(start, qapp, tmp_path):
+    """A line that could not be read is replaced by an empty one, which would say that no run folder is needed: the folders hold
+    the audio of the links the old line had, so this start leaves every one of them."""
+    old = old_run_folder(tmp_path, "9-20261101-100000")
+    (tmp_path / "line.db").write_bytes(b"this is not a database " * 200)
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    assert any(path.name.startswith("line.db.damaged-") for path in tmp_path.iterdir())  # the damage was found and said
+    assert any("could not be read" in notice.text for notice in start.window.notices)
+    assert (old / "audio.mp3").is_file()
+
+
 def test_carrying_on_is_not_said_while_a_problem_holds_the_link_back(start, qapp, monkeypatch, tmp_path):
     stop_the_saved_link(tmp_path, 1)
     monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport(["FFmpeg is not installed."], []))
@@ -1449,6 +1540,8 @@ def test_the_setup_screen_is_made_with_the_gate_the_fresh_settings_and_the_runni
     window.kwargs["setup_screen"](**hooks)
     first, second = made
     assert (first["read_only_mode"], second["read_only_mode"]) == (False, True)
+    assert (first["first_open"], second["first_open"]) == (True, False)  # only the first screen of a run, while not done
+    assert {"active_folder", "confirm_push", "github"}.isdisjoint(first)  # (the backup left setup)
     assert first["home"] == tmp_path and first["line"] is window.line and first["steps"] is start.steps
     assert first["recheck"] is hooks["recheck"] and first["add_link"] is hooks["add_link"]
     screen = window.kwargs["settings_screen"]()
@@ -1459,6 +1552,39 @@ def test_the_setup_screen_is_made_with_the_gate_the_fresh_settings_and_the_runni
     (tmp_path / "settings.env").write_text("NOT_A_NAME=1\n", encoding="utf-8")
     assert first["settings_of"]() is None
     assert first["on_saved"] == window.kwargs["on_saved"]  # both are the running app's ``_Checks.apply_saved``
+
+
+def test_only_the_first_screen_made_in_a_run_while_setup_is_not_done_plays_the_first_open(start, qapp, monkeypatch):
+    made: list[dict] = []
+
+    class Recording:
+        def __init__(self, home, line, settings_of, gate, **kwargs):
+            made.append(kwargs)
+
+    monkeypatch.setattr(app, "SetupScreen", Recording)
+    assert run(qapp) == 0
+    window = start.window
+    hooks = dict(recheck=lambda: None, add_link=lambda text: ("", None), open_phone=lambda: None, open_note=lambda rel: None)
+    for _ in range(3):  # the factory is shared with the read-only reopen: each call is another screen
+        window.kwargs["setup_screen"](**hooks)
+    assert [each["first_open"] for each in made] == [True, False, False]
+
+
+def test_a_screen_made_after_setup_is_done_never_plays_the_first_open(start, qapp, monkeypatch):
+    made: list[dict] = []
+
+    class Recording:
+        def __init__(self, home, line, settings_of, gate, **kwargs):
+            made.append(kwargs)
+
+    monkeypatch.setattr(app, "SetupScreen", Recording)
+    assert run(qapp) == 0
+    window = start.window
+    window.line.meta_set("setup_done", "1")  # setup was finished earlier: this is the reopen from Settings
+    hooks = dict(recheck=lambda: None, add_link=lambda text: ("", None), open_phone=lambda: None, open_note=lambda rel: None)
+    window.kwargs["setup_screen"](**hooks)
+    window.kwargs["setup_screen"](**hooks)
+    assert [(each["read_only_mode"], each["first_open"]) for each in made] == [(True, False), (True, False)]
 
 
 def test_settings_screens_are_given_the_gate_and_the_logic_half(start, qapp, tmp_path):

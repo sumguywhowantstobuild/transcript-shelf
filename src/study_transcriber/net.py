@@ -9,7 +9,6 @@ allow-list), never follows a redirect, sends the key only in ``Authorization`` a
 """
 
 import http.client
-import importlib.metadata
 import json
 import re
 import ssl
@@ -19,6 +18,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from study_transcriber import _version
 
 TIMEOUT_SECONDS = 20  # the socket timeout: for a download it applies to each read, not to the whole file
 _CHUNK = 1024 * 1024
@@ -49,11 +50,9 @@ class NetError(Exception):
 
 
 def _user_agent() -> str:
-    try:
-        version = importlib.metadata.version("study-transcriber")
-    except importlib.metadata.PackageNotFoundError:
-        version = "unknown"
-    return f"study-transcriber/{version}"
+    """``study-transcriber/<version>``, the version from ``_version.py`` (the one place it lives: the installer and the window
+    read it there too). Not from the package's metadata, which the installed app's bundle does not carry."""
+    return f"study-transcriber/{_version.__version__}"
 
 
 USER_AGENT = _user_agent()

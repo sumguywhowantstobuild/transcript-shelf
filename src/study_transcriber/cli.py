@@ -11,6 +11,14 @@
 * ``transcriber check <rel> [--root <folder>]`` runs the note checker for sessions. The root is the folder with the marker
   file, found by walking up from the current folder, in either mode; ``rel`` must be a note path (``note_path``).
 
+``transcriber --cleanup`` does nothing but say where to uninstall (end-of-plan review, 2026-12-02): the clean-up that removes the
+key, the settings, the line and the engine is the uninstaller's own call, ``TranscriberApp.exe --cleanup`` (``__main__.py``),
+which has no console and is started in view so its boxes can be seen. The install folder is on the person's ``PATH``, so a
+typed or scripted ``transcriber --cleanup`` must never delete anything; this module does not even import the clean-up.
+
+While ``transcriber run`` works it holds the app's named mutex (``mutex.APP_MUTEX``), as the window does, so Inno Setup refuses
+an upgrade or an uninstall underneath it. ``add`` and ``check`` are quick, hold no lock and do not hold it.
+
 Exit codes: 0 all added or filed (already filed counts), 1 a link failed (``run``), 2 some input was not a link or a list
 could not be used (the rest still goes through), 3 it cannot start now (the window is open, setup is not finished, something
 is missing at start). What is printed is plain words: answers on standard output, one line for each entry; reasons and errors
@@ -35,6 +43,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from study_transcriber import mutex
 from study_transcriber import setup_steps as steps
 from study_transcriber.checker import check_file
 from study_transcriber.line import WAITING, Item, MemoryLine
@@ -79,6 +88,8 @@ NO_ROOT = "No transcripts folder was found here. Run this inside it, or give --r
 NOT_A_NOTE = "{rel} is not a note path in the transcripts folder (it must be <platform>/<name>.md)."
 STOPPED = "Stopped."
 UNEXPECTED = "Something unexpected went wrong ({kind})."
+NO_CLEANUP_HERE = ("--cleanup is not a command, so nothing was cleaned up. To remove Transcriber and what it keeps, uninstall "
+                   "it from Windows Settings, Installed apps.")
 
 
 class _CantStart(Exception):
@@ -361,6 +372,11 @@ def _open_line(home: Path, env: Mapping[str, str]) -> LineStore:
         raise _CantStart(LINE_BUSY) from None
 
 
+def _hold_mutex():
+    """The app's named mutex, held while a run works (see the module text); the handle, or None when Windows would not make it."""
+    return mutex.create_mutex(mutex.APP_MUTEX)
+
+
 def _join_the_job() -> None:
     """Contain this process before anything can start a program (a check of the folder asks git): what it starts dies with it."""
     try:
@@ -472,6 +488,7 @@ def _run_command(args: argparse.Namespace, env: Mapping[str, str], which, tools:
         raise _CantStart(WORKING_FOLDER) from None
     if lock is None:
         raise _CantStart(WINDOW_OPEN)
+    held = _hold_mutex()  # for as long as the run works: Inno's AppMutex then refuses an upgrade or uninstall underneath it
     try:
         try:
             mark_command(home)  # a window opened meanwhile is told a command is filing, not that Transcriber is stuck
@@ -479,8 +496,11 @@ def _run_command(args: argparse.Namespace, env: Mapping[str, str], which, tools:
             raise _CantStart(WORKING_FOLDER) from None
         return _run_locked(answers, home, env, which, tools, git)
     finally:
-        clear_command_mark(home)
-        lock.release()
+        try:
+            clear_command_mark(home)
+            lock.release()
+        finally:
+            mutex.close_mutex(held)  # last: until here the run counts as working
 
 
 def _run_locked(answers: list[_Answer], home: Path, env: Mapping[str, str], which, tools: Tools | None, git) -> int:
@@ -611,9 +631,13 @@ def main(argv: list[str] | None = None, *, env: Mapping[str, str] | None = None,
     here). ``env`` (default the process's own), ``which``, ``tools`` and ``git`` are replaced in tests."""
     _use_utf8()
     env = os.environ if env is None else env
+    words = list(sys.argv[1:] if argv is None else argv)
+    if words[:1] == ["--cleanup"]:  # no longer a command (the uninstaller runs TranscriberApp.exe --cleanup): said, never done
+        _complain(NO_CLEANUP_HERE)
+        return EXIT_BAD_INPUT
     parser = _parser()
     try:
-        args = parser.parse_args(_normalise(list(sys.argv[1:] if argv is None else argv)))
+        args = parser.parse_args(_normalise(words))
         if args.command == "add" and bool(args.file) == bool(args.words):
             parser.error("give a link (with its tags), or --file <list>, not both" if args.file else
                          "give a link (with its tags), or --file <list>")

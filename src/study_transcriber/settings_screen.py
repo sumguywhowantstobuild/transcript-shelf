@@ -14,7 +14,8 @@ after GitHub answered 200. It is in no file, log, label, message or tooltip.
 The theme is applied at Save without a restart. So are the words and the backup address: Save tells the running worker
 (``on_saved``), which uses the words for the next link it starts and checks a new backup address in the background before
 it sends anything to it (a cleared one stops the backup at once). The transcripts folder, the inbox and the expiry date
-are used the next time Transcriber opens.
+are used the next time Transcriber opens. So is a new backup address while the saved folder is not the one the worker files
+into (it would send that library's history to a destination chosen for another): Save writes it and does not tell the worker.
 
 The laptop key is kept for the inbox the settings already name, and only if that name is still the saved one and still the
 one on screen when the check ends: a key checked for another name can never replace the working one. The saved name lives in
@@ -68,7 +69,7 @@ from study_transcriber.engine_setup import engine_problem
 from study_transcriber.line import folder_key
 from study_transcriber.proc import run
 from study_transcriber.settings import (
-    THEMES, FileChanged, Settings, SettingsError, file_stamp, is_inbox_name, parse_date, write_values,
+    THEMES, FileChanged, Settings, SettingsError, _resolved, file_stamp, is_inbox_name, parse_date, write_values,
 )
 from study_transcriber.startup import programs_found
 from study_transcriber.switcher import DeviceSwitcher, SwitchRun
@@ -795,14 +796,31 @@ class SettingsScreen(QWidget):
             return False
         if "INBOX_REPO" in changes:  # the saved inbox is another one now: a key check out for the old one must not store
             self._inbox_guard.set(changes["INBOX_REPO"])
-        if self._on_saved is not None:  # the running worker follows the words and the backup address from here on
-            self._on_saved(dict(changes))
+        told = dict(changes)  # what the running worker follows from here on: the words and the backup address
+        held_back = bool(told.get("TRANSCRIPTS_REMOTE")) and self._saved_folder_is_not_the_workers(changes)
+        if held_back:
+            # A new address is for the library in the saved folder; the worker still files into another one until the next
+            # start, and would send that library's history to a destination chosen for this one (review finding 11, Task 16c).
+            # A cleared address only stops sending, so it is always told.
+            del told["TRANSCRIPTS_REMOTE"]
+        if self._on_saved is not None and told:
+            self._on_saved(told)
         if "THEME" in changes:
             theme.apply(QApplication.instance(), changes["THEME"].lower())
         later = (" The folder, inbox and expiry date are used the next time Transcriber opens."
                  if set(changes) & {"TRANSCRIPTS_PATH", "INBOX_REPO", "KEYS_EXPIRE_ON"} else "")
+        if held_back:  # the address waits for the next start too, alone or with the others
+            later = (" The folder, inbox, expiry date and backup address are used the next time Transcriber opens."
+                     if later else " The backup address is used the next time Transcriber opens.")
         self.leave.emit("Saved." + later)
         return True
+
+    def _saved_folder_is_not_the_workers(self, changes: dict[str, str]) -> bool:
+        """Whether the transcripts folder as it is saved (this Save's included) is not the one the running worker files into."""
+        # The loader's own function (a path that is not full is read from the working folder; nothing else is expanded), so
+        # the folder compared is the one the next start will use.
+        saved = _resolved(self._home, changes.get("TRANSCRIPTS_PATH")) or self._settings.transcripts
+        return folder_key(saved) != folder_key(self._active_folder)
 
     def _back(self) -> None:
         """Back or Cancel: leave at once with nothing changed, or ask when something is unsaved."""

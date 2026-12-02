@@ -1547,10 +1547,68 @@ def test_check_again_learns_the_repo_once_the_settings_read(make_fake, qtbot, re
     assert window._tags == ["python"]
 
 
-def test_open_settings_file_opens_it_outside(make_fake, qtbot, opened, tmp_path):
+def test_open_settings_file_opens_it_in_notepad_not_the_notes_opener(make_fake, qtbot, opened, tmp_path):
     window = make_fake(notices=[SETTINGS], blocked=True)
+    in_notepad = []
+    window._open_settings_file = in_notepad.append
     qtbot.mouseClick(notice_button(window, "check:settings", "noticeOther"), Qt.MouseButton.LeftButton)
-    assert opened == [tmp_path / "home" / "settings.env"]
+    assert in_notepad == [tmp_path / "home" / "settings.env"] and opened == []
+
+
+PROTECTION = Notice("ERROR", "check:repo:protection", "The folder cannot be written to.", "Check again", "check_again",
+                    title="Windows is blocking the transcripts folder", steps=("Open it.", "Pick it."), note=ERROR_NOTE,
+                    step_buttons=(("Open Windows Security", "open_windows_security"),
+                                  ("Copy program location", "copy_program_location")))
+
+
+def test_step_buttons_show_with_the_steps_and_send_their_action(make, qtbot):
+    window = make(notices=[PROTECTION], blocked=True)
+    frame = notice_frame(window, "check:repo:protection")
+    open_button = notice_button(window, "check:repo:protection", "noticeStepButton0")
+    copy_button = notice_button(window, "check:repo:protection", "noticeStepButton1")
+    assert (open_button.text(), copy_button.text()) == ("Open Windows Security", "Copy program location")
+    assert not open_button.isVisible() and not copy_button.isVisible()  # hidden with the steps
+    qtbot.mouseClick(notice_button(window, "check:repo:protection", "noticeHow"), Qt.MouseButton.LeftButton)
+    assert label(frame, "noticeSteps").isVisible() and open_button.isVisible() and copy_button.isVisible()
+    sent = []
+    window.notices.acted.connect(lambda notice, action: sent.append(action))
+    window._open_windows_security = lambda: None  # (the actions themselves have their own tests below)
+    window._program_location = lambda: None
+    qtbot.mouseClick(open_button, Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(copy_button, Qt.MouseButton.LeftButton)
+    assert sent == ["open_windows_security", "copy_program_location"]
+
+
+def test_open_windows_security_starts_it_and_says_so_when_it_cannot(make_fake, qtbot):
+    window = make_fake(notices=[PROTECTION], blocked=True)
+    started = []
+    window._open_windows_security = lambda: started.append(True)
+    qtbot.mouseClick(notice_button(window, "check:repo:protection", "noticeHow"), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(notice_button(window, "check:repo:protection", "noticeStepButton0"), Qt.MouseButton.LeftButton)
+    assert started == [True]
+
+    def refused():
+        raise OSError("no explorer")
+
+    window._open_windows_security = refused
+    qtbot.mouseClick(notice_button(window, "check:repo:protection", "noticeStepButton0"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› Windows Security could not be opened. Open it from the Start menu."
+
+
+def test_copy_program_location_puts_the_installed_programs_path_on_the_clipboard(make_fake, qtbot, tmp_path):
+    window = make_fake(notices=[PROTECTION], blocked=True)
+    program = tmp_path / "Programs" / "Transcriber" / "TranscriberApp.exe"
+    window._program_location = lambda: program
+    QApplication.clipboard().setText("before")
+    qtbot.mouseClick(notice_button(window, "check:repo:protection", "noticeHow"), Qt.MouseButton.LeftButton)
+    qtbot.mouseClick(notice_button(window, "check:repo:protection", "noticeStepButton1"), Qt.MouseButton.LeftButton)
+    assert QApplication.clipboard().text() == str(program)
+    assert window.replyLine.text() == "› Copied. In Browse all apps, paste it into the File name box."
+    window._program_location = lambda: None  # run from the source: there is no installed program to allow
+    QApplication.clipboard().setText("before")
+    qtbot.mouseClick(notice_button(window, "check:repo:protection", "noticeStepButton1"), Qt.MouseButton.LeftButton)
+    assert QApplication.clipboard().text() == "before"
+    assert window.replyLine.text() == "› Only the installed Transcriber has a program location to copy."
 
 
 def test_dismiss_clears_the_notice(make_fake, qtbot):
@@ -1873,10 +1931,10 @@ def test_outlined_buttons_turn_their_border_to_the_text_colour_on_hover(make_fak
     hover = sheet[sheet.index('QPushButton[role="outlined"]:hover'):]
     hover = hover[:hover.index("}")]
     assert f"border: 1px solid {text}" in hover
-    focus = sheet[sheet.index('QPushButton[role="outlined"]:focus'):]
+    focus = sheet[sheet.index('QPushButton[role="outlined"][keyFocus="true"]:focus'):]
     focus = focus[:focus.index("}")]
     assert f"border: 1px solid {accent_text}" in focus  # keyboard focus keeps the amber text border
-    assert sheet.index('QPushButton[role="outlined"]:focus') > sheet.index('QPushButton[role="outlined"]:hover')
+    assert sheet.index('QPushButton[role="outlined"][keyFocus="true"]:focus') > sheet.index('QPushButton[role="outlined"]:hover')
 
 
 @pytest.mark.parametrize("mode", ["dark", "light"])
@@ -3386,7 +3444,7 @@ LINK_A = "https://vm.tiktok.com/ZMmadeup1/"
 LINK_B = "https://www.instagram.com/reel/madeup2/"
 INBOX = "owner/inbox"
 OFFLINE = "Phone inbox: can't reach GitHub. Trying again in 5 minutes."
-REFUSED = "Phone inbox: the laptop key was refused. Make a new one (setup guide, renewing keys)."
+REFUSED = "Phone inbox: the laptop key was refused. Make a new one (phone guide, renewing keys)."
 UNREACHABLE = f"Phone inbox: the key can't reach {INBOX}. Check the inbox name in settings and the key's permission."
 BUSY = "Phone inbox: GitHub isn't answering. Trying again in 5 minutes."
 

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from study_transcriber.commit import BackupState
 from study_transcriber.progress import is_unstoppable  # noqa: F401  (part of what this module answers)
-from study_transcriber.repo import NO_HARD_LINKS
+from study_transcriber.repo import ALLOW_PATH, BLOCKED_BY_PROTECTION, NO_HARD_LINKS
 
 ERROR_NOTE = "Links you add or share are kept, and start once this is fixed."
 _DENO_NOTE = "Links still run; a YouTube link may fail until Deno is installed."
@@ -34,8 +34,9 @@ class Notice:
     """One notice. ``fix`` and ``other`` name what their buttons do: "check_again" (the start-up checks again),
     "backup_now" (the backup's Try now), "dismiss" (take the notice away), "open_settings" (the settings file),
     "check_inbox" (the phone inbox's Check now) or "renew_keys" (the key reminder's Renew…).
-    ``steps`` are shown inside the notice by its "How to fix" button. A notice with steps, a muted note or a second
-    button is drawn as a box of its own; one with a single button as a one-line row."""
+    ``steps`` are shown inside the notice by its "How to fix" button, with ``step_buttons`` (label, action) under them:
+    "open_windows_security" or "copy_program_location". A notice with steps, a muted note or a second button is drawn as
+    a box of its own; one with a single button as a one-line row."""
 
     level: str  # "ERROR", "WARN" or "INFO"
     key: str  # one notice per key; "check:..." keys are the ones Check again looks at again
@@ -47,6 +48,7 @@ class Notice:
     note: str = ""
     other_label: str = ""
     other: str = ""
+    step_buttons: tuple[tuple[str, str], ...] = ()
 
     @property
     def stacked(self) -> bool:
@@ -264,10 +266,31 @@ _ENGINE_STEPS = ("Close Transcriber (the setup cannot run while it is open).",
                  "Open Transcriber again.")
 
 
+PROTECTION_NOTE = ("Or keep your notes somewhere it does not guard: move the folder out of Documents, Pictures, Music and "
+                   "Videos (for example to your user folder) and set TRANSCRIPTS_PATH in the settings file to its new place.")
+
+
+def protection_steps() -> tuple[str, ...]:
+    """How to let Transcriber write while Windows' ransomware protection is on (Windows Security's own path; each change
+    asks for a Windows yes, and an allowed program counts only from its next start). Windows lists a program it just
+    blocked under Recently blocked apps, so nobody needs the long install path (Task 19 live re-run); Browse all apps with
+    the copied location is the fallback. The two buttons are ``PROTECTION_BUTTONS``."""
+    return (f"Open {ALLOW_PATH} (Open Windows Security below starts there; Windows asks you to say yes).",
+            "Choose Add an allowed app, then Recently blocked apps, and pick TranscriberApp.exe (and transcriber.exe too "
+            "if the transcriber command was blocked). Not in that list? Choose Browse all apps, then press Copy program "
+            "location below and paste it into the File name box.",
+            "Quit Transcriber from its tray icon and open it again: Windows applies the change when it starts.")
+
+
+PROTECTION_BUTTONS = (("Open Windows Security", "open_windows_security"),
+                      ("Copy program location", "copy_program_location"))
+
+
 def _check(level: str, key: str, title: str, text: str, steps: tuple[str, ...], note: str = ERROR_NOTE,
-           other: bool = False) -> Notice:
+           other: bool = False, step_buttons: tuple[tuple[str, str], ...] = ()) -> Notice:
     return Notice(level, key, text, "Check again", "check_again", title=title, steps=steps, note=note,
-                  other_label="Open settings file" if other else "", other="open_settings" if other else "")
+                  other_label="Open settings file" if other else "", other="open_settings" if other else "",
+                  step_buttons=step_buttons)
 
 
 def _blocking_notice(message: str, index: int) -> Notice:
@@ -304,6 +327,9 @@ def _blocking_notice(message: str, index: int) -> Notice:
         return _check("ERROR", "check:repo:links", "The transcripts folder can't be used", message,
                       ("Open the settings file and set TRANSCRIPTS_PATH to a folder on your main drive.",
                        "Save it, then press Check again."), other=True)
+    if message.startswith("The transcripts folder") and message.endswith(BLOCKED_BY_PROTECTION):
+        return _check("ERROR", "check:repo:protection", "Windows is blocking the transcripts folder", message,
+                      protection_steps(), note=PROTECTION_NOTE, other=True, step_buttons=PROTECTION_BUTTONS)
     if message.startswith("The transcripts folder"):
         return _check("ERROR", f"check:repo:{index}", "The transcripts folder can't be used", message,
                       ("Correct what this names, or set TRANSCRIPTS_PATH in settings.env to the right folder.",
@@ -388,7 +414,7 @@ _MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", 
                 "November", "December")
 _PHONE_PROBLEMS = {
     "offline": "Phone inbox: can't reach GitHub. Trying again in 5 minutes.",
-    "refused": "Phone inbox: the laptop key was refused. Make a new one (setup guide, renewing keys).",
+    "refused": "Phone inbox: the laptop key was refused. Make a new one (phone guide, renewing keys).",
     "unreachable": "Phone inbox: the key can't reach {inbox}. Check the inbox name in settings and the key's permission.",
     "busy": "Phone inbox: GitHub isn't answering. Trying again in 5 minutes.",
     "public": "Phone inbox: {inbox} is public, so nothing is collected from it. Make it private on GitHub.",

@@ -7,7 +7,9 @@ skips the download, and nothing reaches the repo before the note check has passe
 
 The repo is checked (``repo_problem``) before every download, so a folder that went missing, was swapped for
 another repo, or became unwritable stops the link before any audio is fetched. An older run folder is deleted
-only when it is inside ``<home>/runs`` and holds no finished download; sweeping expired folders is Task 11's.
+only when it is inside ``<home>/runs`` and holds no finished download. A link's own run folder is removed once the link is
+filed and its filed row, with the captions result, is written (``cleanup.remove_run``); a failed link, a duplicate and a refusal
+keep their folder, and the sweep at start (``cleanup.sweep``) takes what no link refers to after 7 days.
 
 A note that is written goes on the line's outbox in the same step (its path and the hash of its bytes), and
 ``worker_loop`` commits the outbox in one batch each time the line empties, and pushes the commits (``commit.py``).
@@ -45,6 +47,7 @@ from study_transcriber import background, net
 from study_transcriber.captions import CAPTIONS_NAME, Cue, EngineUnusable, parse_srt, transcribe
 from study_transcriber.captions_store import keep_captions
 from study_transcriber.checker import check_note
+from study_transcriber.cleanup import remove_run
 from study_transcriber.commit import (
     CHANGED_WHY, BackupState, HandChanges, PrivacyGate, flush_outbox, hand_changes, is_note_path, push_backup,
 )
@@ -583,14 +586,9 @@ def _new_run_dir(home: Path, item_id: int) -> Path:
 
 
 def _remove_unfinished(home: Path, recorded: str) -> None:
-    """Delete an earlier run folder, only when it is really inside ``<home>/runs`` (links resolved)."""
-    try:
-        runs = (home / "runs").resolve()
-        old = Path(recorded).resolve()
-        if old != runs and old.is_relative_to(runs):
-            shutil.rmtree(old, ignore_errors=True)
-    except (OSError, ValueError, RuntimeError):
-        pass
+    """Delete an earlier run folder through the one guarded removal: only a real folder directly inside ``<home>/runs``, with
+    no link followed and ``runs`` itself not a link."""
+    remove_run(home, recorded)
 
 
 def _is_quitting(ctx: Context) -> bool:
@@ -636,13 +634,26 @@ def _work_item(ctx: Context, item: Item, finished: Callable[[Outcome | None], No
             return False
         if outcome.kind == "filed" and outcome.note is not None:
             rel = outcome.note.relative_to(ctx.settings.transcripts).as_posix()
-            ctx.line.done(item.id, FiledNote(rel, outcome.title, outcome.platform, outcome.tags, time.time(),
-                                             folder_key(ctx.settings.transcripts), outcome.filing_id,
-                                             outcome.captions))
+            # ``done`` hands back the run folder the row records (the ``item`` in hand was taken before the download made it)
+            run_dir = ctx.line.done(item.id, FiledNote(rel, outcome.title, outcome.platform, outcome.tags, time.time(),
+                                                       folder_key(ctx.settings.transcripts), outcome.filing_id,
+                                                       outcome.captions))
+            _remove_run_folder(ctx, run_dir or item.run_dir)  # only now: the row is written with its captions result
         else:
+            # A duplicate or a refusal files no row, so no captions result is recorded for its folder: it stays (the engine's
+            # captions may be all there is of a note a stop left half done) and the sweep takes it after 7 days.
             ctx.line.done(item.id)
         finished(outcome)
     return True
+
+
+def _remove_run_folder(ctx: Context, run_dir: str | None) -> None:
+    """Remove the run folder of a link that is filed, once its filed row with the captions result is written. Never fails the
+    link: a folder that will not go is left for the sweep at the next start."""
+    try:
+        remove_run(ctx.settings.home, run_dir)
+    except Exception:
+        pass
 
 
 def _unreadable_words(rels: list[str]) -> str | None:

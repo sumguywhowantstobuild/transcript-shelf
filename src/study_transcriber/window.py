@@ -25,13 +25,13 @@ from PySide6.QtWidgets import (
 )
 
 from study_transcriber import notices as notice_words
-from study_transcriber import progress, theme, ui
+from study_transcriber import focusring, proc, progress, theme, ui
 from study_transcriber.commit import BackupState, is_note_path
 from study_transcriber.inbox import InboxChecks, Outcome
 from study_transcriber.line import ENGINE_FAILURE, Line, folder_key
 from study_transcriber.linkline import Entry, parse_line
 from study_transcriber.notices import LastOpen, Notice, Recheck
-from study_transcriber.repo import note_path
+from study_transcriber.repo import app_program_path, note_path
 from study_transcriber.progress import ProgressBox, Reply
 from study_transcriber.settings import Settings
 from study_transcriber.switcher import DeviceSwitcher, SwitchRun
@@ -182,7 +182,8 @@ class _GearButton(QPushButton):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        colour = QColor(theme.tokens()["text" if self.underMouse() or self.hasFocus() else "muted"])
+        keyboard = self.hasFocus() and self.property(focusring.PROPERTY) is True  # the ring for the keyboard only
+        colour = QColor(theme.tokens()["text" if self.underMouse() or keyboard else "muted"])
         centre = QPointF(self.width() / 2, self.height() / 2)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(colour, 1.8))
@@ -572,6 +573,17 @@ class _NoticeStack(QWidget):
             how.setCheckable(True)
             how.setAccessibleName(f"How to fix: {notice.title or notice.text}")
             how.toggled.connect(steps.setVisible)
+            if notice.step_buttons:  # the steps' own buttons, under them and shown with them
+                step_row = QWidget()
+                step_buttons = QHBoxLayout(step_row)
+                step_buttons.setContentsMargins(0, 0, 0, 0)
+                step_buttons.setSpacing(6)
+                for n, (step_label, step_action) in enumerate(notice.step_buttons):
+                    step_buttons.addWidget(self._button(notice, f"noticeStepButton{n}", step_label, step_action))
+                step_buttons.addStretch(1)
+                step_row.hide()
+                column.addWidget(step_row)
+                how.toggled.connect(step_row.setVisible)
             buttons.addWidget(how)
         other = self._button(notice, "noticeOther", notice.other_label, notice.other)
         if other is not None:
@@ -758,6 +770,9 @@ class MainWindow(QMainWindow):
         self._box = box
         self._blocked = blocked
         self._open_outside = open_outside
+        self._open_settings_file = proc.open_settings_file  # settings.env in Notepad (a test replaces it)
+        self._open_windows_security = proc.open_windows_security  # its Ransomware protection page (a test replaces it)
+        self._program_location = app_program_path  # the installed TranscriberApp.exe, or None from the source
         self._home = home
         self._repo = repo
         # The transcripts folder as a string to compare with what a filed row says it was filed in. Worked out here, once,
@@ -942,7 +957,22 @@ class MainWindow(QMainWindow):
                 self._show_items(notice.key)
             self.show_reply(Reply("plain", "Dismissed."))
         elif action == "open_settings":
-            self._open(self._home / "settings.env", "The settings file could not be opened.")
+            try:
+                self._open_settings_file(self._home / proc.SETTINGS_NAME)
+            except (OSError, ValueError):
+                self.show_reply(Reply("bad", "The settings file could not be opened."))
+        elif action == "open_windows_security":
+            try:
+                self._open_windows_security()
+            except OSError:
+                self.show_reply(Reply("bad", "Windows Security could not be opened. Open it from the Start menu."))
+        elif action == "copy_program_location":
+            program = self._program_location()
+            if program is None:
+                self.show_reply(Reply("plain", "Only the installed Transcriber has a program location to copy."))
+            else:
+                QApplication.clipboard().setText(str(program))
+                self.show_reply(Reply("plain", "Copied. In Browse all apps, paste it into the File name box."))
         elif action == "hand_deleted_help":
             self.show_reply(Reply("plain", notice_words.HAND_DELETED_HELP))
         elif action == "open_hand_note":

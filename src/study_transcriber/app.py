@@ -24,11 +24,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from study_transcriber import engine_setup, theme
+from study_transcriber.cleanup import sweep
 from study_transcriber.gate import WindowReservation, WorkerGate
 from study_transcriber.inbox import InboxChecks
 from study_transcriber.instance import InstanceServer, ask_first_to_show, server_name
 from study_transcriber.linestore import NewerFile, open_line
 from study_transcriber.lock import acquire, clear_command_mark, command_holds
+from study_transcriber.mutex import APP_MUTEX, create_mutex
 from study_transcriber.notices import Notice, Recheck, read_last_open, startup_notices
 from study_transcriber.proc import contain_self, open_outside
 from study_transcriber.proc import run as _run_program  # the engine's own check at a start (replaced in tests)
@@ -48,6 +50,9 @@ from study_transcriber.window import MainWindow
 from study_transcriber.worker import Context, worker_loop
 
 _TITLE = "Transcriber"
+# The mutex the running app holds is ``mutex.APP_MUTEX`` (the installer's AppMutex looks for it, and a running ``transcriber
+# run`` holds it too); it is made by ``mutex.create_mutex``, here under the names the app and its tests have always used.
+_held = None  # the mutex handle, kept for the life of the process (the system closes it when the process ends)
 _NO_CLEANUP = "Transcriber could not set up the clean-up of the programs it starts, so it did not open."
 _NOT_ANSWERING = "Transcriber is already running but isn't answering."
 _NOT_ANSWERING_MORE = ("Wait a minute and open it again. If it still doesn't answer, end Transcriber in Task Manager; "
@@ -56,6 +61,14 @@ _COMMAND_FILING = "A transcriber command is filing links right now. Open Transcr
 _STARTED_WITH_PROBLEM ="Started with a problem; see the notice."
 _NEWER_LINE = "This line was saved by a newer Transcriber, so it was not opened."
 _NEWER_LINE_MORE = "Install the newer version, or move line.db out of the working folder to start with an empty line."
+
+
+def hold_mutex() -> None:
+    """Create ``APP_MUTEX`` once and keep its handle for the rest of the process. A failure leaves the app running
+    without it (the installer then cannot tell it runs, and says nothing)."""
+    global _held
+    if _held is None:
+        _held = create_mutex(APP_MUTEX)
 
 
 def _error_box(text: str, more: str = "") -> None:
@@ -256,13 +269,18 @@ def _fresh_settings(home) -> Settings | None:
 def _setup_screen(home, line, checks: _Checks, gate: WorkerGate, steps) -> Callable[..., SetupScreen]:
     """The window's first setup: made with the window's side of it (its start checks again, the paste bar's add, the phone page
     and opening a note). Opened once setup is done (from Settings), it shows the mode as text only. What a step saves that the
-    running worker follows (the mode, the device) reaches it through ``checks.apply_saved``."""
+    running worker follows (the mode, the device) reaches it through ``checks.apply_saved``. The first-open motion is for the
+    first screen made in a run while setup is not done: the factory is shared with the read-only reopen from Settings, which
+    never plays it."""
+    made: list[bool] = []
+
     def make(recheck, add_link, open_phone, open_note) -> SetupScreen:
         done = line.meta_get(steps.SETUP_DONE_KEY) == "1"
+        first_open = not done and not made
+        made.append(True)
         return SetupScreen(home, line, lambda: _fresh_settings(home), gate, recheck=recheck, add_link=add_link,
                            open_phone=open_phone, read_only_mode=done, steps=steps, on_saved=checks.apply_saved,
-                           open_note=open_note,
-                           active_folder=lambda: checks.settings.transcripts if checks.running and checks.settings else None)
+                           open_note=open_note, first_open=first_open)
     return make
 
 
@@ -294,9 +312,21 @@ def _tags_of(checks: _Checks) -> Callable[[], list[str]]:
     return tags
 
 
+def _sweep_old_runs(home: Path, line) -> None:
+    """Remove the run folders older than 7 days that no link needs (``cleanup.sweep``), once at start. The folders the line
+    still points to (waiting, in progress, failed, or filed with no captions result yet) are kept. Done inline: old folders are
+    few. Never stops the app from starting: with no list of what to keep nothing is swept, and a folder that will not go is left
+    for the next start."""
+    try:
+        sweep(home / "runs", line.run_dirs_to_keep(), time.time())
+    except Exception:
+        pass
+
+
 def main_window(argv: list[str] | None = None) -> int:
     """Start the desktop app and run it until the window closes. Returns 0 (also for a second launch that brought
     the first copy to the front) or 1 (a box said why it did not open)."""
+    hold_mutex()  # first of all: the installer must see the app as soon as it starts
     application = QApplication.instance() or QApplication([_TITLE, *(argv or [])])
     theme.apply(application, "dark")
     try:
@@ -331,6 +361,8 @@ def main_window(argv: list[str] | None = None) -> int:
         quitting = threading.Event()  # the window sets it when quitting; the worker looks at it
         gate = WorkerGate()  # the worker takes its links through it; the window pauses it to change the speech engine
         checks = _Checks(home, line, box, ([damaged] if damaged else []) + line.recover(), quitting, gate)
+        if not damaged:  # a line that could not be read was replaced by an empty one: it would call every old folder unneeded
+            _sweep_old_runs(home, line)  # after recover (what a stop left is in its place), before the worker can take a link
         switcher = DeviceSwitcher(home, lambda: _engine_folder(home, checks), gate,
                                   lambda device: checks.apply_saved({"ENGINE_DEVICE": device}))
         # Links already in the line stay saved and wait for a start that works.

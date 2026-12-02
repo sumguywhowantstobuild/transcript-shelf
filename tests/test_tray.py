@@ -372,6 +372,44 @@ def test_tray_icon_states(size, light_taskbar):
     assert shown["needs"][1] > 0 and shown["needs"][0] == 0  # red dot
 
 
+@pytest.mark.parametrize("stored, light", [(1, True), (0, False)])
+def test_the_taskbar_shade_is_windows_own_not_the_apps_theme(qapp, monkeypatch, stored, light):
+    """The app sets Qt's colour scheme to its own theme (so title bars match the window), so the tray reads the
+    taskbar's own setting, Windows' system theme, whatever the app's theme is."""
+    asked = []
+
+    class Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def open_key(root, path):
+        asked.append(path)
+        return Key()
+
+    monkeypatch.setattr(tray.winreg, "OpenKey", open_key)
+    monkeypatch.setattr(tray.winreg, "QueryValueEx", lambda key, name: (stored, 4) if name == "SystemUsesLightTheme" else None)
+    try:
+        theme.apply(qapp, "dark" if light else "light")  # the app's theme says the opposite
+        assert tray._taskbar_is_light() is light
+        assert asked == [r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"]
+    finally:
+        qapp.styleHints().unsetColorScheme()
+        theme.apply(qapp, "dark")
+        qapp.styleHints().unsetColorScheme()
+
+
+def test_the_taskbar_shade_falls_back_to_qt_when_windows_cannot_say(qapp, monkeypatch):
+    def refuse(root, path):
+        raise OSError("no such key")
+
+    monkeypatch.setattr(tray.winreg, "OpenKey", refuse)
+    monkeypatch.setattr(type(qapp.styleHints()), "colorScheme", lambda self: Qt.ColorScheme.Light)
+    assert tray._taskbar_is_light() is True
+
+
 def test_icon_dot_is_nine_pixels_at_thirty_two():
     assert tray.dot_diameter(32) == 9
     assert tray.dot_diameter(16) < tray.dot_diameter(20) < tray.dot_diameter(32)

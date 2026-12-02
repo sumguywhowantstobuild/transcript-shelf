@@ -1,24 +1,50 @@
 # Study transcriber
-A small Windows console tool that turns pasted video links (TikTok, Facebook, Instagram, YouTube) into transcript notes filed in a personal notes vault, for people who learn from short videos and want to keep what they teach.
+A small Windows desktop app that turns video links (TikTok, Facebook, Instagram, YouTube and X), pasted or shared from your phone, into transcript notes filed in a folder you choose, for people who learn from short videos and want to keep what they teach.
 
 ## Problem
 Useful short videos are easy to watch and hard to keep. To keep one, you have to get its audio, turn it into text, and copy that text into your notes by hand, which takes minutes per video and gets skipped. The lessons then stay locked inside videos you can't search, sort or hand to an assistant to read.
 
 ## What it does
-<!-- the main things a user can do, in a few short bullets -->
+- Paste a link into the window (with tags if you like), or share a post from your Android phone, and the transcript
+  note appears in your transcripts folder, one subfolder per site. A video or sound file you drop on the window works
+  too, and a written X post is saved as its words.
+- Shows what is running, what waits, what needs you and what was filed, tells you when everything is done, and
+  carries on after you close it, a crash or a power cut.
+- Keeps transcripts as a plain folder (no Git needed) or as a study library with its history, an optional private
+  GitHub backup and an Obsidian table.
+- Works without an NVIDIA graphics card: the speech engine can run on the processor, by your choice.
+- Read a transcript in the window, copy it, or save it as text or as subtitles.
+- A `transcriber` command (`add`, `run`, `check`) for automations and assistants.
 
 ## How it's built
-<!-- the main parts and the tech choices, in a short paragraph -->
+Python 3.14 with a PySide6 (Qt) window and PyYAML. yt-dlp downloads the audio and FFmpeg reads it. The speech engine is
+faster-whisper (CTranslate2) running offline in a small helper program, downloaded by first setup and checked against
+pinned SHA-256 fingerprints; nothing you transcribe leaves your laptop. Links wait in a line (SQLite) that survives a
+restart. The phone route is an HTTP Shortcuts button that adds the link to a private GitHub inbox repository, which the
+laptop collects with its own key, kept in Windows Credential Manager. Every dependency is pinned with hashes and audited
+in CI. A per-user Windows installer (PyInstaller and Inno Setup) is built and tested on a clean runner in CI.
 
 ## How to run it
-<!-- prerequisites, install and start commands; details live in docs/SETUP.md -->
+Install it with the installer, or from source: Python 3.14, a `.venv`, `pip install --require-hashes
+--only-binary=:all: -r requirements.txt`, `pip install -e . --no-deps`, then `.venv\Scripts\python.exe -m
+study_transcriber`. The first open walks through first setup. Details, the phone route and the detours that cost time
+are in [docs/SETUP.md](docs/SETUP.md) and [docs/PHONE.md](docs/PHONE.md).
 
 ## How it's tested
-<!-- how to run the tests and what they cover; details live in docs/TESTING.md -->
+Run every check in one call: `.venv\Scripts\python.exe scripts\check.py` (the tests, a secret scan of the git
+history, and an audit of every pinned requirements file). The tests alone: `.venv\Scripts\python.exe -m pytest -q -n
+auto`. They run the window offscreen with fakes for GitHub, Git and the engine; what they do not cover (the real
+engine, a phone, Windows notifications, the installer on a real PC) is listed with the live-check script in
+[docs/TESTING.md](docs/TESTING.md).
 
 ## Docs
+- [Setup](docs/SETUP.md): installing, first setup, the two ways to keep transcripts
+- [The phone route](docs/PHONE.md): the inbox, both keys, HTTP Shortcuts, renewing, a lost phone
+- [Upkeep](docs/UPKEEP.md): updates, a study library, a new laptop, stopping use
+- [Testing](docs/TESTING.md): the checks, the requirements-to-tests table, the live check
 - [Product requirements](docs/PRD.md)
 - [Design notes](docs/design/)
+- [Changelog](CHANGELOG.md)
 
 ## License
 <!-- the license name and a link to the LICENSE file -->

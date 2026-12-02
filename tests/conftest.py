@@ -125,6 +125,55 @@ def no_job_object(monkeypatch):
     monkeypatch.setattr("study_transcriber.app.contain_self", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def no_app_mutex(monkeypatch):
+    """``app.main_window`` and a running ``transcriber run`` hold the named mutex the installer looks for. A test run must
+    not hold it (it would stop an install while the tests run); the real ones are tested in test_packaging.py and
+    test_cli.py, under a made-up name."""
+    monkeypatch.setattr("study_transcriber.app.hold_mutex", lambda: None)
+    monkeypatch.setattr("study_transcriber.cli._hold_mutex", lambda: None)
+
+
+from study_transcriber import proc as _proc  # noqa: E402
+
+REAL_OPEN_SETTINGS_FILE = _proc.open_settings_file  # the real one, for the test that checks it with a recorder in place
+
+
+@pytest.fixture(autouse=True)
+def no_real_notepad(monkeypatch):
+    """``proc.open_settings_file`` starts Windows' Notepad on the person's screen. No test may: the window takes it at
+    start, so a stand-in that fails the test is put in its place; a test that needs it replaces it again."""
+
+    def refuse(path):
+        pytest.fail(f"a test reached the real Notepad opener for {path}")
+
+    monkeypatch.setattr(_proc, "open_settings_file", refuse)
+
+
+@pytest.fixture(autouse=True)
+def no_motion(monkeypatch):
+    """The setup screen reads Windows' "Animation effects" setting (``motion.reduced``) each time it is shown. No test may depend
+    on the machine it runs on, so every test sees animation effects off, and nothing moves; a test of motion turns it back on
+    with ``monkeypatch.setattr(motion, "reduced", lambda: False)`` (and test_motion.py holds the real function)."""
+    from study_transcriber import motion
+
+    monkeypatch.setattr(motion, "reduced", lambda: True)
+
+
+REAL_OPEN_WINDOWS_SECURITY = _proc.open_windows_security  # the real one, checked with ``start_outside`` recorded
+
+
+@pytest.fixture(autouse=True)
+def no_real_windows_security(monkeypatch):
+    """``proc.open_windows_security`` opens Windows Security on the person's screen. No test may: the window takes it at
+    start, so a stand-in that fails the test is put in its place; a test that needs it replaces it again."""
+
+    def refuse():
+        pytest.fail("a test reached the real Windows Security opener")
+
+    monkeypatch.setattr(_proc, "open_windows_security", refuse)
+
+
 @pytest.fixture(params=["memory", "store"])
 def line(request, tmp_path):
     """The same line protocol tests run against the in-memory line and the one on disk."""

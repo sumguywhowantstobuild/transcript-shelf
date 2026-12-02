@@ -135,6 +135,32 @@ def test_system_mode_follows_qt_colour_scheme(app, monkeypatch, scheme, expected
     assert theme.apply(app, "system") == expected
 
 
+@pytest.mark.parametrize("mode, scheme", [("dark", Qt.ColorScheme.Dark), ("light", Qt.ColorScheme.Light),
+                                          ("sepia", Qt.ColorScheme.Dark)])
+def test_the_title_bar_follows_the_theme_chosen(app, monkeypatch, mode, scheme):
+    """Windows draws each window's title bar in Qt's colour scheme: the app sets it to its own theme, so a dark window
+    never has a light bar (Ariel's walk 2026-12-02). The tests' offscreen platform ignores the scheme, so the call is
+    recorded; on the real Windows platform the bar was read back dark and light (DWMWA_USE_IMMERSIVE_DARK_MODE), also on a
+    window already open, 2026-12-02."""
+    calls = []
+    monkeypatch.setattr(type(app.styleHints()), "setColorScheme", lambda self, s: calls.append(s))
+    theme.apply(app, mode)
+    other = Qt.ColorScheme.Light if scheme == Qt.ColorScheme.Dark else Qt.ColorScheme.Dark
+    theme.apply(app, "light" if other == Qt.ColorScheme.Light else "dark")  # and again at a change (Settings' Save)
+    assert calls == [scheme, other]
+
+
+def test_system_mode_hands_the_title_bar_back_to_windows(app, monkeypatch):
+    """System: the scheme is unset first (Windows' own again), then read, and not set to anything of the app's."""
+    calls = []
+    hints = type(app.styleHints())
+    monkeypatch.setattr(hints, "setColorScheme", lambda self, s: calls.append(("set", s)))
+    monkeypatch.setattr(hints, "unsetColorScheme", lambda self: calls.append(("unset",)))
+    monkeypatch.setattr(hints, "colorScheme", lambda self: Qt.ColorScheme.Light)
+    assert theme.apply(app, "system") == "light"
+    assert calls == [("unset",)]
+
+
 def test_the_app_font_is_plex_sans_with_the_fallbacks_named(app):
     theme.apply(app, "dark")
     assert app.font().families()[:2] == ["IBM Plex Sans", "Segoe UI"]
