@@ -1280,8 +1280,12 @@ def test_try_one_link_filed_marks_test(qtbot, make, steps, world, env, line):
     assert text_of(screen, "testFiled") == f"Filed: {HOSTILE} (TikTok)."
     assert child(screen, QLabel, "testFiled").textFormat() == Qt.TextFormat.PlainText
     assert "test" in steps.marks(line) and state_word(screen, "test") == "done"
-    press(screen, "testOpen")
-    assert env.notes == [("tiktok/2026-11-27-a.md", None)]  # with the folder the note was filed in (None: not recorded)
+    qtbot.waitUntil(lambda: "test" not in open_keys(screen), timeout=3000)  # the step folds once its link is filed
+    assert not child(screen, QPushButton, "testOpen").isVisible()  # a person cannot press it now
+    click_head(screen, "test")  # the person opens the row again, and Open note is there to be pressed
+    assert open_keys(screen) == ["test"] and child(screen, QPushButton, "testOpen").isVisible()
+    child(screen, QPushButton, "testOpen").click()
+    assert env.notes == [("tiktok/2026-11-27-a.md", None)]  # this link's note, not the other link's "tiktok/other.md"
 
 
 def test_try_one_link_failed_shows_row_words_and_try_again(qtbot, make, steps, world, env, line):
@@ -1906,7 +1910,7 @@ def test_every_state_draws_in_both_themes_and_narrow(qtbot, qapp, make, steps, w
         for area in screen.findChildren(QScrollArea, "setupScroll"):
             assert area.horizontalScrollBar().maximum() == 0, state
         assert screen.minimumSizeHint().width() <= max(width, 400), (state, screen.minimumSizeHint())
-        image.save(str(folder_out / f"{state}-{mode}-{width}.png"))
+        assert image.save(str(folder_out / f"{state}-{mode}-{width}.png")), f"{state} was not saved"
         seen[state] = len(colours)
         screen.close()
     assert len(seen) == len(STATES)
@@ -2681,10 +2685,7 @@ def test_finish_and_try_one_link_wait_for_a_retried_engine_and_a_replaced_folder
     assert state_word(screen, "engine") == "working"
     press(screen, "setupFinish")
     assert text_of(screen, "setupFooterText") == "Still to do: Speech engine." and steps.called("finish") == []
-    screen.select("test")
-    child(screen, QLineEdit, "testEdit").setText(LINK)
-    press(screen, "testRun")
-    assert text_of(screen, "testMessage") == "Finish Speech engine first."
+    # (Try one link while the retry runs is test_the_retry_test_shows_the_engine_message_and_enqueues_nothing)
     steps.hold_rows = threading.Event()  # it succeeds, and its confirming check is out
     steps.engines[-1].finish(ENGINE_OK)
     qtbot.waitUntil(lambda: summary(screen, "engine") == "Checking with a test clip", timeout=3000)
@@ -2896,3 +2897,396 @@ def test_a_folder_summary_has_one_separator_below_a_drive_or_share_root():
     assert tail("C:\\Users\\made-up\\Documents\\Transcripts") == "Documents\\Transcripts"
     assert tail("\\\\server\\share\\Notes") == "\\\\server\\share\\Notes"
     assert tail("\\\\server\\share\\a\\Notes") == "a\\Notes"
+
+
+# ---- Task 16d: the timing cases Task 16c's review left (an older check, a refused folder, a removed link, a repaired file) ------
+
+class HeldChecks:
+    """From now on every check begins and then waits at a gate of its own, in the order they begin: ``gates[n]`` is the n-th.
+    ``release(n)`` lets the n-th go (once it has begun); ``release_all`` lets this one and every later one go."""
+
+    def __init__(self, qtbot, steps) -> None:
+        self.qtbot, self.gates, self.free, self._real = qtbot, [], False, steps.program_rows
+        steps.program_rows = self._rows
+
+    def _rows(self, settings, keep_as, which=None):
+        gate = threading.Event()
+        self.gates.append(gate)
+        if not self.free:
+            gate.wait(10)
+        return self._real(settings, keep_as)
+
+    def began(self, count: int) -> None:
+        self.qtbot.waitUntil(lambda: len(self.gates) >= count, timeout=3000)
+
+    def release(self, number: int) -> None:
+        self.began(number + 1)
+        self.gates[number].set()
+
+    def release_all(self) -> None:
+        self.free = True
+        for gate in self.gates:
+            gate.set()
+
+
+@pytest.mark.parametrize("old_check_says", [True, False], ids=["old-check-says-it-is-there", "old-check-says-it-is-not"])
+def test_an_older_check_cannot_release_the_engines_confirmation(qtbot, make, steps, world, env, old_check_says):
+    world.folder = True
+    screen = folder_mode(qtbot, make, steps, world)  # the folder passes; the engine is not set up
+    press(screen, "engineStart")
+    held = HeldChecks(qtbot, steps)
+    screen.refresh_checks()  # a check begins ...
+    held.began(1)
+    world.engine = old_check_says  # (what that check will find: the files before, or the files being replaced)
+    steps.engines[-1].finish(ENGINE_OK)  # ... and the engine setup finishes while it is out
+    qtbot.waitUntil(lambda: summary(screen, "engine") == "Checking with a test clip", timeout=3000)
+    held.release(0)  # the older check comes back first
+    held.began(2)  # the check asked after the engine run is out now (and held): the older one has been read
+    assert state_word(screen, "engine") == "working"
+    assert not child(screen, QPushButton, "engineStart").isVisible()  # no second download is offered
+    starts = len(steps.called("start_engine"))
+    screen._begin_engine("gpu")  # not by a call either
+    assert len(steps.called("start_engine")) == starts
+    press(screen, "setupFinish")
+    assert steps.called("finish") == [] and "Speech engine" in text_of(screen, "setupFooterText")
+    screen.select("test")  # Try one link: the step says the engine is not ready, and the guard behind it refuses as well
+    assert child(screen, QWidget, "testLocked").isVisible() and not child(screen, QLineEdit, "testEdit").isVisible()
+    child(screen, QLineEdit, "testEdit").setText(LINK)
+    screen._try_link()
+    assert text_of(screen, "testMessage") == "Finish Speech engine first." and env.links == []
+    world.engine = True
+    held.release(1)  # the first check asked after the engine run returns: now it counts
+    settled(qtbot, screen)
+    assert state_word(screen, "engine") == "done" and text_of(screen, "setupFooterText") == "Ready. The rest can wait."
+    assert child(screen, QLineEdit, "testEdit").isVisible() and len(steps.called("start_engine")) == starts
+    press(screen, "setupFinish")
+    assert steps.called("finish") == [("finish",)]
+
+
+def test_an_older_check_cannot_release_the_folders_confirmation(qtbot, make, steps, world):
+    world.engine = world.folder = True
+    screen = folder_mode(qtbot, make, steps, world)
+    screen.select("folder")
+    held = HeldChecks(qtbot, steps)
+    gate = hold_prepare_folder(steps)
+    press(screen, "folderUse")  # the folder is made again ...
+    screen.refresh_checks()  # ... a check is asked meanwhile (it waits behind the job on the one background thread) ...
+    gate.set()  # ... and the job ends while that check is out
+    held.began(1)
+    qtbot.waitUntil(lambda: text_of(screen, "folderResult") == "Folder ready.", timeout=3000)
+    held.release(0)  # the check that began before the job ended comes back first
+    held.began(2)
+    assert state_word(screen, "folder") == "working"
+    press(screen, "setupFinish")
+    assert steps.called("finish") == [] and text_of(screen, "setupFooterText") == "Still to do: Transcripts folder."
+    held.release(1)
+    settled(qtbot, screen)
+    assert state_word(screen, "folder") == "done"
+    press(screen, "setupFinish")
+    assert steps.called("finish") == [("finish",)]
+
+
+def test_a_failed_folder_replacement_keeps_finish_held_until_a_folder_passes(qtbot, make, steps, world, env, tmp_path):
+    world.engine = world.folder = True
+    screen = folder_mode(qtbot, make, steps, world)  # the saved folder is valid and passed
+    assert text_of(screen, "setupFooterText") == "Ready. The rest can wait."
+    screen.select("folder")
+    edit = child(screen, QLineEdit, "folderEdit")
+    saved = edit.text()
+    refused = "That folder is inside Transcriber's own files. Pick another folder."
+    env.picked = str(tmp_path / "another-one")  # a different path ...
+    press(screen, "folderChoose")
+    assert edit.text() != saved
+    steps.folder_results = [StepResult(False, refused)]  # ... that the job refuses
+    press(screen, "folderUse")
+    settled(qtbot, screen)
+    assert text_of(screen, "folderResult") == refused and edit.text() != saved
+    assert state_word(screen, "folder") == "needs you" and text_of(screen, "setupCount") == "2 of 3 needed steps done"
+    press(screen, "setupFinish")  # the earlier folder's passing check does not count for the folder the field shows
+    assert steps.called("finish") == [] and text_of(screen, "setupFooterText") == "Still to do: Transcripts folder."
+    screen.select("test")
+    child(screen, QLineEdit, "testEdit").setText(LINK)
+    screen._try_link()
+    assert text_of(screen, "testMessage") == "Finish Transcripts folder first." and env.links == []
+    # a folder that passes for the path shown releases it
+    screen.select("folder")
+    steps.folder_results = [StepResult(True, "Folder ready.")]
+    press(screen, "folderUse")
+    settled(qtbot, screen)
+    assert state_word(screen, "folder") == "done" and text_of(screen, "setupFooterText") == "Ready. The rest can wait."
+    # refused once more: the field going back to the saved folder releases it too, and Finish is allowed
+    env.picked = str(tmp_path / "and-another")
+    press(screen, "folderChoose")
+    steps.folder_results = [StepResult(False, refused)]
+    press(screen, "folderUse")
+    settled(qtbot, screen)
+    press(screen, "setupFinish")
+    assert steps.called("finish") == []
+    env.picked = saved
+    press(screen, "folderChoose")
+    qtbot.waitUntil(lambda: text_of(screen, "setupFooterText") == "Ready. The rest can wait.", timeout=3000)
+    press(screen, "setupFinish")
+    assert steps.called("finish") == [("finish",)]
+
+
+def test_a_removed_second_test_link_does_not_say_worked(qtbot, make, steps, world, line):
+    world.engine = world.folder = True
+    screen = folder_mode(qtbot, make, steps, world, marks=("mode", "test"))  # a first link was filed in an earlier window
+    assert summary(screen, "test") == "Worked"
+    screen.select("test")
+    child(screen, QLineEdit, "testEdit").setText(LINK)
+    press(screen, "testRun")
+    assert summary(screen, "test") == "Working on it"
+    line.remove(line.snapshot().waiting[0].id)  # the second link is taken off the board by hand
+    qtbot.waitUntil(lambda: summary(screen, "test") != "Working on it", timeout=3000)
+    qtbot.wait(100)
+    assert text_of(screen, "testMessage") == "The test link left the line without being filed. Try it again."
+    assert summary(screen, "test") != "Worked" and state_word(screen, "test") != "done" and not filed_box_shown(screen)
+    assert open_keys(screen) == ["test"]  # the row did not fold
+    # an unrelated written post (no filing id) files afterwards: it is never taken for the removed link's note
+    line.add("https://x.com/made-up/status/1", "")
+    other = line.next()
+    line.done(other.id, filed_note(None, title="Someone else's post", platform="x", rel="x/other.md", at=time.time() + 1))
+    qtbot.wait(150)
+    assert text_of(screen, "testMessage") == "The test link left the line without being filed. Try it again."
+    assert summary(screen, "test") != "Worked" and not filed_box_shown(screen) and open_keys(screen) == ["test"]
+    assert not child(screen, QPushButton, "testOpen").isVisible()
+
+
+@pytest.mark.parametrize("asked", ["message", "identity"])
+def test_a_new_modes_folder_message_and_identity_fields_survive_the_follow_up_check(qtbot, make, steps, world, asked):
+    screen = folder_mode(qtbot, make, steps, world)
+    screen.select("folder")
+    held = HeldChecks(qtbot, steps)
+    screen.refresh_checks()
+    held.began(1)
+    press(screen, "folderModeLibrary")  # the mode changes while a check is out: that one will be dropped, the new mode's asked
+    words = "That folder is inside Transcriber's own files. Pick another folder."
+    steps.folder_results = [StepResult(False, "Git needs your name and email.", needs_identity=True) if asked == "identity"
+                            else StepResult(False, words)]
+    press(screen, "folderUse")  # the new mode's folder job is queued behind that check ...
+    held.release(0)
+    held.began(2)  # ... so it answers before the new mode's check (asked once the old one landed, behind the job) does
+    if asked == "identity":
+        qtbot.waitUntil(lambda: child(screen, QWidget, "folderIdentityName").isVisible(), timeout=3000)
+    else:
+        qtbot.waitUntil(lambda: text_of(screen, "folderResult") == words, timeout=3000)
+    held.release(1)  # the check that follows the mode change lands
+    held.began(3)
+    held.release_all()
+    settled(qtbot, screen)
+    assert steps.called("prepare_folder")[-1][2] == "library"
+    if asked == "identity":
+        assert child(screen, QWidget, "folderIdentityName").isVisible() and child(screen, QWidget, "folderIdentityEmail").isVisible()
+    else:
+        assert text_of(screen, "folderResult") == words and child(screen, QLabel, "folderResult").isVisible()
+
+
+def test_a_repaired_settings_file_is_reconciled_before_its_checks_count(qtbot, make, steps, world, home):
+    broken = make("NOT_A_NAME=1\n")  # the file cannot be read: the screen shows the mode it falls back to
+    settled(qtbot, broken)
+    assert child(broken, QPushButton, "folderModeLibrary").isChecked()
+    write_settings(home, "KEEP_AS=folder\n")  # repaired while setup is open
+    press(broken, "programsCheck")  # Check again
+    settled(qtbot, broken)
+    assert steps.called("program_rows")[-1] == ("program_rows", "folder")  # the check ran in the file's mode ...
+    assert child(broken, QPushButton, "folderModeFolder").isChecked() and not child(broken, QPushButton, "folderModeLibrary").isChecked()
+    assert steps.called("save_values") == [] and steps.marks(broken._line) == set()  # ... and the screen changed to it, saving nothing
+    # repaired, and the shown choice pressed before any check: it is compared with the file as it is read now
+    write_settings(home, "NOT_A_NAME=1\n")
+    again = make(None)
+    settled(qtbot, again)
+    again.select("folder")
+    write_settings(home, "KEEP_AS=folder\n")
+    steps.calls.clear()
+    order: list[str] = []
+    real_save, real_mark = steps.save_values, steps.add_mark
+
+    def save(home_, changes):
+        order.append("save")
+        return real_save(home_, changes)
+
+    def mark(line_, name):
+        order.append("mark")
+        real_mark(line_, name)
+
+    steps.save_values, steps.add_mark = save, mark
+    press(again, "folderModeLibrary")  # the choice that is shown: the file says folder
+    assert steps.called("save_values") == [("save_values", {"KEEP_AS": "library"})] and order == ["save", "mark"]
+    assert "KEEP_AS=library" in (home / "settings.env").read_text(encoding="utf-8")
+    settled(qtbot, again)
+    assert child(again, QPushButton, "folderModeLibrary").isChecked() and steps.called("program_rows")[-1] == ("program_rows", "library")
+
+
+def test_the_original_filing_test_reopens_the_row_before_open_note(qtbot, make, steps, world, env, line):
+    screen = three_done(qtbot, make, steps, world)
+    child(screen, QLineEdit, "testEdit").setText(LINK)
+    press(screen, "testRun")
+    item = worker_takes(line)
+    line.done(item.id, filed_note(item.id))
+    qtbot.waitUntil(lambda: filed_box_shown(screen), timeout=3000)
+    qtbot.waitUntil(lambda: "test" not in open_keys(screen), timeout=3000)  # the step folds once its link is filed
+    assert not child(screen, QPushButton, "testOpen").isVisible()  # a person cannot press it now
+    click_head(screen, "test")  # so the person opens the row again, and Open note is there to be pressed
+    assert open_keys(screen) == ["test"] and child(screen, QPushButton, "testOpen").isVisible()
+    child(screen, QPushButton, "testOpen").click()
+    assert env.notes == [("tiktok/2026-11-27-a.md", None)]  # with the folder it was filed in (None: not recorded)
+
+
+def test_the_retry_test_shows_the_engine_message_and_enqueues_nothing(qtbot, make, steps, world, env, line):
+    screen = folder_mode(qtbot, make, steps, world)
+    press(screen, "engineStart")
+    world.engine = world.folder = True
+    steps.engines[-1].finish(StepResult(False, "The engine ran but the test clip did not come out right. Run the setup again.",
+                                        offer_processor=True))
+    qtbot.waitUntil(lambda: state_word(screen, "engine") == "needs you", timeout=3000)
+    settled(qtbot, screen)
+    press(screen, "engineProcessor")  # the retry runs
+    assert state_word(screen, "engine") == "working"
+    screen.select("test")
+    # what a person sees: the step says it opens once the engine is ready, and there is no link form to use
+    assert text_of(screen, "testLocked") == "Opens once the speech engine is ready." and child(screen, QWidget, "testLocked").isVisible()
+    assert not child(screen, QLineEdit, "testEdit").isVisible() and not child(screen, QPushButton, "testRun").isVisible()
+    assert env.links == [] and env.rechecks == 0 and line.snapshot().waiting == []
+    # and the guard behind it, called directly (no person can reach the form), adds nothing either
+    child(screen, QLineEdit, "testEdit").setText(LINK)
+    screen._try_link()
+    assert text_of(screen, "testMessage") == "Finish Speech engine first."
+    assert env.links == [] and env.rechecks == 0 and line.snapshot().waiting == []
+
+
+# ---- Task 16d, the fix round (review findings 4 to 9) ---------------------------------------------------------------------------
+
+def test_a_locally_rejected_folder_replacement_keeps_finish_and_try_one_link_held(qtbot, make, steps, world, env):
+    world.engine = world.folder = True
+    screen = folder_mode(qtbot, make, steps, world)  # the saved folder is valid and passed
+    assert text_of(screen, "setupFooterText") == "Ready. The rest can wait."
+    screen.select("folder")
+    edit = child(screen, QLineEdit, "folderEdit")
+    saved = edit.text()
+    edit.selectAll()
+    qtbot.keyClick(edit, Qt.Key.Key_Delete)  # the person clears the field
+    press(screen, "folderUse")
+    assert text_of(screen, "folderResult") == "Type or choose a folder first." and edit.text() == ""
+    assert steps.called("prepare_folder") == []
+    press(screen, "setupFinish")  # the field is empty: the old folder is not what it shows
+    assert steps.called("finish") == [] and text_of(screen, "setupFooterText") == "Still to do: Transcripts folder."
+    screen.select("test")
+    child(screen, QLineEdit, "testEdit").setText(LINK)
+    screen._try_link()
+    assert text_of(screen, "testMessage") == "Finish Transcripts folder first." and env.links == []
+    screen.select("folder")
+    env.picked = saved  # back on the saved folder
+    press(screen, "folderChoose")
+    qtbot.waitUntil(lambda: text_of(screen, "setupFooterText") == "Ready. The rest can wait.", timeout=3000)
+    press(screen, "setupFinish")
+    assert steps.called("finish") == [("finish",)]
+
+
+def test_a_folder_job_for_another_path_does_not_release_finish_for_the_path_shown(qtbot, make, steps, world, env, home,
+                                                                                    tmp_path, monkeypatch):
+    saved, refused, replaced = (tmp_path / name for name in ("saved", "refused", "replaced"))
+    passing = {folder_key(saved)}
+    checked: list[str] = []
+
+    def repo_problem(settings):  # a folder passes once a job has set it up (the saved one is set up already)
+        checked.append(folder_key(settings.transcripts))
+        return None if folder_key(settings.transcripts) in passing else "That folder is not set up yet."
+
+    monkeypatch.setattr(setup_screen, "repo_problem", repo_problem)
+    world.engine = True
+    real_refusals = []
+
+    def prepare(home_, settings, folder, mode, *, identity=None, git=None):
+        steps.calls.append(("prepare_folder", folder, mode, identity))
+        if real_refusals:
+            return real_refusals.pop(0)
+        write_values(home_, {"TRANSCRIPTS_PATH": folder.as_posix()}, file_stamp(home_))  # the job really saves its folder
+        passing.add(folder_key(folder))
+        return StepResult(True, "Folder ready.")
+
+    steps.prepare_folder = prepare
+    screen = make(f"KEEP_AS=folder\nTRANSCRIPTS_PATH={saved.as_posix()}\n", marks=("mode",))
+    settled(qtbot, screen)
+    assert text_of(screen, "setupFooterText") == "Ready. The rest can wait."
+    screen.select("folder")
+    env.picked = str(refused)
+    press(screen, "folderChoose")
+    real_refusals.append(StepResult(False, "That folder is inside Transcriber's own files. Pick another folder."))
+    press(screen, "folderUse")
+    settled(qtbot, screen)
+    press(screen, "setupFinish")
+    assert steps.called("finish") == []
+    env.picked = str(replaced)  # another folder is prepared ...
+    press(screen, "folderChoose")
+    gate = hold_prepare_folder(steps)
+    press(screen, "folderUse")
+    env.picked = str(refused)  # ... and the field goes back to the refused one while it runs
+    press(screen, "folderChoose")
+    gate.set()
+    settled(qtbot, screen)
+    assert checked[-1] == folder_key(replaced)  # the follow-up check read the replaced folder, which passes
+    assert Path(child(screen, QLineEdit, "folderEdit").text()) == refused
+    press(screen, "setupFinish")  # but the folder shown is not the one that passed
+    assert steps.called("finish") == [] and text_of(screen, "setupFooterText") == "Still to do: Transcripts folder."
+    env.picked = str(replaced)  # the field shows the folder that passed
+    press(screen, "folderChoose")
+    qtbot.waitUntil(lambda: text_of(screen, "setupFooterText") == "Ready. The rest can wait.", timeout=3000)
+    press(screen, "setupFinish")
+    assert steps.called("finish") == [("finish",)]
+
+
+def test_only_a_repaired_settings_file_changes_the_shown_mode(qtbot, make, steps, world, env, home, line):
+    screen = make("KEEP_AS=folder\n", marks=("mode",))
+    settled(qtbot, screen)
+    write_settings(home, "KEEP_AS=library\n")  # edited by hand while setup is open (not this task's case): nothing follows it
+    press(screen, "programsCheck")
+    settled(qtbot, screen)
+    assert screen._mode() == "folder" and child(screen, QPushButton, "folderModeFolder").isChecked() and env.saved == []
+    line.meta_set(FakeSteps.TEST_ITEM_KEY, "1")  # a test link has run: the mode is locked
+    write_settings(home, "NOT_A_NAME=1\n")
+    locked = make(None)
+    settled(qtbot, locked)
+    assert locked._mode() == "library"  # what a file nobody could read falls back to
+    write_settings(home, "KEEP_AS=folder\n")  # repaired while setup is open
+    press(locked, "programsCheck")
+    settled(qtbot, locked)
+    assert locked._mode() == "library" and env.saved == []  # a locked mode never changes under the person
+
+
+def test_an_old_identity_request_does_not_reject_a_new_folder_action(qtbot, make, steps, world):
+    screen = folder_mode(qtbot, make, steps, world, mode="library")
+    screen.select("folder")
+    steps.folder_results = [StepResult(False, "Git needs your name and email to save the first commit.", needs_identity=True)]
+    press(screen, "folderUse")
+    settled(qtbot, screen)
+    assert child(screen, QWidget, "folderIdentityName").isVisible()
+    held = HeldChecks(qtbot, steps)
+    press(screen, "folderModeFolder")  # to the other mode and back, before the checks settle
+    press(screen, "folderModeLibrary")
+    assert not child(screen, QWidget, "folderIdentityName").isVisible()  # the old request is not shown for the new mode
+    press(screen, "folderUse")
+    held.release_all()
+    settled(qtbot, screen)
+    assert steps.called("prepare_folder")[-1][2:] == ("library", None)  # it ran: no name and email were asked for first
+    assert text_of(screen, "folderResult") == "Folder ready."
+
+
+def test_an_older_check_does_not_take_the_keyboard_focus_handoff(qtbot, make, steps, world):
+    screen = folder_mode(qtbot, make, steps, world)
+    press(screen, "engineStart")
+    child(screen, QPushButton, "engineCarry").setFocus()
+    assert screen.focusWidget() is child(screen, QPushButton, "engineCarry")
+    held = HeldChecks(qtbot, steps)
+    screen.refresh_checks()  # a check begins ...
+    held.began(1)
+    world.engine = True
+    steps.engines[-1].finish(ENGINE_OK)  # ... and the engine finishes while it is out: the focus goes to its head
+    qtbot.waitUntil(lambda: summary(screen, "engine") == "Checking with a test clip", timeout=3000)
+    assert screen.focusWidget() is head(screen, "engine")
+    held.release(0)  # the older check lands first
+    held.began(2)
+    assert open_keys(screen) == ["engine"] and screen.focusWidget() is head(screen, "engine")
+    held.release(1)  # the confirming check: the engine folds, the folder opens, and the focus goes on with it
+    settled(qtbot, screen)
+    assert open_keys(screen) == ["folder"] and screen.focusWidget() is head(screen, "folder")

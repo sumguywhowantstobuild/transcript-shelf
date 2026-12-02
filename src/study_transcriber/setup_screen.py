@@ -497,10 +497,14 @@ class SetupScreen(QWidget):
         self._looked = False  # a look has come back (good or failed): before that every row says "Checking…"
         self._stale = False  # the mode changed and the look for it is out
         self._generation = 0  # counts mode changes: a look asked under an earlier one is dropped when it comes back
-        self._clear_old_messages = False  # the folder step's words for the earlier mode go when the first look after it is in
+        self._words_generation = 0  # the mode change the folder step's message was made under: only an earlier one is cleared
+        self._identity_generation = 0  # the same for the request for a name and email
+        self._look_seq = 0  # counts the looks asked: each has its number, and a job's guard names the first one after it
         self._look_words = ""  # why the last look showed nothing (the look failed, or the settings could not be read)
         self._seen: dict[str, str] | None = None  # every step's state at the last good look (None: no good look yet)
-        self._reported: set[str] = set()  # steps whose own job just reported done: they finish when the look after it agrees
+        # steps whose own job just reported done, each with the number of the first look asked after it finished: it finishes
+        # when that look, or a later one, agrees (a look that was already out when the job finished says nothing of it)
+        self._reported: dict[str, int] = {}
         self._open: str | None = None
         self._person = False  # the person has opened or closed a row themselves
         self._focus_left: str | None = None  # a step whose button held the focus when it went, and whose row is about to fold
@@ -519,6 +523,8 @@ class SetupScreen(QWidget):
         self._setting_device = False
         # the folder step
         self._folder_busy = False
+        self._folder_refused = False  # the last folder job did not pass: the field shows a folder that is not in use
+        self._folder_submitted: str | None = None  # the folder (as ``folder_key``) the last job was asked to prepare
         self._folder_result = None
         self._folder_touched = False
         self._needs_identity = False
@@ -539,6 +545,7 @@ class SetupScreen(QWidget):
         self._installed = bool(self._steps.shortcut_by_installer())
         first = settings_of()
         self._mode_value = first.keep_as if first is not None else "library"
+        self._mode_unverified = first is None  # the settings could not be read: the mode shown is the fallback, not the file's
         self._animator = motion.Animator(self)
         self._animator.enabled = False  # read from Windows each time the screen is shown
         self._spinner = motion.Spinner(self)
@@ -1036,6 +1043,8 @@ class SetupScreen(QWidget):
         """The settings as the file holds them now, for an action; None (and the footer says why) when it cannot be read."""
         settings = self._settings_of()
         self._notice = None if settings is not None else _NO_SETTINGS
+        if settings is None:
+            self._mode_unverified = True
         return settings
 
     def _saved(self, changes: dict[str, str]) -> None:
@@ -1054,8 +1063,31 @@ class SetupScreen(QWidget):
 
     def _folder_pending(self) -> bool:
         """The same for the folder: its job is running (a folder that was already valid may be being replaced), or it has
-        succeeded and its confirming check is still out."""
-        return self._folder_busy or "folder" in self._reported
+        succeeded and its confirming check is still out, or it was refused and the field still shows the folder that was
+        refused (the saved one is not what the person last asked for)."""
+        return self._folder_busy or "folder" in self._reported or self._folder_held(self._checked)
+
+    def _folder_held(self, checked) -> bool:
+        """The last folder job did not pass (a refusal, a request for a name and email, or a job that broke) and the field is
+        not back on the saved folder: the folder a passing check found is the earlier one, so the step is not done. It is
+        released when a folder job passes (and its confirming look is in) or when the field shows the saved folder again."""
+        if not self._folder_refused:
+            return False
+        settings = checked.settings if checked is not None else None
+        shown = self.folderEdit.text().strip()
+        if settings is None or not shown:
+            return True
+        return folder_key(self._home / shown) != folder_key(settings.transcripts)
+
+    def _identity_asked(self) -> bool:
+        """A folder job asked for a name and email under the mode in use now (an earlier mode's request is not this one's)."""
+        return self._needs_identity and self._identity_generation == self._generation
+
+    def _folder_failed(self) -> bool:
+        """The folder job's words say it failed (asking for a name and email is not a failure, and the words of an earlier
+        mode's attempt are gone once the look for the new mode is in)."""
+        result = self._folder_result
+        return result is not None and not result.ok and not result.needs_identity
 
     def _engine_failed(self) -> bool:
         """The last run of the engine setup in this window ended badly (its test clip, for one, did not come out right even
@@ -1081,10 +1113,13 @@ class SetupScreen(QWidget):
         if self._read_only or self._mode_locked() or self._folder_busy:  # (a folder job keeps the mode it began with)
             self._refresh()
             return
-        if self._settings() is None:  # nothing to base a choice on: the mode is neither saved nor marked
+        settings = self._settings()
+        if settings is None:  # nothing to base a choice on: the mode is neither saved nor marked
             self._refresh()
             return
-        if mode == self._mode_value:  # the suggested one, kept: choosing it still marks the mode as chosen
+        if mode == self._mode_value == settings.keep_as:  # the suggested one, kept: choosing it still marks the mode as chosen
+            # (as the file holds it now: a file repaired while setup was open may say another mode than the one shown, and
+            # that choice is then saved below, not only marked)
             if "mode" not in self._marks():
                 self._steps.add_mark(self._line, "mode")
             _show(self.folderModeMessage, "")
@@ -1101,8 +1136,8 @@ class SetupScreen(QWidget):
         self._mode_value = mode
         self._checked = None  # what was found under the other mode no longer stands: not for Finish, not for the steps
         self._stale = True  # ...and the rows keep what they last showed until the look for this mode comes back
-        self._generation += 1  # a look out now was asked under the other mode: its answer, good or broken, is dropped
-        self._clear_old_messages = True  # the folder step's words for the other mode go when the new look is in
+        self._generation += 1  # a look out now was asked under the other mode: its answer, good or broken, is dropped; the
+        # folder step's words made under the other mode (their generation is older) go when the new look is in
         _show(self.folderModeMessage, "")
         self.refresh_checks()
         self._refresh()
@@ -1129,9 +1164,16 @@ class SetupScreen(QWidget):
         # program installed since the window opened is then found by this look and by every program started after it.
         self._refresh_path()
         settings_of, steps = self._settings_of, self._steps
-        self._start("checks", lambda: _check_job(settings_of, steps), "_checked_in", self._generation)
+        self._look_seq += 1
+        self._start("checks", lambda: _check_job(settings_of, steps), "_checked_in", self._generation, self._look_seq)
 
-    def _checked_in(self, ticket: background.Ticket, generation: int) -> None:
+    def _guard_until_next_look(self, step: str) -> None:
+        """A job (the engine setup, the folder job) has just finished well: ``step`` is not done until the first look asked
+        after this moment, or a later one, is in. A look that is out now began before the job ended and may have read the
+        files the job was replacing, so it releases nothing. Called before the look is asked for."""
+        self._reported[step] = self._look_seq + 1
+
+    def _checked_in(self, ticket: background.Ticket, generation: int, number: int) -> None:
         # Only a look asked under the mode in use now counts. A look begun under the mode that was changed since says nothing,
         # whether it came back good or broken (the one after it will); a look that broke, or could not read the settings, shows
         # the to-do states with its message.
@@ -1143,11 +1185,28 @@ class SetupScreen(QWidget):
         found = ticket.result if ticket.error is None else None
         unusable = found is None or found.settings is None
         quiet = self._read_only and not self._looked  # the reopened screen takes its first result without moving anything
-        if self._clear_old_messages:  # the words of the other mode's attempt (a refusal, the name and email asked for)
-            self._clear_old_messages = False
+        if found is not None and found.settings is None:
+            self._mode_unverified = True  # the file could not be read: the mode shown is only a fallback
+        elif found is not None and self._mode_unverified:
+            # The file is readable again after it could not be read (repaired while setup was open): the choice shows the file's
+            # mode before this look counts, unless a test link has locked the mode. A readable file that is edited by hand is not
+            # followed (parked: the screen is not told of it).
+            self._mode_unverified = False
+            if not self._mode_locked():
+                self._mode_value = found.settings.keep_as
+        if self._words_generation < self._generation:  # the words of the other mode's attempt (a refusal)...
+            self._words_generation = self._generation
             self._folder_result = None
-            self._needs_identity = False
             _show(self.folderResult, "")
+        if self._identity_generation < self._generation:  # ...and its request for a name and email (a newer one stays)
+            self._identity_generation = self._generation
+            self._needs_identity = False
+        released = {step for step, first in self._reported.items() if first <= number}
+        for step in released:
+            del self._reported[step]
+        if ("folder" in released and self._folder_submitted is not None
+                and folder_key(self._home / self.folderEdit.text().strip()) != self._folder_submitted):
+            self._folder_refused = True  # the field was changed while the job ran: the folder that passed is not the one it shows
         words = _checked_words(found)
         self._checked = None if unusable else found
         self._display = self._checked
@@ -1160,7 +1219,7 @@ class SetupScreen(QWidget):
         if quiet:
             self._animator.enabled = False
         try:
-            self._evaluate(from_look=True)
+            self._evaluate(from_look=True, released=released)
             if self._again:
                 self.refresh_checks()
             self._refresh()
@@ -1320,9 +1379,11 @@ class SetupScreen(QWidget):
         folder = "todo"
         if self._folder_busy or "folder" in self._reported:
             folder = "busy"
+        elif self._folder_held(checked):  # refused, and the field is not back on the saved folder: not done, whatever passed
+            folder = "problem" if self._folder_failed() else "todo"
         elif checked is not None and checked.folder:
             folder = "done"
-        elif self._folder_result is not None and not self._folder_result.ok and not self._folder_result.needs_identity:
+        elif self._folder_failed():
             folder = "problem"
         phone = "done" if checked is not None and checked.phone else "later" if "phone-later" in marks else "optional"
         test = "recommended"  # not tried yet: advised, never needed
@@ -1330,6 +1391,8 @@ class SetupScreen(QWidget):
             test = "busy"
         elif self._test_view.kind == "failed":
             test = "problem"
+        elif self._test_view.kind == "gone":  # a link tried now that left the line unfiled says so, whatever an earlier one did
+            test = "recommended"
         elif "test" in marks:
             test = "done"
         return {
@@ -1338,22 +1401,23 @@ class SetupScreen(QWidget):
             "test": test, "phone": phone, "shortcut": "done" if self._installed or "shortcut" in marks else "optional",
         }
 
-    def _evaluate(self, from_look: bool = False) -> None:
+    def _evaluate(self, from_look: bool = False, released: frozenset | set = frozenset()) -> None:
         try:
-            self._evaluate_states(from_look)
+            self._evaluate_states(from_look, released)
         finally:
-            if from_look:
-                self._focus_left = None  # the look is in: a row that was to fold has, or it never will
+            if from_look and self._focus_left not in self._reported:
+                # the look is in: a row that was to fold has, or it never will (but not while that step's own confirming look is
+                # still out: an older look must leave the hand-off for it)
+                self._focus_left = None
 
-    def _evaluate_states(self, from_look: bool) -> None:
+    def _evaluate_states(self, from_look: bool, released: frozenset | set) -> None:
         """What opens, folds and pops on its own (see the design). Nothing does before a look has come back or while the look
         for a changed mode is out. A failed look opens Programs. The first good look opens the first unfinished step. After
-        that, a step that finishes pops; when it is the open one it folds and the next unfinished step opens."""
+        that, a step that finishes pops; when it is the open one it folds and the next unfinished step opens. ``released``:
+        the steps whose own job finished and whose confirming look is this one (a step in it that is done pops again)."""
         if not self._looked or self._stale:
             return
-        reported = set(self._reported) if from_look else set()
-        if from_look:
-            self._reported.clear()
+        reported = set(released) if from_look else set()
         states = self._states()
         if self._display is None:  # a failed look: the to-do states, and Programs opens once for Check again
             if from_look and self._seen is None and not self._person:
@@ -1693,7 +1757,7 @@ class SetupScreen(QWidget):
             self._engine_run = None
             self._engine_result = result
             if result is not None and result.ok:
-                self._reported.add("engine")  # it finishes when the look after it agrees
+                self._guard_until_next_look("engine")  # it finishes when the look asked after it agrees
             # The engine setup saves ENGINE_DEVICE once the engine is in place, even when the test clip then failed: the file
             # is read again, and what it says is told to the running worker (a setup that stopped before that left it alone).
             settings = self._settings_of()
@@ -1726,7 +1790,7 @@ class SetupScreen(QWidget):
         self._mode_choices.setVisible(not text_only)
         self.folderModeText.setVisible(text_only)
         _set_text(self.folderModeText, MODE_TEXT[mode] + (f" {_LOCK_WORDS}" if locked else ""))
-        self._identity.setVisible(self._needs_identity and mode == "library")
+        self._identity.setVisible(self._identity_asked() and mode == "library")
         self.folderUse.setEnabled(not self._folder_busy)
         self._refresh_folder_git(checked, mode)
         if settings is not None:
@@ -1766,18 +1830,24 @@ class SetupScreen(QWidget):
             return
         text = self.folderEdit.text().strip()
         if not text or _CONTROL.search(text):
+            self._folder_refused = True  # the field shows a folder that is not in use: the saved one is not what it says
             self._folder_say("Type or choose a folder first.", "bad")
+            self._refresh()
             return
         identity = None
-        if self._needs_identity and settings.keep_as == "library":
+        if self._identity_asked() and settings.keep_as == "library":
             name, email = self.folderIdentityName.text().strip(), self.folderIdentityEmail.text().strip()
             if not name or not email or _CONTROL.search(name + email):
+                self._folder_refused = True
                 self._folder_say("Type your name and email first.", "bad")
+                self._refresh()
                 return
             identity = (name, email)
         if not self._read_only and "mode" not in self._marks():  # a person who kept the suggested folder has chosen too
             self._steps.add_mark(self._line, "mode")
         self._folder_busy = True
+        self._folder_refused = False  # decided again when this job ends
+        self._folder_submitted = folder_key(self._home / text)  # the folder this job is for (the field may change while it runs)
         self._folder_result = None
         if self.focusWidget() is self.folderUse:
             self._leave_focus("folder")  # (a button that goes off gives its focus away: it stays in this step)
@@ -1785,23 +1855,28 @@ class SetupScreen(QWidget):
         self._folder_say("Preparing the folder…", "")
         steps, home, folder, mode = self._steps, self._home, Path(text), settings.keep_as
         self._start("folder", lambda: steps.prepare_folder(home, settings, folder, mode, identity=identity),
-                    "_folder_done")
+                    "_folder_done", self._generation)
         self._refresh()
 
     def _folder_say(self, text: str, kind: str) -> None:
         self._folder_result = None
+        self._words_generation = self._generation  # (made under the mode in use now: the look for it does not clear it)
         _show(self.folderResult, text, kind)
 
-    def _folder_done(self, ticket: background.Ticket) -> None:
+    def _folder_done(self, ticket: background.Ticket, generation: int) -> None:
         self._folder_busy = False
+        self._words_generation = generation  # the mode this job was made under: a look for it does not clear its words
         if ticket.error is not None:
             self._folder_result = _Plain(False, _UNEXPECTED)
+            self._folder_refused = True
         else:
             result = ticket.result
             self._folder_result = result
             self._needs_identity = bool(getattr(result, "needs_identity", False))
+            self._identity_generation = generation
+            self._folder_refused = not result.ok
             if result.ok:
-                self._reported.add("folder")  # it finishes when the look after it agrees
+                self._guard_until_next_look("folder")  # it finishes when the look asked after it agrees
         self.refresh_checks()
         self._refresh()
 
@@ -1892,7 +1967,7 @@ class SetupScreen(QWidget):
         """Follow the test link's row by its own id: waiting, running (its step), failed (its own words), or gone, in which
         case the filed note with that same id says what became of it. Once filed it is not looked at again."""
         item_id = self._test_id
-        if item_id is None or self._test_view.kind == "done":
+        if item_id is None or self._test_view.kind in ("done", "gone"):  # (a link that left unfiled stays so: no other note is its)
             return
         snapshot = self._line.snapshot()
         current = snapshot.current
@@ -1932,7 +2007,7 @@ class SetupScreen(QWidget):
             return _TestView("done", f"Filed: {note.title} ({site_name(note.platform)}).", note.rel, note.folder)
         if filed:
             return _TestView("done", "Filed. Its note is in the transcripts folder.")
-        if "test" in self._marks():
+        if wall is None and "test" in self._marks():  # (only a link of an earlier window: this window's own link was not filed)
             return _TestView("done", "A test link was filed earlier.")
         return _TestView("gone", "The test link left the line without being filed. Try it again.")
 
@@ -2026,8 +2101,10 @@ class SetupScreen(QWidget):
         settings = self._settings_of()
         if settings is None:
             self._notice = _NO_SETTINGS  # nothing is saved
+            self._mode_unverified = True
         else:
             self._mode_value = settings.keep_as
+            self._mode_unverified = False
             if (not self._read_only and not self._mode_locked() and "mode" not in self._marks()
                     and settings.keep_as != "folder"):
                 problem = self._steps.save_values(self._home, {"KEEP_AS": "folder"})
