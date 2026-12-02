@@ -949,6 +949,83 @@ def test_a_cleared_backup_address_is_told_as_an_empty_address(make):
     assert told == [{"TRANSCRIPTS_REMOTE": ""}]
 
 
+def test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the_saved_one(make, home, tmp_path):
+    """Review finding 11 (Task 16c): while the saved folder and the folder the running worker files into are not the same
+    (a folder saved for the next start, or changed in this very Save), the address belongs to the saved folder's library.
+    Telling it to the worker would send the active library's history to a destination approved for another. The address is
+    still written for the next start; the words are still told; a control with one folder shows the address is told then."""
+    active, saved, other = tmp_path / "active", tmp_path / "saved-for-next-start", tmp_path / "other"
+    for folder in (active, saved, other):
+        folder.mkdir()
+
+    # 1. A folder saved earlier, the worker still in the old one: the address is written, not told.
+    told = []
+    screen = make(f"TRANSCRIPTS_PATH={saved}\n", active_folder=active, on_saved=told.append)
+    screen.backupEdit.setText(HTTPS)
+    screen.wordEdit.setText("Obsidian")
+    screen.wordAdd.click()
+    screen.saveButton.click()
+    assert f"TRANSCRIPTS_REMOTE={HTTPS}" in read_file(home)  # kept for the next start
+    assert len(told) == 1 and "WORD_LIST" in told[0]  # the call was made, and it carried the words
+    assert "TRANSCRIPTS_REMOTE" not in told[0]
+    assert "next time Transcriber opens" in screen.left[0]  # and the screen says the address waits for the next start
+
+    # 2. The folder changed in this same Save, to one that is not the worker's.
+    told = []
+    screen = make(f"TRANSCRIPTS_PATH={active}\n", active_folder=active, on_saved=told.append)
+    screen.transcriptsEdit.setText(str(other))
+    screen.backupEdit.setText(HTTPS)
+    screen.saveButton.click()
+    assert f"TRANSCRIPTS_REMOTE={HTTPS}" in read_file(home)
+    assert told == [{"TRANSCRIPTS_PATH": str(other)}]  # the call was made with the other change, and held no address
+    assert screen.left[0] == ("Saved. The folder, inbox, expiry date and backup address are used the next time "
+                              "Transcriber opens.")  # the reply says the address waits too
+
+    # 3. Control: the saved folder is the worker's own folder, so the address is told.
+    told = []
+    screen = make(f"TRANSCRIPTS_PATH={active}\n", active_folder=active, on_saved=told.append)
+    screen.backupEdit.setText(HTTPS)
+    screen.saveButton.click()
+    assert told == [{"TRANSCRIPTS_REMOTE": HTTPS}]
+
+
+def test_the_saved_folder_is_worked_out_the_way_the_settings_loader_does_it(make, home, tmp_path, monkeypatch):
+    """Review L1: a relative TRANSCRIPTS_PATH is read from the working folder (the loader's own rule), so the same folder
+    typed relative is the worker's folder and the address is told; a %VARIABLE% is not expanded by the loader, so it is a
+    folder of its own under the working folder, never the worker's, and the address is held back. (An expanding rule here
+    would see the two as one and send one library's history to an address chosen for another.)"""
+    folder = home / "notes" / "mine"
+    folder.mkdir(parents=True)
+    told = []
+    screen = make("", active_folder=folder, on_saved=told.append)
+    screen.transcriptsEdit.setText(r"notes\mine")
+    screen.backupEdit.setText(HTTPS)
+    screen.saveButton.click()
+    assert told == [{"TRANSCRIPTS_PATH": r"notes\mine", "TRANSCRIPTS_REMOTE": HTTPS}]  # one folder, written two ways
+
+    monkeypatch.setenv("TESTROOT", str(tmp_path))
+    (tmp_path / "x").mkdir()
+    told = []
+    screen = make("", active_folder=tmp_path / "x", on_saved=told.append)
+    screen.transcriptsEdit.setText(r"%TESTROOT%\x")
+    screen.backupEdit.setText(HTTPS)
+    screen.saveButton.click()
+    assert told == [{"TRANSCRIPTS_PATH": r"%TESTROOT%\x"}]
+    assert f"TRANSCRIPTS_REMOTE={HTTPS}" in read_file(home)
+
+
+def test_a_cleared_backup_address_is_still_told_when_the_folders_differ(make, tmp_path):
+    """Clearing only stops sending, so it never discloses anything and always reaches the worker."""
+    active, saved = tmp_path / "active", tmp_path / "saved"
+    active.mkdir()
+    saved.mkdir()
+    told = []
+    screen = make(f"TRANSCRIPTS_PATH={saved}\nTRANSCRIPTS_REMOTE={HTTPS}\n", active_folder=active, on_saved=told.append)
+    screen.backupEdit.setText("")
+    screen.saveButton.click()
+    assert told == [{"TRANSCRIPTS_REMOTE": ""}]
+
+
 def test_nothing_is_told_when_nothing_could_be_saved(make, home, monkeypatch):
     told = []
     screen = make("# mine\n", on_saved=told.append)

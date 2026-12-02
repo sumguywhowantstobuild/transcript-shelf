@@ -1143,7 +1143,9 @@ def test_folder_mode_folder_step_says_other_software_and_asks_no_identity(qtbot,
 #       (:878, asserts `calls == [active]`: the repository the backup is probed in is the worker's own folder, not the one
 #       saved for the next start) and by
 #     test_save_tells_the_worker_what_it_wrote
-#       (:931, asserts `told == [{"TRANSCRIPTS_REMOTE": HTTPS, ...}]`: the address reaches the worker only through Save).
+#       (:931, asserts `told == [{"TRANSCRIPTS_REMOTE": HTTPS, ...}]`: the address reaches the worker only through Save) and
+#       by test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the_saved_one (Task 21, review finding 11:
+#       Save with the saved and the active folders different writes the address and does not tell it to the worker).
 #   Coverage gap, recorded: Settings has no test push, so "the push itself goes while the address is withheld from the
 #   worker" has no counterpart; the push no longer exists.
 # - test_a_pending_backup_check_is_dropped_when_the_mode_or_the_folder_changes (a stale privacy result is never accepted) is

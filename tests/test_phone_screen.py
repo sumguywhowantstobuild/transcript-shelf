@@ -39,7 +39,7 @@ INBOX = "someone/inbox"
 INBOX_PATH = "/repos/someone/inbox"
 ISSUES_PATH = "/repos/someone/inbox/issues?per_page=1"
 LINK_A = "https://vm.tiktok.com/ZMmadeup1/"
-GUIDE = "https://github.com/sumguywhowantstobuild/study-transcriber/blob/main/docs/SETUP.md"
+GUIDE = "https://github.com/sumguywhowantstobuild/study-transcriber/blob/main/docs/PHONE.md"
 WIDTHS = (400, 480, 900)
 
 
@@ -261,8 +261,9 @@ def test_the_page_has_the_header_the_this_laptop_block_and_the_six_steps_in_the_
     assert page.findChild(QPushButton, "phoneDone6") is None  # the last step ticks itself
     assert text_of(page, "phoneHelpLabel") == "IF IT DOESN'T WORK"
     assert text_of(page, "phoneHelp1") == '"Send to transcriber" isn\'t in the Share menu.'
-    assert text_of(page, "phoneHelp1Text") == ("Turn on Share for the link variable (the guide shows the tick). The first "
-                                               "time, Android may put it under More.")
+    assert text_of(page, "phoneHelp1Text") == (
+        'Tick "Allow Receiving Value from Share Dialog" on the shared_text variable, and "Show as app shortcut on launcher" '
+        "on the shortcut (the guide shows both). The first time, Android may put it under More.")
     assert text_of(page, "phoneHelp2") == '"Key not accepted" on the first share.'
     assert text_of(page, "phoneHelp2Text") == ("The message says whether the key was refused or the inbox can't be found; "
                                                "the guide has both fixes.")
@@ -682,6 +683,26 @@ def test_only_the_four_known_sections_are_ever_opened(make, link, section):
     assert link.opened == []
 
 
+def test_the_help_line_names_the_variable_that_receives_the_share_in_the_shortcut_file():
+    """The words name the variable the file really marks as the share's receiver (not the one the script sets), and the box
+    that puts the button in the Share menu."""
+    import json
+    data = json.loads(resources.path(phone_screen.SHORTCUT_FILE).read_text(encoding="utf-8"))
+    receivers = [v["key"] for v in data["variables"] if v.get("isShareText")]
+    others = [v["key"] for v in data["variables"] if not v.get("isShareText")]
+    assert len(receivers) == 1 and receivers[0] == "shared_text" and "link" in others  # the file as it is
+    words = phone_screen._HELP[0][1]
+    assert receivers[0] in words
+    for other in others:
+        assert other not in words.replace("shared_text", "")  # no other variable is named as the one to tick
+    assert data["categories"][0]["shortcuts"][0]["launcherShortcut"] is True
+    assert "Show as app shortcut on launcher" in words
+
+
+def test_the_guide_address_is_the_phone_guide_and_follows_the_repository_the_release_check_uses():
+    assert phone_screen.GUIDE_ADDRESS == GUIDE and GUIDE.endswith("/docs/PHONE.md")
+
+
 def test_the_guide_address_follows_the_repository_the_release_check_uses():
     assert f"/repos/{GUIDE.split('/')[3]}/{GUIDE.split('/')[4]}/" in net.RELEASES_PATH
 
@@ -799,7 +820,7 @@ def test_while_a_check_is_out_the_status_says_checking(make, qtbot, link, home, 
 def test_a_failed_check_shows_the_boards_phone_notice_words(make, qtbot, link, home, canary):
     route(link, home, canary)
     page = phone(make(None))
-    link.problem = "Phone inbox: the laptop key was refused. Make a new one (setup guide, renewing keys)."
+    link.problem = "Phone inbox: the laptop key was refused. Make a new one (phone guide, renewing keys)."
     wait_for(qtbot, lambda: text_of(page, "phoneStatus") == link.problem)
     assert child(page, QLabel, "phoneStatus").property("kind") == "bad"
     link.problem = ""
@@ -1747,7 +1768,7 @@ def test_screenshots_of_both_pages_in_their_main_states(make, qtbot, qapp, tmp_p
     qtbot.wait(60)
     _shot(screen, folder, "phone-arrived", mode)
     link.receipts = []
-    link.problem = "Phone inbox: the laptop key was refused. Make a new one (setup guide, renewing keys)."
+    link.problem = "Phone inbox: the laptop key was refused. Make a new one (phone guide, renewing keys)."
     qtbot.wait(60)
     _shot(screen, folder, "phone-problem", mode)
     link.problem = ""

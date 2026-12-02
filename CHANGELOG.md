@@ -1,10 +1,21 @@
 # Changelog
-<!-- all notable changes, newest first; format follows Keep a Changelog (keepachangelog.com) -->
+All notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com).
 
-## [Unreleased]
+## [0.2.0] - Unreleased
 
 ### Added
-<!-- new features, one bullet each -->
+- A desktop window replaces the console tool. An add box at the top takes pasted links (with optional tags), and the
+  board shows what is running now, what waits, what needs you and what was filed today, with Retry, Clear and Remove
+  on each row and counts of what happened since you last opened it. It has a dark and a light look, a tray icon, a
+  notification when everything is done or something needs you, and a question when you close it mid-work. It carries
+  on after a close, a crash or a power cut.
+- The speech engine is a download set up by Transcriber (checked against pinned fingerprints, on a graphics card or
+  on the processor) instead of Buzz. A download or a transcription that shows no progress for too long is stopped,
+  with everything it started.
+- A video or sound file you drop on the window is transcribed like a link; a written X post is saved as its words.
+- Links are cleaned of tracking codes before they are saved; failed downloads say why in plain words.
+- A deleted list: a video you deleted is refused when pasted or shared again, with "File it anyway"; a note changed
+  by hand is left alone and reported.
 - Settings, opened from the gear: the transcripts folder, the backup address with a test, the phone inbox name, the
   laptop key (kept only in Windows Credential Manager, checked once against the inbox), the key expiry date, the words
   that come out wrong, the programs found, the theme, and a check for a new version.
@@ -22,10 +33,11 @@
 - Saved subtitles come in short lines timed to the speech (up to two lines of about 42 characters, shorter for Japanese
   and Chinese), made from the engine's word timings; a single long word stays whole. If short lines are unavailable,
   you can save the engine's long captions, under their own label, when the filing has a kept copy.
-- First-time setup: the first open asks how to keep transcripts (a folder or a study library), then walks through the
-  programs (with their install commands, and yt-dlp fetched and checked), the speech engine download for the graphics
-  card or the processor with a test clip, the transcripts folder, the phone inbox, a shortcut and one test link. Steps
-  can be done in any order and stay done if you close it; an install that already works skips it.
+- First-time setup is one list, with one step open at a time: Speech engine, Transcripts folder and Programs are
+  needed (the engine downloads while you do the rest); Try one link, Phone inbox and Shortcut can wait. Whether to
+  keep transcripts as a folder or a study library is chosen inside the Transcripts folder step and saved at once. The
+  first open plays a short fade-in, and nothing moves when Windows' animation effects are off. Steps stay done if you
+  close it; an install that already works skips it. The backup is set in Settings, not in setup.
 - Settings can turn a folder into a study library, showing first what will be kept in its history and what stays out.
 - First setup sees a program installed while it is open, when you press Check again or come back to its window, and
   says what it found; each install line says where to paste it. Trying one link is now recommended rather than needed,
@@ -35,14 +47,37 @@
   added this way say "from a command". `transcriber run <link>` files links without the window and waits (it refuses
   while the window is open); `transcriber check <note>` checks a note from inside the transcripts folder. Exit codes: 0
   done, 1 a link failed, 2 something was not a link, 3 it cannot start now.
+- Run folders are removed once their link is filed, and at each start the ones older than 7 days that no listed link
+  uses; a failed link's folder stays so it can be retried.
+- A per-user Windows installer (no administrator rights; unsigned for now) with a Start menu entry, an optional
+  desktop shortcut and the `transcriber` command on your `PATH`. Uninstalling removes the program, the laptop key and
+  the tool's own files by name, and keeps your transcripts. Upgrading installs over the old version. The installer is
+  built and installed, upgraded and uninstalled on a clean Windows runner in CI.
+- Guides: `docs/SETUP.md` (install, first setup, the two ways to keep transcripts, the processor, captions),
+  `docs/PHONE.md` (the inbox, both keys, HTTP Shortcuts, renewing, a lost phone), `docs/UPKEEP.md` (updates, making a
+  folder a library, a new laptop, stopping use) and `docs/TESTING.md` (the checks, the requirements-to-tests table and
+  the live-check script).
 
 ### Changed
-<!-- changes to existing behavior -->
+- First setup no longer opens on a question page, a grid of six buttons with capital-letter states, or a side panel:
+  the same steps are one list. The test push to the backup left setup; Settings holds the backup and has no test push.
+- The phone page's guide buttons open the four matching sections of `docs/PHONE.md`, and its help line names the
+  variable to tick for sharing as it appears in HTTP Shortcuts (`shared_text`, "Allow Receiving Value from Share
+  Dialog"), not "the link variable". The refused-key messages on the phone and on the board now say "phone guide,
+  renewing keys", the place the section is.
 
 ### Fixed
-<!-- bugs fixed -->
 - Turning a folder into a study library no longer leaves the command refused for good when the process ended after the
   library was made but before its record was removed: the record is recognised as finished and removed.
+- First setup holds Finish, Try one link and the engine download until the check that follows each finished job has
+  come back, so an older check can no longer let Finish through early or offer a second large download. A failed
+  switch to another folder keeps Finish held, a link removed from the line is no longer reported as filed, and a mode
+  change keeps the new mode's messages.
+- A new backup address saved in Settings while the saved folder is not the folder Transcriber is working in (another
+  folder saved for the next start, or the folder and the address changed in the same Save) is written to the settings
+  file but no longer handed to the running worker, so the folder in use does not push its history to an address meant
+  for another folder; the Save message says it waits for the next start. Changing only the folder and keeping the
+  address is not covered: the next start pushes the new folder to the old address.
 
 ## [0.1.0] - <YYYY-MM-DD>
 <!-- the first release: a short list of what it includes -->

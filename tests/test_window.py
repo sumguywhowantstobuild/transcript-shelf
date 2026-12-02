@@ -3444,7 +3444,7 @@ LINK_A = "https://vm.tiktok.com/ZMmadeup1/"
 LINK_B = "https://www.instagram.com/reel/madeup2/"
 INBOX = "owner/inbox"
 OFFLINE = "Phone inbox: can't reach GitHub. Trying again in 5 minutes."
-REFUSED = "Phone inbox: the laptop key was refused. Make a new one (setup guide, renewing keys)."
+REFUSED = "Phone inbox: the laptop key was refused. Make a new one (phone guide, renewing keys)."
 UNREACHABLE = f"Phone inbox: the key can't reach {INBOX}. Check the inbox name in settings and the key's permission."
 BUSY = "Phone inbox: GitHub isn't answering. Trying again in 5 minutes."
 

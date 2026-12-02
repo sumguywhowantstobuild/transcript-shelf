@@ -404,7 +404,7 @@ def test_a_backup_count_that_could_not_be_read_is_a_notice_in_its_own_words():
 
 @pytest.mark.parametrize("problem, text", [
     ("offline", "Phone inbox: can't reach GitHub. Trying again in 5 minutes."),
-    ("refused", "Phone inbox: the laptop key was refused. Make a new one (setup guide, renewing keys)."),
+    ("refused", "Phone inbox: the laptop key was refused. Make a new one (phone guide, renewing keys)."),
     ("unreachable", "Phone inbox: the key can't reach owner/inbox. Check the inbox name in settings and the key's "
                     "permission."),
     ("busy", "Phone inbox: GitHub isn't answering. Trying again in 5 minutes."),

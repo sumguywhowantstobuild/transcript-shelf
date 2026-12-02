@@ -40,9 +40,10 @@ from study_transcriber.settings_screen import (
 )
 from study_transcriber.window import NARROW_BELOW, _draw_tick, _FlowLayout, _label, _set_property, _Tick
 
-# The setup guide on GitHub (``docs/SETUP.md``, written by Task 21), at the anchor of each section the buttons name. The
-# repository is the one the release check reads (``net.RELEASES_PATH``; a test keeps the two together).
-GUIDE_ADDRESS = "https://github.com/sumguywhowantstobuild/study-transcriber/blob/main/docs/SETUP.md"
+# The phone guide on GitHub (``docs/PHONE.md``, written by Task 21), at the anchor of each section the buttons name (a test
+# keeps the four anchors and the file's headings together). The repository is the one the release check reads
+# (``net.RELEASES_PATH``; a test keeps the two together).
+GUIDE_ADDRESS = "https://github.com/sumguywhowantstobuild/study-transcriber/blob/main/docs/PHONE.md"
 GUIDE_SECTIONS = ("making-the-phone-key", "installing-http-shortcuts", "importing-the-shortcut", "renewing-keys")
 SHORTCUT_FILE = "phone/send-to-transcriber.json"
 # The import link for the shortcut is published only once the repository is public; until then the file is sent to the phone
@@ -73,7 +74,8 @@ _PHONE_REPLIES = {1: "Phone key made.", 2: "App installed.", 3: "Shortcut import
                   5: "Share marked done."}
 _HELP = (
     ('"Send to transcriber" isn\'t in the Share menu.',
-     "Turn on Share for the link variable (the guide shows the tick). The first time, Android may put it under More."),
+     'Tick "Allow Receiving Value from Share Dialog" on the shared_text variable, and "Show as app shortcut on launcher" '
+     "on the shortcut (the guide shows both). The first time, Android may put it under More."),
     ('"Key not accepted" on the first share.',
      "The message says whether the key was refused or the inbox can't be found; the guide has both fixes."),
 )
@@ -94,7 +96,7 @@ _STACK_BELOW = 520  # narrower than this, a field's button goes under it
 def guide_address(section: str) -> str:
     """The guide at one of its four sections. ValueError for anything else, so only these addresses are ever opened."""
     if section not in GUIDE_SECTIONS:
-        raise ValueError("not a section of the setup guide")
+        raise ValueError("not a section of the phone guide")
     return f"{GUIDE_ADDRESS}#{section}"
 
 
@@ -673,7 +675,7 @@ class PhonePage(_Page):
     # -- the guide, the shortcut file and the copy buttons --
 
     def open_guide(self, section: str) -> None:
-        """The setup guide on GitHub at ``section`` (one of ``GUIDE_SECTIONS``), in the person's own browser."""
+        """The phone guide on GitHub at ``section`` (one of ``GUIDE_SECTIONS``), in the person's own browser."""
         if not self._open(guide_address(section)):
             self._reply("The guide could not be opened.", "bad")
 

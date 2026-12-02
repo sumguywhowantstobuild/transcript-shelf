@@ -1,14 +1,189 @@
 # Setup
-<!-- how to get the project running from nothing; every step has been run on a clean machine or account -->
+
+How to get Transcriber running from nothing. It is a Windows desktop app: you paste a video link, or share one
+from your phone, and a transcript note lands in a folder you chose. Each step below says what to do, how to see
+that it worked, and when it last passed on a real machine. "Passed" dates come from real runs only; where a step
+has not run on the current screen yet, it says so.
 
 ## Prerequisites
-<!-- accounts, tools and versions needed before step 1; for each, who owns it and where it lives -->
+
+- **Windows 10 or 11, 64-bit.** Owner: you. Transcriber installs for your own user, with no administrator rights.
+- **Free disk space.** The speech engine is downloaded once. The download is about 1.0 GB for the graphics card
+  version and about 512 MB for the processor version. While it sets up it needs more room for a moment: about 4 GB
+  free (graphics card) or 3 GB free (processor). The setup refuses to start with less and says so.
+- **An internet connection** for the engine download, for yt-dlp, and for fetching each video. Transcribing itself
+  happens on your laptop; nothing you transcribe is sent anywhere.
+- **An NVIDIA graphics card is optional.** Without one, the speech engine runs on the processor, which is slower
+  (see "The processor and its speed" below).
+- **Git is optional.** It is needed only if you keep your transcripts as a study library (see "Two ways to keep
+  transcripts"). A plain folder needs no Git.
+- **A GitHub account is optional.** It is needed only for the phone route and for a private backup of a study
+  library. Pasting links at the laptop works without one. Owner: you; the phone inbox, its two keys and any backup
+  repository belong to your account.
+- **Obsidian is optional**, for browsing your transcripts as a table and a graph.
+
+Where things live:
+
+- The program: `%LOCALAPPDATA%\Programs\Transcriber` (installer) or the folder you cloned (source).
+- Its working folder: `%LOCALAPPDATA%\study-transcriber\`. It holds `settings.env`, the line of links
+  (`line.db`), yt-dlp, the speech engine, subtitle copies (`captions\`) and a folder for each run in progress.
+- Your transcripts: the folder you pick in first setup. Transcriber never deletes it.
+- The laptop key for the phone route: only in Windows Credential Manager, under `study-transcriber/inbox-key`.
 
 ## Steps
-<!-- numbered; each step says what to do, the check that proves it worked, and the date it last passed -->
-1. <what to do>
-   - Check: <how to confirm it worked>
-   - Passed: <YYYY-MM-DD>
+
+1. **Install Transcriber** (from the installer or from source; both are described right after this list).
+   - Check: it opens a window titled Transcriber. The first time, the window is the setup screen, headed
+     **Set up Transcriber**.
+   - Passed: installer, 2026-11-28 (a fresh standard Windows account); install, upgrade and uninstall on a clean
+     CI runner, 2026-12-01. From source, 2026-11-27 (the same fresh account).
+
+2. **Download the speech engine.** In the setup list, open **Speech engine**. It shows the graphics card it found,
+   or says "No NVIDIA graphics card found: the processor will be used." Choose **Graphics card** or **Processor**
+   (the one it suggests is preselected), then press **Download the engine** (it shows the size). **Carry on while
+   it downloads** opens the next step and leaves the download running. At the end it transcribes a short test clip
+   to prove the engine works. If the graphics card version fails that test, the step offers **Use the processor
+   instead**.
+   - Check: the row's summary reads "&lt;card&gt; · ready" or "Processor · ready", and the step says "The speech
+     engine is set up."
+   - Passed: 2026-11-27 on the earlier setup screen (same step logic; a graphics card, the processor, and a
+     faked card failure that finished on the processor). The current one-list screen: not yet (phase 7 live
+     check).
+
+3. **Choose where transcripts go.** Open **Transcripts folder**. The folder box starts as `Transcripts` inside your
+   user folder (not Documents: see "Detours"); **Change…** picks another. Choose **A folder** or **A study
+   library**, then press **Use this folder**. A study library asks for a name and an email if Git has none; they are
+   used only for that folder's history.
+   - Check: the row reads "A folder · &lt;path tail&gt;" or "A study library · &lt;path tail&gt;", and the folder
+     now holds `.study-transcriber-repo` and a `README.md`.
+   - Passed: 2026-11-27 on the earlier setup screen (a folder with Git absent, and a library). The current screen:
+     not yet (phase 7 live check).
+
+4. **Check the programs.** Open **Programs**. Transcriber needs FFmpeg and FFprobe (they read the sound out of a
+   video), yt-dlp (it downloads the video), and Git only for a study library. Deno is optional: it lets yt-dlp open
+   YouTube links, and other sites work without it. For a missing program the step shows its install line
+   (`winget install --id <id> -e`) with a **Copy** button: paste it into PowerShell (press the Windows key, type
+   PowerShell, press Enter), then come back. **Get yt-dlp** downloads it into the working folder and checks it
+   against the SHA-256 that yt-dlp publishes. The step looks again when you press **Check again** and whenever you
+   return to the window, so a program installed meanwhile is seen without a restart.
+   - Check: the row reads "All found", and the line under **Check again** says "Checked just now: everything
+     needed is found."
+   - Passed: 2026-11-27 (a program installed while the window was open was seen on coming back to it).
+
+5. **Try one link (recommended, not required).** Open **Try one link**, paste a short public video of a minute or
+   two, and press **Try it**. It is filed as a real note, which you can delete afterwards. It opens once the speech
+   engine is ready.
+   - Check: the row reads "Worked", and the step shows "Filed: &lt;title&gt; (&lt;site&gt;)." with an **Open note**
+     button.
+   - Passed: 2026-11-27 on the earlier setup screen. The current screen: not yet (phase 7 live check).
+
+6. **Phone inbox (optional).** Needs a GitHub account. **Set up the phone inbox…** opens Settings' phone setup; the
+   whole route is in [PHONE.md](PHONE.md). **Not now** settles the step and you can come back from Settings later.
+   - Check: the row reads "Set up", or "Later" if you pressed **Not now**.
+   - Passed: 2026-11-26 for the phone route itself, on a real Android phone (four sites shared, the failure
+     dialogs, a key renewal). The phone step inside the current setup screen: not yet (phase 7 live check).
+
+7. **Shortcut (optional).** The installer makes the Start menu entry; the step then says "Made by the installer."
+   From source, tick **In the Start menu** and/or **On the desktop** and press **Add shortcut**.
+   - Check: the row reads "Made by the installer" or "Made".
+   - Passed: 2026-11-27 (from source, on the earlier screen). Made by the installer: not yet (phase 7 live check;
+     the clean-runner check of 2026-12-01 confirms the Start menu entry exists after an install).
+
+8. **Finish setup.** It works once the three needed steps (Speech engine, Transcripts folder, Programs) are done.
+   Pressed too early, the footer says what is left. You can reopen the setup list any time from Settings, **Open
+   first setup…**.
+   - Check: the board opens, with the add box at the top.
+   - Passed: 2026-11-27 on the earlier screen. The current screen: not yet (phase 7 live check).
+
+### Installing from the installer
+
+1. Download `Transcriber-Setup-<version>.exe` from the project's releases page
+   (`https://github.com/<owner>/study-transcriber/releases`). The build writes the installer's SHA-256 in a
+   `.sha256` file beside it. Publishing that hash with a release, and signing the installer, come with the first
+   release; until then, treat an installer as trusted only if you built it yourself or got it from the project's own
+   CI run.
+2. Check the download against that file. In PowerShell: `Get-FileHash .\Transcriber-Setup-<version>.exe -Algorithm
+   SHA256`. The hash it prints must be the one in the `.sha256` file.
+3. Run it. The installer is **not signed yet**, so Windows SmartScreen may show "Windows protected your PC". Choose
+   **More info**, then **Run anyway**, once you have checked the hash.
+4. Click through: Welcome, Shortcuts (a desktop shortcut is optional), Ready, Installing, Finished. Leave "Open
+   Transcriber now" ticked.
+5. The installer also adds its folder to your own `PATH`, so a new terminal can run `transcriber add`, `transcriber
+   run` and `transcriber check`.
+
+The installer refuses to run while Transcriber is open: close it from its tray icon first (**Quit**). An upgrade is
+the same installer for a newer version; it replaces the program and keeps your settings, line and engine.
+
+### Installing from source
+
+You need Python 3.14 and, for the commands below, a PowerShell window in the project folder.
+
+1. `py -3.14 -m venv .venv`
+2. `.venv\Scripts\python.exe -m pip install --require-hashes --only-binary=:all: -r requirements.txt`, which installs
+   the runtime packages (PySide6 and PyYAML). Add `-r requirements-dev.txt` to run the tests. The third file,
+   `requirements-build.txt`, is only for building the installer (`packaging\build.ps1`). The speech engine's own
+   packages are not installed here: first setup downloads them (`src\study_transcriber\engine\requirements-engine.txt`
+   pins them).
+3. `.venv\Scripts\python.exe -m pip install -e . --no-deps`, which also gives you the `transcriber` command inside the
+   `.venv`.
+4. `.venv\Scripts\python.exe -m study_transcriber` starts the window.
+
+Every `requirements*.txt` is hash-pinned; pip refuses a file whose hash differs.
+
+## Two ways to keep transcripts
+
+First setup asks, inside the **Transcripts folder** step.
+
+- **A folder** (the default). Notes are plain Markdown files, one subfolder per site, in the folder you chose. No
+  Git is needed, nothing is ever pushed, and there is no backup. If you delete a note from the folder, the same
+  video can be filed again the next time you paste or share its link.
+- **A study library.** The same notes, in a folder that is a Git repository of its own: batch commits, an optional
+  private backup on GitHub, a list of deleted videos so they are not filed again, notices for notes you changed by
+  hand, and an Obsidian table. It needs Git. Deleting a note here goes through a Claude session as described in
+  the folder's own `how-to.md`.
+
+Both write the same note format. A folder can become a library later (Settings, **Make it a study library…**;
+see [UPKEEP.md](UPKEEP.md)); a library is not turned back into a folder. The mode cannot be changed in setup once a
+test link has run.
+
+## The processor and its speed
+
+The speech engine can run on a graphics card (NVIDIA) or on the processor. Setup suggests the graphics card only
+when it finds NVIDIA's driver; otherwise it suggests the processor. The processor is used only by your choice, never
+as a silent fallback. It is slower: a 10-minute video takes about 1 to 4 minutes on a recent laptop. A long video
+takes proportionally longer; the live check in [TESTING.md](TESTING.md) records the real figures for a video over
+an hour.
+
+## Where subtitles live
+
+When a note is filed, the engine's own captions for it are kept as `<number>.srt` in `captions\` inside the working
+folder (not in your transcripts folder). **Save subtitles…** in the reader makes short lines timed to the speech
+from them. Deleting a note does not delete its captions, and uninstalling Transcriber removes them (save the ones
+you want first).
+
+## The phone route
+
+Sharing a post from your phone needs a GitHub account, an Android phone and the free app HTTP Shortcuts. The whole
+route is in [PHONE.md](PHONE.md): making the inbox and the two keys (fine-grained, the inbox only, Issues read and
+write, 366 days, made the same day), installing the app, importing the shortcut, and renewing the keys before they
+expire. Transcriber's own guide buttons in Settings open that file.
 
 ## Detours that cost time
-<!-- problems hit during setup that are not obvious, each with the fix, so nobody loses the time again -->
+
+- **Windows blocks the transcripts folder.** Windows' ransomware protection (Controlled folder access) guards
+  Documents, Pictures, Music and Videos, and treats a new program as unknown. That is why the suggested folder is
+  in your user folder instead. If it blocks a folder anyway, the window shows "Windows is blocking the transcripts
+  folder" with the steps: **Open Windows Security**, Add an allowed app, Recently blocked apps, pick
+  `TranscriberApp.exe` (and `transcriber.exe` if the command was blocked), then quit Transcriber from its tray icon
+  and open it again. Not in the list? Press **Copy program location** and use Browse all apps. Or move the folder
+  out of the guarded places and set `TRANSCRIPTS_PATH` in the settings file.
+- **A program installed while setup is open is not seen.** Press **Check again**, or switch to another window and
+  back; the step reads Windows' saved search path again.
+- **A folder on a USB stick or a FAT32 or exFAT drive is refused.** Notes are saved with hard links, which those
+  drives do not support. Pick a folder on your main drive.
+- **A folder inside OneDrive or another Git repository.** It works, but that software may copy your notes too; the
+  step says so.
+- **SmartScreen warns about the installer.** Expected until it is signed; see "Installing from the installer".
+- **The installer says Transcriber is running.** Quit it from its tray icon, then run the installer again.
+- **HTTP Shortcuts asks "Text to send" on every share.** An older shortcut left variables with the same names, and
+  the app merged them with the imported ones. Delete the old variables (see [PHONE.md](PHONE.md#detours)).

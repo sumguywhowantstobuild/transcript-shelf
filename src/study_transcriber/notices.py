@@ -414,7 +414,7 @@ _MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", 
                 "November", "December")
 _PHONE_PROBLEMS = {
     "offline": "Phone inbox: can't reach GitHub. Trying again in 5 minutes.",
-    "refused": "Phone inbox: the laptop key was refused. Make a new one (setup guide, renewing keys).",
+    "refused": "Phone inbox: the laptop key was refused. Make a new one (phone guide, renewing keys).",
     "unreachable": "Phone inbox: the key can't reach {inbox}. Check the inbox name in settings and the key's permission.",
     "busy": "Phone inbox: GitHub isn't answering. Trying again in 5 minutes.",
     "public": "Phone inbox: {inbox} is public, so nothing is collected from it. Make it private on GitHub.",
