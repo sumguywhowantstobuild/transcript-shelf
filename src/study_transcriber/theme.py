@@ -306,12 +306,18 @@ def mono(pixels: float, weight: QFont.Weight = QFont.Weight.Normal, spacing_em: 
 
 def apply(app: QApplication, mode: str = "dark") -> str:
     """Set the fonts, palette and style sheet. ``mode`` is "dark", "light" or "system" (Qt's colour scheme; an
-    unknown scheme or an unknown mode reads dark). Returns the mode used."""
+    unknown scheme or an unknown mode reads dark). Returns the mode used.
+
+    Windows draws each window's title bar in Qt's colour scheme, so a chosen theme is set as that scheme too (a dark window
+    never has a light bar); "system" hands it back to Windows first and then reads it (Ariel's walk, 2026-12-02)."""
     global _mode
+    hints = app.styleHints()
     if mode == "system":
-        mode = "light" if app.styleHints().colorScheme() == Qt.ColorScheme.Light else "dark"
-    elif mode not in TOKENS:
-        mode = "dark"
+        hints.unsetColorScheme()
+        mode = "light" if hints.colorScheme() == Qt.ColorScheme.Light else "dark"
+    else:
+        mode = mode if mode in TOKENS else "dark"
+        hints.setColorScheme(Qt.ColorScheme.Light if mode == "light" else Qt.ColorScheme.Dark)
     load_fonts()
     t = TOKENS[mode]
     _mode = mode

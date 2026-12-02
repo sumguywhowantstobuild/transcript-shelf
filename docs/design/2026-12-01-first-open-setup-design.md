@@ -23,7 +23,7 @@ open and a calmer setup screen as their own task.
   step for a folder or a library, git identity, the shortcut, the test link, the marks on the line).
 - **The threads:** only the Qt main thread touches a widget; the engine runs on its own thread; every other outside call
   is a job on the one background thread, read on the screen's timer.
-- **The needed steps:** Programs, Speech engine and Transcripts folder are needed. Try one link is recommended. The
+- **The needed steps:** Programs, Speech engine and Transcripts folder are needed. Try one link is optional but recommended. The
   phone inbox and the shortcut are optional.
 - **The Finish rule:** Finish works once the needed steps are done. Pressed earlier, the footer says what is left (today's
   flash).
@@ -128,7 +128,7 @@ These are the words on the right of a closed head. Text in angle brackets comes 
 | Speech engine | `<size>`, downloads once | Downloading · 43% / Unpacking / Installing / Checking with a test clip | `<card>` · ready / Processor · ready | Needs you: the first line of the problem |
 | Transcripts folder | Pick where notes go | Setting up the folder | A folder · `<path tail>` / A study library · `<path tail>` | Needs you |
 | Programs | `<name>` is missing / 2 are missing | Checking (before the first look only) | All found | — |
-| Try one link | Recommended | Working on it | Worked | Didn't work |
+| Try one link | Optional · recommended | Working on it | Worked | Didn't work |
 | Phone inbox | Optional · needs GitHub | — | Set up / Later (marked later) | — |
 | Shortcut | Not made | — | Made by the installer / Made | — |
 
@@ -336,3 +336,12 @@ download and creates the transcripts folder, and it changes when the mode is sav
   - N3: the two no-motion tests turn motion on and first prove it plays.
   - N4: the test-push tests are retired with the test push.
   - N5: a doubled table header.
+
+## Amendment (2026-12-02): what Ariel's walk found
+
+- A missing program is the Programs step's To do state (an empty ring in `muted`, plain words), as the Row summaries
+  table already says; the build showed it as Needs you, so a fresh account opened on a red row.
+- Try one link reads "Optional · recommended" (spoken "optional but recommended"), and its step text begins "Optional,
+  but recommended:", so it is plain that Finish never waits for it (Ariel's ask, pick A).
+- The window's title bar follows the theme: `theme.apply` sets Qt's colour scheme, in which Windows draws title bars;
+  System hands it back to Windows. The tray reads the taskbar's own shade from Windows' system theme.

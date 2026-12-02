@@ -13,6 +13,7 @@ named in the builder's report.
 
 import re
 import urllib.parse
+import winreg
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -353,8 +354,17 @@ def icon_pixmap(state: TrayState, size: int, light_taskbar: bool = False) -> QPi
     return pixmap
 
 
+_PERSONALIZE = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+
+
 def _taskbar_is_light() -> bool:
-    return QApplication.styleHints().colorScheme() == Qt.ColorScheme.Light
+    """The taskbar's own shade: Windows' system theme, which is apart from the apps' theme. Not Qt's colour scheme, which
+    ``theme.apply`` sets to the app's own theme for the title bars; that is the answer only when Windows' cannot be read."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _PERSONALIZE) as key:
+            return winreg.QueryValueEx(key, "SystemUsesLightTheme")[0] == 1
+    except OSError:
+        return QApplication.styleHints().colorScheme() == Qt.ColorScheme.Light
 
 
 def tray_icon(state: TrayState, light_taskbar: bool | None = None) -> QIcon:

@@ -523,7 +523,7 @@ def test_steps_kept_across_close(qtbot, make, steps, line, world, home, env):
     second = make(None)  # the same working folder and line: a new window opens the screen again
     settled(qtbot, second)
     assert [state_word(second, key) for key in ("programs", "engine", "folder", "phone", "shortcut", "test")] == [
-        "done", "to do", "done", "later", "done", "recommended"]
+        "done", "to do", "done", "later", "done", "optional but recommended"]
     assert text_of(second, "setupCount") == "2 of 3 needed steps done"
     assert "KEEP_AS=folder" in (home / "settings.env").read_text(encoding="utf-8")
     assert steps.marks(line) == {"mode", "shortcut", "phone-later"}
@@ -718,7 +718,7 @@ def test_programs_rows_winget_and_ytdlp(qtbot, make, steps, world):
     assert text_of(screen, "programWinget0") == "winget install --id Gyan.FFmpeg -e"
     assert text_of(screen, "programWinget3") == "winget install --id DenoLand.Deno -e"
     assert screen.findChild(QLabel, "programWinget1") is None or not screen.findChild(QLabel, "programWinget1").isVisible()
-    assert state_word(screen, "programs") == "needs you"
+    assert state_word(screen, "programs") == "to do"  # missing: to do (walk 2026-12-02)
     press(screen, "programCopy0")
     assert QApplication.clipboard().text() == "winget install --id Gyan.FFmpeg -e"
     assert child(screen, QPushButton, "ytdlpGet").isVisible()
@@ -786,7 +786,7 @@ def test_coming_back_to_the_front_looks_again_once(qtbot, make, steps, world, en
     activation(screen, True)  # back: one look
     settled(qtbot, screen)
     assert len(steps.called("program_rows")) == base + 1 and len(env.refreshes) == base + 1
-    assert state_word(screen, "programs") == "needs you"
+    assert state_word(screen, "programs") == "to do"
     activation(screen, True)  # activated again without having left: no second look
     settled(qtbot, screen)
     assert len(steps.called("program_rows")) == base + 1
@@ -1006,11 +1006,11 @@ def test_try_one_link_is_recommended_and_finish_does_not_wait_for_it(qtbot, wind
     window = window_with_setup(True, "KEEP_AS=folder\n", marks=("mode",))
     (screen,) = window.built
     settled(qtbot, screen)
-    assert state_word(screen, "test") == "recommended"
+    assert state_word(screen, "test") == "optional but recommended"
     assert text_of(screen, "setupFooterText") == "Ready. The rest can wait."
     screen.select("test")
     words = text_of(screen, "testWords")
-    assert words.startswith("Recommended") and "whole path works" in words
+    assert words.startswith("Optional, but recommended:") and "whole path works" in words
     assert "needed to finish" not in words.lower() and "finish" not in words.lower()
     assert text_of(screen, "setupCount") == "3 of 3 needed steps done"  # (no Phone, no Shortcut, no link)
     press(screen, "setupFinish")  # no link tried: Finish still goes
@@ -1020,7 +1020,7 @@ def test_try_one_link_is_recommended_and_finish_does_not_wait_for_it(qtbot, wind
 
 def test_try_one_link_states_still_follow_the_link(qtbot, make, steps, world, line):
     screen = three_done(qtbot, make, steps, world)
-    assert state_word(screen, "test") == "recommended"
+    assert state_word(screen, "test") == "optional but recommended"
     child(screen, QLineEdit, "testEdit").setText(LINK)
     press(screen, "testRun")
     qtbot.waitUntil(lambda: state_word(screen, "test") == "working", timeout=3000)
@@ -1868,17 +1868,21 @@ def test_every_state_is_seen_and_spoken_not_one_alone(qtbot, make, steps, world,
              "phone": "Phone inbox", "shortcut": "Shortcut"}
     for key in KEYS:
         word = state_word(screen, key)
-        assert word in {"done", "needs you", "working", "to do", "later", "optional", "recommended"}
+        assert word in {"done", "needs you", "working", "to do", "later", "optional", "optional but recommended"}
         assert head(screen, key).accessibleName() == f"{names[key]}, {word}", key  # the head says it in words
         assert summary(screen, key)  # and in the summary
     # and what is seen differs by state: a filled ring with a tick, a ring in the danger colour, a turning one, an empty one
     def picture(key):
         return child(screen, QWidget, f"stepTick{key.capitalize()}").grab().toImage()
 
-    assert [ring_kind(screen, key) for key in ("engine", "folder", "programs", "phone")] == ["todo", "todo", "problem", "done"]
-    assert picture("engine") == picture("folder")  # the same state looks the same
-    shown =[picture("engine"), picture("programs"), picture("phone")]  # an empty ring, a danger ring, a filled one with a tick
-    assert shown[0] != shown[1] and shown[0] != shown[2] and shown[1] != shown[2]
+    # a missing program is a step not done yet, never "needs you" (the design's table has no Needs you for Programs; Ariel's
+    # walk 2026-12-02 saw a fresh account open on a red Programs row): an empty ring and plain words, like the others
+    assert [ring_kind(screen, key) for key in ("engine", "folder", "programs", "phone")] == ["todo", "todo", "todo", "done"]
+    assert state_word(screen, "programs") == "to do"
+    assert summary(screen, "programs").endswith((" is missing", " are missing"))
+    assert child(screen, QWidget, "stepSummaryPrograms").property("tone") != "bad"
+    assert picture("engine") == picture("folder") == picture("programs")  # the same state looks the same
+    assert picture("engine") != picture("phone")  # an empty ring, a filled one with a tick (every kind: the ring test)
     press(screen, "setupFinish")  # the screen has nothing to say about a step in colour alone: the footer names them too
     assert "Speech engine" in text_of(screen, "setupFooterText")
     world.engine = world.folder = True
@@ -1979,7 +1983,7 @@ def state_screen(state, qtbot, make, steps, world, line, env, width):
 KEYS = ("engine", "folder", "programs", "test", "phone", "shortcut")
 ENGINE_OK = StepResult(True, "Engine works: a 3-second test clip came out as text in 1.4 s.")
 SPOKEN = {"done": "done", "problem": "needs you", "busy": "working", "todo": "to do", "later": "later",
-          "optional": "optional", "recommended": "recommended"}
+          "optional": "optional", "recommended": "optional but recommended"}
 
 
 def head(screen, key):
@@ -2156,7 +2160,7 @@ def test_each_rows_summary_follows_its_state(qtbot, make, steps, world, line, ho
     assert summary(screen, "folder") == "Pick where notes go"
     assert summary(screen, "programs") == "All found"
     assert (summary(screen, "test"), summary(screen, "phone"), summary(screen, "shortcut")) == (
-        "Recommended", "Optional · needs GitHub", "Not made")
+        "Optional · recommended", "Optional · needs GitHub", "Not made")
     # the engine, while it works: one phrase per stage
     press(screen, "engineStart")
     run = steps.engines[-1]
@@ -2516,7 +2520,7 @@ def test_heads_are_buttons_named_with_their_state(qtbot, make, steps, world, lin
     screen = folder_mode(qtbot, make, steps, world, marks=("mode", "phone-later"))
     names = {"engine": "Speech engine", "folder": "Transcripts folder", "programs": "Programs", "test": "Try one link",
              "phone": "Phone inbox", "shortcut": "Shortcut"}
-    states = {"engine": "to do", "folder": "to do", "programs": "needs you", "test": "recommended", "phone": "later",
+    states = {"engine": "to do", "folder": "to do", "programs": "to do", "test": "optional but recommended", "phone": "later",
               "shortcut": "optional"}
     for key in KEYS:
         button = head(screen, key)

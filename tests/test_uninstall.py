@@ -1009,6 +1009,49 @@ def test_main_still_cleans_when_the_report_file_cannot_be_written(home, tmp_path
     assert not (home / "settings.env").exists() and len(boxes) == 1
 
 
+@pytest.mark.skipif(not WINDOWS, reason="short 8.3 names are Windows' own")
+def test_the_report_path_is_shown_by_its_long_name(home, tmp_path, boxes, monkeypatch):
+    """%TEMP% often holds the account's short 8.3 name (C:\\Users\\TRANSC~1\\...); the box names the folder as people know
+    it (Ariel's walk 2026-12-02)."""
+    (tmp_path / "a long temp folder").mkdir()
+    buffer = ctypes.create_unicode_buffer(1024)
+    assert ctypes.windll.kernel32.GetLongPathNameW(str(tmp_path / "a long temp folder"), buffer, 1024)
+    long_temp = Path(buffer.value)  # tmp_path itself may sit under a short name (a CI runner's C:\Users\RUNNER~1)
+    if not ctypes.windll.kernel32.GetShortPathNameW(str(long_temp), buffer, 1024) or buffer.value == str(long_temp):
+        pytest.skip("this volume makes no short names")
+    short = buffer.value
+    assert "~" in short
+    monkeypatch.setenv("TEMP", short)
+    monkeypatch.setenv("TMP", short)
+    write(home / "keep-me.txt")
+    assert uninstall.main([]) == 0
+    assert len(boxes) == 1 and str(long_temp / uninstall.REPORT_NAME) in boxes[0] and short not in boxes[0]
+    assert (long_temp / uninstall.REPORT_NAME).is_file()
+
+
+@pytest.mark.skipif(not WINDOWS, reason="GetLongPathNameW is Windows' own")
+def test_the_report_path_asks_windows_for_the_long_name(monkeypatch):
+    """The same on any volume (the one above skips where no short names are made, as a CI runner's may be): the folder
+    Windows gives back is the one named."""
+    asked = []
+
+    def long_name(path, buffer, size):
+        asked.append(path)
+        buffer.value = "C:\\Users\\transcriber-test\\AppData\\Local\\Temp"
+        return len(buffer.value)
+
+    monkeypatch.setattr(ctypes.windll.kernel32, "GetLongPathNameW", long_name)
+    monkeypatch.setenv("TEMP", "C:\\Users\\TRANSC~1\\AppData\\Local\\Temp")
+    assert uninstall._report_path() == Path("C:\\Users\\transcriber-test\\AppData\\Local\\Temp") / uninstall.REPORT_NAME
+    assert asked == ["C:\\Users\\TRANSC~1\\AppData\\Local\\Temp"]
+
+
+def test_the_report_path_stays_as_given_when_it_has_no_long_name(tmp_path, monkeypatch):
+    missing = tmp_path / "no-such-folder"
+    monkeypatch.setenv("TEMP", str(missing))
+    assert uninstall._report_path() == missing / uninstall.REPORT_NAME
+
+
 def test_a_long_list_is_shortened_in_the_box_and_complete_in_the_file(home, tmp_path, boxes):
     names = [write(home / f"person-file-{number:03d}.txt") for number in range(60)]
     assert uninstall.main([]) == 0

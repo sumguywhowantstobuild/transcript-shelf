@@ -54,7 +54,7 @@ LATER_STEPS = ("test", "phone", "shortcut")  # the second group, under "WHEN YOU
 ORDER = NEEDED + LATER_STEPS
 LATER_LABEL = "WHEN YOU WANT THEM"
 _SPOKEN = {"done": "done", "problem": "needs you", "busy": "working", "todo": "to do", "later": "later", "optional": "optional",
-           "recommended": "recommended", "checking": "checking"}
+           "recommended": "optional but recommended", "checking": "checking"}
 _RING_OF = {"done": "done", "later": "done", "problem": "problem", "busy": "working"}  # every other state is an empty ring
 _LOCK_WORDS = "The mode can't change once a test link has run."
 _FOOTER_WAIT = "Finish works once the three needed steps are done"
@@ -69,7 +69,7 @@ _PANEL_WORDS = {
                       "history, so a note can always be brought back.",
     "phone": "Share a post from your phone and it waits here next time. Needs a GitHub account.",
     "shortcut": "So you can open Transcriber like any other app. Opening it a second time brings this window to the front.",
-    "test": "Recommended: a first link tried here shows that the whole path works. Paste a short public video, a minute or "
+    "test": "Optional, but recommended: a first link tried here shows that the whole path works. Paste a short public video, a minute or "
             "two long. It is filed as a real note, which you can delete afterwards.",
 }
 _TEST_LOCKED = "Opens once the speech engine is ready."
@@ -1397,7 +1397,7 @@ class SetupScreen(QWidget):
             test = "done"
         return {
             "engine": engine, "folder": folder,
-            "programs": "todo" if checked is None else "done" if checked.programs else "problem",
+            "programs": "done" if checked is not None and checked.programs else "todo",  # missing: to do, never "needs you"
             "test": test, "phone": phone, "shortcut": "done" if self._installed or "shortcut" in marks else "optional",
         }
 
@@ -1531,7 +1531,7 @@ class SetupScreen(QWidget):
                 return "All found"
             return f"{missing[0]} is missing" if len(missing) == 1 else f"{len(missing)} are missing"
         if key == "test":
-            return {"busy": "Working on it", "problem": "Didn't work", "done": "Worked"}.get(state, "Recommended")
+            return {"busy": "Working on it", "problem": "Didn't work", "done": "Worked"}.get(state, "Optional · recommended")
         if key == "phone":
             return {"done": "Set up", "later": "Later"}.get(state, "Optional · needs GitHub")
         if state == "done":

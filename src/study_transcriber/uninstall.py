@@ -515,7 +515,14 @@ def _box_text(report: CleanupReport, report_path: Path) -> str:
 
 
 def _report_path() -> Path:
-    return Path(os.environ.get("TEMP") or tempfile.gettempdir()) / REPORT_NAME
+    """``%TEMP%\\transcriber-uninstall.txt``, with the folder by its long name: %TEMP% often holds the account's short 8.3
+    name (``C:\\Users\\TRANSC~1``), which the box would show (Ariel's walk, 2026-12-02). As given when it has none (a
+    folder that is not there)."""
+    folder = os.environ.get("TEMP") or tempfile.gettempdir()
+    buffer = ctypes.create_unicode_buffer(32768)
+    if ctypes.windll.kernel32.GetLongPathNameW(folder, buffer, len(buffer)):
+        folder = buffer.value
+    return Path(folder) / REPORT_NAME
 
 
 def _write_report(path: Path, text: str) -> None:
