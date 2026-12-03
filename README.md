@@ -47,4 +47,11 @@ engine, a phone, Windows notifications, the installer on a real PC) is listed wi
 - [Changelog](CHANGELOG.md)
 
 ## License
-<!-- the license name and a link to the LICENSE file -->
+Transcript Shelf is released under the MIT License: see [LICENSE](LICENSE).
+
+The installer is an unsigned preview: Windows may warn about an unknown publisher, so check its SHA-256 before you run it
+([SECURITY.md](SECURITY.md), and the [setup guide's hash check](docs/SETUP.md#installing-from-the-installer)).
+
+## Contributing
+Reports and ideas are welcome as GitHub issues. Code changes are not yet: this is a preview, so pull requests are not
+being taken for now. To report a vulnerability, use the private route in [SECURITY.md](SECURITY.md), not an issue.

@@ -2,6 +2,7 @@
 summary. The checks themselves are faked here with small Python programs, so these tests run in a second or two."""
 
 import importlib.util
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -109,16 +110,115 @@ def test_output_goes_to_the_log_not_the_screen(tmp_path, capsys):
 
 
 def test_default_checks_cover_tests_secrets_and_deps(tmp_path):
+    """The secrets check scans every ref (``--log-opts=--all``); its own proof, on a throwaway repository, is
+    ``test_the_full_history_scan_sees_a_secret_on_another_branch`` in test_public_repo.py."""
     for name in ("requirements-dev.txt", "requirements-build.txt"):
         (tmp_path / name).write_text("", encoding="utf-8")
     checks = check.default_checks(tmp_path, python="py.exe", workers="auto")
     by_name = {c.name: c.cmd for c in checks}
-    assert set(by_name) == {"tests", "secrets", "deps"}
+    assert set(by_name) == {"tests", "secrets", "deps", "private"}
     assert by_name["tests"][:3] == ["py.exe", "-m", "pytest"] and by_name["tests"][-2:] == ["-n", "auto"]
     assert by_name["secrets"][:2] == ["gitleaks", "git"] and "--redact" in by_name["secrets"]
+    # Every ref, not only the checked-out branch: what the repository shows once it is public is every branch and tag.
+    assert "--log-opts=--all" in by_name["secrets"]
     deps = by_name["deps"]
     assert deps[:3] == ["osv-scanner", "scan", "source"]
     assert deps.count("-L") == 2 and str(tmp_path / "requirements-dev.txt") in deps
+
+
+VARIABLE = "TRANSCRIPT_SHELF_PRIVATE_MARKERS"
+
+
+def _private(tmp_path, environ):
+    (tmp_path / "requirements-dev.txt").write_text("", encoding="utf-8")
+    return next(c for c in check.default_checks(tmp_path, python="py.exe", workers="auto", environ=environ)
+                if c.name == "private")
+
+
+def test_private_check_is_not_run_and_the_whole_run_fails_when_the_marker_list_is_missing(tmp_path):
+    """Without the list the private-marker test would only skip, and a skip passes: so the check says NOT RUN, with the
+    reason, and the run's exit code is 1 (a check that did not run is never a pass)."""
+    unreadable = tmp_path / "no-such-list.md"
+    for environ in ({}, {VARIABLE: ""}, {VARIABLE: str(unreadable)}, {VARIABLE: str(tmp_path)}):
+        private = _private(tmp_path, environ)
+        assert private.unmet and VARIABLE in private.unmet, environ
+        results = check.run_checks([check.Check("good", _fake(tmp_path, "good", "pass")), private], tmp_path / "logs")
+        assert [r.state for r in results] == ["passed", "not_run"], environ
+        assert check.exit_code(results) == 1
+        line = check.summary(results)[1]
+        assert line.startswith("NOT RUN") and "private" in line and VARIABLE in line
+        assert str(unreadable) not in line  # the reason names the variable, not a private path
+
+
+def test_private_check_runs_only_the_marker_test_after_fetching_the_pull_request_heads(tmp_path):
+    listing = tmp_path / "list.md"
+    listing.write_text("```markers\nMU-Marker\n```\n", encoding="utf-8")
+    private = _private(tmp_path, {VARIABLE: str(listing)})
+    assert private.unmet == ""
+    assert private.cmd[:3] == ["py.exe", "-m", "pytest"] and "-rP" in private.cmd  # the passing summary reaches its log
+    assert private.cmd[-1] == "tests/test_public_repo.py::test_history_holds_no_private_marker"  # relative to the repo, where it runs
+    (fetch,) = private.before
+    assert fetch[:4] == ["git", "-C", str(tmp_path), "fetch"] and "origin" in fetch
+    assert fetch[-1] == "+refs/pull/*/head:refs/remotes/pull/*" and check.fetch_pull_heads(tmp_path) == fetch
+    # The tests check leaves that test to this one (it needs the fetch first), and no other check has a step before it.
+    tests = next(c for c in check.default_checks(tmp_path, python="py.exe", workers="auto") if c.name == "tests")
+    assert "--deselect" in tests.cmd and tests.cmd[tests.cmd.index("--deselect") + 1].endswith("::test_history_holds_no_private_marker")
+    assert [c.name for c in check.default_checks(tmp_path, "py.exe", "auto") if c.before] == ["private"]
+
+
+MARKER_TEST = "test_history_holds_no_private_marker"
+
+
+def _collected(*args: str) -> list[str]:
+    """The test ids pytest collects from the repo (as check.py runs it, with the repo as its working folder)."""
+    done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-p", "no:xdist",
+                           "tests/test_public_repo.py", *args], cwd=ROOT, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=300)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return [line for line in done.stdout.splitlines() if line.startswith("tests/")]
+
+
+def test_the_deselect_the_tests_check_builds_really_leaves_out_the_marker_test(tmp_path):
+    """The node id must be relative to the folder pytest runs in (the repo): given as an absolute path, pytest matches nothing
+    and the marker test would run in the tests check too, in a race with the private check's fetch."""
+    assert check.run_checks.__defaults__[0] == ROOT  # check.py runs every check with the repo as its working folder
+    everything = _collected()
+    assert len(everything) > 40 and sum(MARKER_TEST in line for line in everything) == 1
+    tests = next(c.cmd for c in check.default_checks(ROOT, python="py.exe", workers="auto") if c.name == "tests")
+    deselect = tests[tests.index("--deselect") + 1]
+    left = _collected("--deselect", deselect)
+    assert len(left) == len(everything) - 1 and not any(MARKER_TEST in line for line in left)
+    # The check fires: the absolute form (what this once built) leaves the marker test in.
+    absolute = str(ROOT / "tests" / "test_public_repo.py") + "::" + MARKER_TEST
+    assert len(_collected("--deselect", absolute)) == len(everything)
+    # The private check's own run selects exactly that one test, by the same node id.
+    private = next(c.cmd for c in check.default_checks(ROOT, python="py.exe", workers="auto") if c.name == "private")
+    (only,) = _collected_target(private[-1])
+    assert MARKER_TEST in only
+
+
+def _collected_target(node_id: str) -> list[str]:
+    done = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", "-p", "no:xdist",
+                           node_id], cwd=ROOT, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return [line for line in done.stdout.splitlines() if line.startswith("tests/")]
+
+
+def test_a_step_before_a_check_runs_first_in_the_same_log_and_a_failure_stops_it(tmp_path):
+    ran = tmp_path / "ran"
+    mark = _fake(tmp_path, "mark", f"import pathlib; pathlib.Path({str(ran)!r}).write_text('main ran')")
+    first = _fake(tmp_path, "first", "print('step one')")
+    ok = check.run_checks([check.Check("two", mark, before=(first,))], tmp_path / "logs")
+    assert ok[0].state == "passed" and ran.read_text() == "main ran"
+    assert "step one" in (tmp_path / "logs" / "two.log").read_text(encoding="utf-8")
+    ran.unlink()
+    broken = _fake(tmp_path, "broken", "import sys; print('fetch failed'); sys.exit(4)")
+    bad = check.run_checks([check.Check("two", mark, before=(broken,))], tmp_path / "logs")
+    assert bad[0].state == "failed" and bad[0].code == 4 and not ran.exists()  # the main command never ran
+    assert "fetch failed" in (tmp_path / "logs" / "two.log").read_text(encoding="utf-8")
+    assert check.exit_code(bad) == 1
+    missing = check.run_checks([check.Check("two", mark, before=(["no-such-program-anywhere-1234"],))], tmp_path / "logs")
+    assert missing[0].state == "not_run" and check.exit_code(missing) == 1 and not ran.exists()
 
 
 def test_deps_audit_includes_the_engine_requirements_inside_the_package(tmp_path):

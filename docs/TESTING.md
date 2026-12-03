@@ -13,12 +13,19 @@ Every check in one call, from the project's own environment (set up as in `docs/
 .venv\Scripts\python.exe scripts\check.py
 ```
 
-It runs side by side, and passes only when all three ran and passed:
+It runs side by side, and passes only when all four ran and passed:
 - **tests:** pytest on every processor core (pytest-xdist); `--workers 4` uses fewer, `--serial` one process.
-- **secrets:** a gitleaks scan of the whole git history (`winget install Gitleaks.Gitleaks`); it reads commits
-  only, so a key in an uncommitted file is not seen until it is committed.
+- **secrets:** a gitleaks scan of the whole git history, every branch and tag (`winget install Gitleaks.Gitleaks`); it
+  reads commits only, so a key in an uncommitted file is not seen until it is committed.
 - **deps:** an OSV-Scanner audit of every pinned `requirements*.txt`, the engine's included
   (`winget install Google.OSVScanner`).
+- **private:** a search of the whole history (every branch, and the saved copy of each pull request) for the
+  maintainer's private list of things that must never be public: personal addresses, names and paths. The list is a
+  file kept outside the repository, and this check runs only where `TRANSCRIPT_SHELF_PRIVATE_MARKERS` names it, which
+  is the maintainer's own computer. Anywhere else it shows NOT RUN and the whole run fails, because a search that was
+  skipped must not count as a pass. It fetches the pull requests' saved copies first, then runs one test,
+  `test_history_holds_no_private_marker`. It must pass before the repository is made public. It shows no value from the
+  list: a hit is named by where it is and the first three characters and the length of the marker.
 
 Each check's output is in `.check-logs\<name>.log`. Measured on the development laptop on 2026-12-02 with `--workers
 4` (the setting for sharing the machine with other work): 5518 tests passed, 11 skipped and 2 expected failures, in

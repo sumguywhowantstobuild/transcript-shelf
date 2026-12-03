@@ -626,13 +626,8 @@ def test_the_setup_guide_names_the_real_releases_page_and_does_not_promise_a_sig
     assert no_compare != section and installer_section_problems(no_compare) != []
 
 
-def test_no_tracked_file_names_a_real_windows_profile(git_isolated):
-    """Review finding 10: made-up profiles only (``C:\\Users\\MU-user``); the real account's folder is not in public files."""
-    real = re.compile(r"Users[\\/]+" + "Ar" + "iel" + r"\b")  # (the name is split so this file does not hold it either)
-    found = {path.relative_to(ROOT).as_posix(): [m.group(0) for m in real.finditer(path.read_text(encoding="utf-8"))]
-             for path in tracked_text_files() if real.search(path.read_text(encoding="utf-8"))}
-    assert found == {}
-    assert real.search("C:" + chr(92) + "Users" + chr(92) + "Ar" + "iel" + chr(92) + "x") and not real.search(r"C:\Users\MU-user")
+# (A real Windows profile path in a tracked file is caught by test_public_repo.py's test_history_holds_no_private_marker, which
+# reads the maintainer's private list, every file in every commit, case-insensitively; no account name is spelt in this repository.)
 
 
 def test_the_dated_installer_checks_in_the_setup_guide_say_they_are_of_the_earlier_build():

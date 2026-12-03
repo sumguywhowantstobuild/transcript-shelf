@@ -17,7 +17,9 @@ TEST_NAME = re.compile(r"`(test_[A-Za-z0-9_]+)`")
 SETTING_LIKE = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 FENCE = re.compile(r"^\s*(```|~~~)")
-OTHER_ENVIRONMENT_NAMES: set[str] = set()  # names the docs may write that are not settings (none yet)
+# Names the docs may write that are not settings: the maintainer's private marker list, read only by scripts/check.py's
+# private check and tests/test_public_repo.py.
+OTHER_ENVIRONMENT_NAMES: set[str] = {"TRANSCRIPT_SHELF_PRIVATE_MARKERS"}
 
 
 def real_test_names() -> set[str]:

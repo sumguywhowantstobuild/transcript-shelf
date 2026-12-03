@@ -29,6 +29,17 @@ jobs:
         with:
           fetch-depth: 0 # gitleaks reads the whole git history
           persist-credentials: false
+      # What GitHub shows once the repository is public includes every pull request's head (refs/pull/N/head), which the
+      # checkout does not fetch. The read-only token goes to this one command as environment (the checkout keeps none);
+      # gitleaks below then reads every ref, these included.
+      - name: Fetch the pull request heads
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          echo "::add-mask::$header"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$header" \
+            git fetch --no-tags origin '+refs/pull/*/head:refs/remotes/pull/*'
       - name: Install gitleaks (SHA-256 checked)
         run: |
           tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
@@ -53,7 +64,7 @@ jobs:
             exit 1
           fi
       - name: Scan the full history
-        run: gitleaks git . --no-banner --redact --verbose
+        run: gitleaks git . --no-banner --redact --verbose --log-opts=--all # every ref, as scripts/check.py scans
 
   tests:
     name: Tests
@@ -67,6 +78,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # the history tests read every commit (a default checkout holds one)
           persist-credentials: false # the tests need no token
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -173,3 +185,28 @@ jobs:
         run: pip-audit -r requirements-build.txt --require-hashes --strict
       - name: Audit the pinned engine dependencies
         run: pip-audit -r src/transcript_shelf/engine/requirements-engine.txt --require-hashes --strict
+
+  gate:
+    name: CI gate
+    # The one check a branch rule requires (set on GitHub when the repository is made public). A job that was skipped, left
+    # out of a rule's list or renamed would otherwise count as passed; the gate passes only when every job below passed
+    # (scripts/ci_gate.py decides, and its tests prove it). "always()" runs it when a job failed or the run was cancelled:
+    # a required check that is skipped counts as passed. Add every new job to "needs" (the script fails if one is missing).
+    if: always()
+    needs: [scan, tests, engine-pins, installer, deps]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every job must have passed
+        # Text from the event reaches the script as environment variables, never inside the command line.
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/') }}
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 scripts/ci_gate.py
