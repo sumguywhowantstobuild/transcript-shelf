@@ -35,7 +35,7 @@ def credential_target(request, monkeypatch):
     from study_transcriber import background, credential
 
     lock = None
-    name = f"study-transcriber/test-{uuid.uuid4().hex}"
+    name = f"transcript-shelf/test-{uuid.uuid4().hex}"
     if request.node.get_closest_marker("real_store") is not None:
         lock = fake_credential.RealStoreLock()
         lock.acquire()
@@ -134,7 +134,7 @@ def no_job_object(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_app_mutex(monkeypatch):
-    """``app.main_window`` and a running ``transcriber run`` hold the named mutex the installer looks for. A test run must
+    """``app.main_window`` and a running ``tshelf run`` hold the named mutex the installer looks for. A test run must
     not hold it (it would stop an install while the tests run); the real ones are tested in test_packaging.py and
     test_cli.py, under a made-up name."""
     monkeypatch.setattr("study_transcriber.app.hold_mutex", lambda: None)

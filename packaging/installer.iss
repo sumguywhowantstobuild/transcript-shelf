@@ -1,6 +1,6 @@
-; Inno Setup 7.1.x script for the per-user Transcriber installer. Compile with packaging\build.ps1, which passes the four
+; Inno Setup 7.1.x script for the per-user Transcript Shelf installer. Compile with packaging\build.ps1, which passes the four
 ; values below (nothing here is typed twice):
-;   /DAppVersion=<_version.py>   /DAppMutexName=<APP_MUTEX in mutex.py>   /DBundleDir=<PyInstaller's Transcriber folder>
+;   /DAppVersion=<_version.py>   /DAppMutexName=<APP_MUTEX in mutex.py>   /DBundleDir=<PyInstaller's TranscriptShelf folder>
 ;   /DOutputDir=<where the installer is written>
 ; The compiler's own version (ISPP's Ver): Inno Setup's programs carry an empty version resource and ISCC's banner
 ; prints none, so this is the one reliable place to check it.
@@ -21,27 +21,28 @@
 #endif
 
 [Setup]
-; A fixed id, never computed: a new installer with the same id replaces the old install in place (an upgrade).
-AppId={{BEC4A486-3D95-4302-993F-95EA9B80CF7A}
-AppName=Transcriber
+; A fixed id, never computed: a new installer with the same id replaces the old install in place (an upgrade). It is new
+; with the rename (Task 0c): an installer of the old name is a different app to Windows, never upgraded in place.
+AppId={{77071219-F937-4B32-8466-11D08C3726E5}
+AppName=Transcript Shelf
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}
 ; One person's own folder: no administrator prompt, no other user's account touched. The folder is fixed (the look block
 ; turns the folder page off and that must stay so) so the PATH entry and the uninstall always agree on it.
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\Transcriber
+DefaultDirName={localappdata}\Programs\Transcript Shelf
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; The running window (app.py) and a running `transcriber run` (cli.py) hold this mutex (mutex.py); setup and uninstall
+; The running window (app.py) and a running `tshelf run` (cli.py) hold this mutex (mutex.py); setup and uninstall
 ; refuse while it exists. Setup never closes the app itself.
 AppMutex={#AppMutexName}
 CloseApplications=no
 ; The install folder is added to the user's own PATH (see [Code]); other programs are told to read it again.
 ChangesEnvironment=yes
-UninstallDisplayName=Transcriber
-UninstallDisplayIcon={app}\TranscriberApp.exe
+UninstallDisplayName=Transcript Shelf
+UninstallDisplayIcon={app}\TranscriptShelf.exe
 OutputDir={#OutputDir}
-OutputBaseFilename=Transcriber-Setup-{#AppVersion}
+OutputBaseFilename=TranscriptShelf-Setup-{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 
@@ -90,11 +91,11 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Transcriber"; Filename: "{app}\TranscriberApp.exe"
-Name: "{autodesktop}\Transcriber"; Filename: "{app}\TranscriberApp.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Transcript Shelf"; Filename: "{app}\TranscriptShelf.exe"
+Name: "{autodesktop}\Transcript Shelf"; Filename: "{app}\TranscriptShelf.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\TranscriberApp.exe"; Description: "{cm:LaunchProgram,Transcriber}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\TranscriptShelf.exe"; Description: "{cm:LaunchProgram,Transcript Shelf}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 ; First of the uninstall: the program deletes its own key, settings, line and engine by name (half A, uninstall.py), and
@@ -102,7 +103,7 @@ Filename: "{app}\TranscriberApp.exe"; Description: "{cm:LaunchProgram,Transcribe
 ; the program files. It runs from the windowed program, started in view (never `runhidden`, and no other hide flag): Windows
 ; applies a program's start flag to the first window it shows, so a hidden start would hide those boxes, and the
 ; uninstaller (which waits for it) would wait for a box nobody can see. The console program deletes nothing.
-Filename: "{app}\TranscriberApp.exe"; Parameters: "--cleanup"; Flags: waituntilterminated; RunOnceId: "TranscriberCleanup"
+Filename: "{app}\TranscriptShelf.exe"; Parameters: "--cleanup"; Flags: waituntilterminated; RunOnceId: "TranscriptShelfCleanup"
 
 [Code]
 const

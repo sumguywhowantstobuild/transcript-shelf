@@ -772,7 +772,7 @@ class MainWindow(QMainWindow):
         self._open_outside = open_outside
         self._open_settings_file = proc.open_settings_file  # settings.env in Notepad (a test replaces it)
         self._open_windows_security = proc.open_windows_security  # its Ransomware protection page (a test replaces it)
-        self._program_location = app_program_path  # the installed TranscriberApp.exe, or None from the source
+        self._program_location = app_program_path  # the installed TranscriptShelf.exe, or None from the source
         self._home = home
         self._repo = repo
         # The transcripts folder as a string to compare with what a filed row says it was filed in. Worked out here, once,
@@ -814,7 +814,7 @@ class MainWindow(QMainWindow):
         self._now_tip = ""
         self._filed_key: list | None = None
 
-        self.setWindowTitle("Transcriber")
+        self.setWindowTitle("Transcript Shelf")
         self.setAcceptDrops(True)  # a video file dropped anywhere on the window is typed into the add box
         self.resize(1040, 760)
         self.setMinimumSize(400, 520)
@@ -970,7 +970,7 @@ class MainWindow(QMainWindow):
         elif action == "copy_program_location":
             program = self._program_location()
             if program is None:
-                self.show_reply(Reply("plain", "Only the installed Transcriber has a program location to copy."))
+                self.show_reply(Reply("plain", "Only the installed Transcript Shelf has a program location to copy."))
             else:
                 QApplication.clipboard().setText(str(program))
                 self.show_reply(Reply("plain", "Copied. In Browse all apps, paste it into the File name box."))

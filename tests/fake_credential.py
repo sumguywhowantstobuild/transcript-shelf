@@ -13,6 +13,8 @@ import ctypes
 import threading
 from ctypes import wintypes
 
+# Not renamed with the app: every checkout of the project on this account (an older one included) must take this same lock,
+# because they all use the one Windows Credential Manager, which loses or rolls back entries under overlapping use.
 LOCK_NAME = "Local\\study-transcriber-tests-real-credential-store"
 _WAIT_OBJECT_0 = 0
 _WAIT_ABANDONED = 0x80  # the process that held it ended: the lock is ours all the same
@@ -36,7 +38,7 @@ class RealBackendRefused(Exception):
 class BackendGuard:
     """Fail-closed cover over the real ``_write``, ``_read`` and ``_delete`` of ``credential``, put on once when the test
     process starts and never taken off. Windows' store is reached only for ``allowed`` (the exact per-test name of the test
-    running now, and only when it is marked ``real_store``); the production name and every other name are refused, and
+    running now, and only when it is marked ``real_store``); the production names and every other name are refused, and
     each refusal is recorded in ``refused``. So nothing that outlives its test (a held-up key check, a late callback) can
     read, overwrite or delete the laptop key or another test's entry, whatever monkeypatches are in place at that moment."""
 
@@ -49,7 +51,7 @@ class BackendGuard:
 
     def _cover(self, kind: str, call):
         def guarded(name, *args, **kwargs):
-            if name != self.allowed or name == PRODUCTION_TARGET:
+            if name != self.allowed or name in NEVER_ALLOWED:
                 self.refused.append((kind, name))
                 raise RealBackendRefused(f"a {kind} of {name!r} was refused: the real store is only for the active real_store test")
             return call(name, *args, **kwargs)
@@ -57,7 +59,11 @@ class BackendGuard:
         return guarded
 
 
-PRODUCTION_TARGET = "study-transcriber/inbox-key"  # the name credential.PRODUCTION_TARGET holds; never allowed here
+PRODUCTION_TARGET = "transcript-shelf/inbox-key"  # the name credential.PRODUCTION_TARGET holds; never allowed here
+# The target of the builds before the rename: a laptop key saved by one sits there until it is moved by hand, so no test may
+# reach it either.
+OLD_PRODUCTION_TARGET = "study-transcriber/inbox-key"
+NEVER_ALLOWED = (PRODUCTION_TARGET, OLD_PRODUCTION_TARGET)
 GUARD: BackendGuard | None = None
 
 

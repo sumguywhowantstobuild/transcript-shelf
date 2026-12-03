@@ -4,7 +4,7 @@ First checks the built bundle itself: every package file ``bundle_files.datas`` 
 at its place, so a file left out of the bundle stops the build here (the build environment's own copy of the package
 proves nothing about the bundle). Then writes the folder's marker file, copied from the bundle's own scaffold, and one
 made-up note (the package's own note writer, so it passes the checker), and prints the note's path inside the folder.
-The build then runs the built ``transcriber.exe check`` on it, which proves the bundle starts and reads its data.
+The build then runs the built ``tshelf.exe check`` on it, which proves the bundle starts and reads its data.
 """
 
 import sys

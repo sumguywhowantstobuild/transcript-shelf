@@ -336,7 +336,7 @@ def filed(title="A title", platform="tiktok", tags=("python", "data"), rel="tikt
 
 def test_window_frame_names_and_words(make):
     window = make()
-    assert window.windowTitle() == "Transcriber"
+    assert window.windowTitle() == "Transcript Shelf"
     assert (window.width(), window.height()) == (1040, 760)
     assert (window.minimumWidth(), window.minimumHeight()) == (400, 520)  # the narrow layout fits down to 400
     assert window.addBox.accessibleName() == "Link or video file"
@@ -1529,7 +1529,7 @@ def test_a_pasted_command_is_refused_if_the_list_changed_before_enter(make_fake,
 # ---- notices -----------------------------------------------------------------------------------------------------
 
 FFMPEG = Notice("ERROR", "check:ffmpeg", "It reads the sound out of each video.", "Check again", "check_again",
-                title="FFmpeg is not installed", steps=("Install FFmpeg.", "Open Transcriber again."), note=ERROR_NOTE)
+                title="FFmpeg is not installed", steps=("Install FFmpeg.", "Open Transcript Shelf again."), note=ERROR_NOTE)
 DENO = Notice("WARN", "check:deno", "Deno is not installed. Other sites work as usual.", "Check again", "check_again",
               title="YouTube links may fail", steps=("Install Deno.",), note="Links still run.")
 RECOVERED = Notice("INFO", "info:0", "Recovered one link.", "Dismiss", "dismiss")
@@ -1588,7 +1588,7 @@ def test_how_to_fix_shows_the_steps_inside_the_notice(make, qtbot):
     steps = label(notice_frame(window, "check:ffmpeg"), "noticeSteps")
     assert not steps.isVisible()
     qtbot.mouseClick(notice_button(window, "check:ffmpeg", "noticeHow"), Qt.MouseButton.LeftButton)
-    assert steps.isVisible() and steps.text() == "1. Install FFmpeg.\n2. Open Transcriber again."
+    assert steps.isVisible() and steps.text() == "1. Install FFmpeg.\n2. Open Transcript Shelf again."
     window._poll()  # the timer redraws: the notice is the same, so it stays open
     assert steps.isVisible()
     qtbot.mouseClick(notice_button(window, "check:ffmpeg", "noticeHow"), Qt.MouseButton.LeftButton)
@@ -1690,7 +1690,7 @@ def test_open_windows_security_starts_it_and_says_so_when_it_cannot(make_fake, q
 
 def test_copy_program_location_puts_the_installed_programs_path_on_the_clipboard(make_fake, qtbot, tmp_path):
     window = make_fake(notices=[PROTECTION], blocked=True)
-    program = tmp_path / "Programs" / "Transcriber" / "TranscriberApp.exe"
+    program = tmp_path / "Programs" / "Transcript Shelf" / "TranscriptShelf.exe"
     window._program_location = lambda: program
     QApplication.clipboard().setText("before")
     qtbot.mouseClick(notice_button(window, "check:repo:protection", "noticeHow"), Qt.MouseButton.LeftButton)
@@ -1701,7 +1701,7 @@ def test_copy_program_location_puts_the_installed_programs_path_on_the_clipboard
     QApplication.clipboard().setText("before")
     qtbot.mouseClick(notice_button(window, "check:repo:protection", "noticeStepButton1"), Qt.MouseButton.LeftButton)
     assert QApplication.clipboard().text() == "before"
-    assert window.replyLine.text() == "› Only the installed Transcriber has a program location to copy."
+    assert window.replyLine.text() == "› Only the installed Transcript Shelf has a program location to copy."
 
 
 def test_dismiss_clears_the_notice(make_fake, qtbot):

@@ -156,7 +156,7 @@ def close_handle(handle: int) -> None:
 
 def test_mutex_created_at_start(monkeypatch, qapp):
     """The named mutex exists for as long as the app runs (Inno's ``AppMutex`` looks for it), and the start creates it."""
-    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     assert open_mutex(name) is None  # the look-up can tell "not there" from "there"
     handle = app.create_mutex(name)
     assert handle
@@ -200,7 +200,7 @@ def test_a_mutex_that_cannot_be_created_never_stops_the_app(monkeypatch):
     from study_transcriber import mutex
 
     monkeypatch.setattr(mutex, "ctypes", NoKernel)
-    assert mutex.create_mutex("study-transcriber-test-never") is None
+    assert mutex.create_mutex("transcript-shelf-test-never") is None
     mutex.close_mutex(None)  # and nothing to let go of
     monkeypatch.setattr(app, "_held", None)
     REAL_HOLD_MUTEX()  # no error
@@ -311,11 +311,11 @@ def test_the_bundle_holds_every_package_data_file_the_package_declares(bundle_fi
 def test_the_installer_is_per_user_with_a_stable_id_and_the_planned_folder():
     setup = directives("Setup")
     assert setup["PrivilegesRequired"] == "lowest"
-    assert setup["DefaultDirName"] == r"{localappdata}\Programs\Transcriber"
-    # The id every released installer has carried: a different one (even a valid GUID) would install beside the old one
-    # instead of upgrading it, with two uninstall entries pointing at the same files.
-    assert setup["AppId"] == "{{BEC4A486-3D95-4302-993F-95EA9B80CF7A}"
-    assert setup["AppName"] == "Transcriber"
+    assert setup["DefaultDirName"] == r"{localappdata}\Programs\Transcript Shelf"
+    # The id every released installer has carried (new with the rename, Task 0c): a different one (even a valid GUID) would
+    # install beside the old one instead of upgrading it, with two uninstall entries pointing at the same files.
+    assert setup["AppId"] == "{{77071219-F937-4B32-8466-11D08C3726E5}"
+    assert setup["AppName"] == "Transcript Shelf"
     assert setup["ChangesEnvironment"] == "yes"
     assert setup["CloseApplications"] == "no"  # the mutex refuses a running app; setup never closes it on its own
 
@@ -323,8 +323,8 @@ def test_the_installer_is_per_user_with_a_stable_id_and_the_planned_folder():
 def test_the_start_menu_and_desktop_shortcuts_open_the_windowed_program():
     icons = [line for line in iss_lines() if line.lstrip().startswith("Name:") and "Filename:" in line]
     assert len(icons) == 2
-    assert all(r'Filename: "{app}\TranscriberApp.exe"' in line for line in icons)
-    assert any(line.lstrip().startswith('Name: "{autoprograms}\\Transcriber"') for line in icons)
+    assert all(r'Filename: "{app}\TranscriptShelf.exe"' in line for line in icons)
+    assert any(line.lstrip().startswith('Name: "{autoprograms}\\Transcript Shelf"') for line in icons)
     desktop = [line for line in icons if "{autodesktop}" in line]
     assert len(desktop) == 1 and "Tasks: desktopicon" in desktop[0]  # the desktop one is optional
     tasks = [line for line in iss_lines() if line.startswith('Name: "desktopicon"')]
@@ -356,8 +356,8 @@ def test_the_uninstall_runs_the_cleanup_first_as_the_frozen_connection_says():
     entries = section_entries("UninstallRun")
     assert len(entries) == 1
     (entry,) = entries
-    assert 'Filename: "{app}\\TranscriberApp.exe"' in entry and 'Parameters: "--cleanup"' in entry
-    assert "transcriber.exe" not in entry.lower().replace("transcriberapp.exe", "")  # the console program deletes nothing
+    assert 'Filename: "{app}\\TranscriptShelf.exe"' in entry and 'Parameters: "--cleanup"' in entry
+    assert "tshelf.exe" not in entry.lower().replace("transcriptshelf.exe", "")  # the console program deletes nothing
     flags = re.search(r'Flags: ([a-z ]+?);', entry).group(1).split()
     assert flags == ["waituntilterminated"]
     assert re.search(r'RunOnceId: "[A-Za-z]+"', entry)
@@ -479,27 +479,28 @@ def sealed_entry_run(tmp_path, entry: Path, program: str, *arguments: str) -> su
             "except SystemExit as ended:\n"
             "    print(ended.code, seen, any(name.startswith('PySide6') for name in sys.modules), "
             "'study_transcriber.app' in sys.modules)\n")
-    sealed = {**os.environ, "STUDY_TRANSCRIBER_HOME": str(tmp_path / "home"), "TEMP": str(tmp_path),
-              "TMP": str(tmp_path), "LOCALAPPDATA": str(tmp_path / "appdata")}
+    sealed = {**os.environ, "TRANSCRIPT_SHELF_HOME": str(tmp_path / "home"), "TEMP": str(tmp_path),
+              "TMP": str(tmp_path), "LOCALAPPDATA": str(tmp_path / "appdata"), "USERPROFILE": str(tmp_path / "profile")}
+    sealed.pop("STUDY_TRANSCRIBER_HOME", None)  # an override an older build read means nothing here
     return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                           timeout=60, env=sealed)
 
 
 def test_the_windowed_programs_entry_hands_cleanup_to_the_uninstall_before_any_window_or_qt(tmp_path):
-    """``TranscriberApp.exe --cleanup`` (what the uninstaller runs) starts at the package's ``__main__.py``: the clean-up is
+    """``TranscriptShelf.exe --cleanup`` (what the uninstaller runs) starts at the package's ``__main__.py``: the clean-up is
     handled first, with what follows the flag, and neither Qt nor the window's module is loaded."""
-    result = sealed_entry_run(tmp_path, PACKAGE / "__main__.py", "TranscriberApp.exe", "--cleanup")
+    result = sealed_entry_run(tmp_path, PACKAGE / "__main__.py", "TranscriptShelf.exe", "--cleanup")
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "6 [[]] False False"
-    result = sealed_entry_run(tmp_path, PACKAGE / "__main__.py", "TranscriberApp.exe", "--cleanup", "extra")
+    result = sealed_entry_run(tmp_path, PACKAGE / "__main__.py", "TranscriptShelf.exe", "--cleanup", "extra")
     assert result.stdout.strip() == "6 [['extra']] False False"  # the uninstall itself refuses anything after the flag
 
 
 def test_the_console_programs_entry_no_longer_cleans_up(tmp_path):
-    """Review finding F6: ``transcriber --cleanup`` typed in a terminal (the install folder is on the person's PATH) must
+    """Review finding F6: ``tshelf --cleanup`` typed in a terminal (the install folder is on the person's PATH) must
     never delete the key, the settings, the line and the engine. The command refuses it in plain words, and never reaches
     the clean-up."""
-    result = sealed_entry_run(tmp_path, PACKAGING / "cli_entry.py", "transcriber.exe", "--cleanup")
+    result = sealed_entry_run(tmp_path, PACKAGING / "cli_entry.py", "tshelf.exe", "--cleanup")
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "2 [] False False"
     assert "Installed apps" in result.stderr and "--cleanup" in result.stderr
@@ -524,7 +525,7 @@ def test_the_build_script_stops_on_a_failed_step_and_checks_the_inno_version():
 def test_the_spec_builds_two_programs_sharing_one_folder():
     spec = SPEC.read_text(encoding="utf-8")
     assert len(re.findall(r"(?m)^\w+ = EXE\(", spec)) == 2
-    assert re.search(r"name='TranscriberApp'", spec) and re.search(r"name='transcriber'", spec)
+    assert re.search(r"name='TranscriptShelf'", spec) and re.search(r"name='tshelf'", spec)
     assert len(re.findall(r"console=False", spec)) == 1 and len(re.findall(r"console=True", spec)) == 1
     assert len(re.findall(r"(?m)^\w+ = COLLECT\(", spec)) == 1  # one folder, one _internal
     assert "contents_directory='_internal'" in spec
@@ -535,7 +536,7 @@ def test_the_spec_builds_two_programs_sharing_one_folder():
 def test_the_smoke_check_reads_the_bundle_and_stops_on_a_file_left_out(bundle_files, tmp_path):
     """The smoke note's marker comes from the built bundle, and a package file missing there stops the build."""
     smoke = load("smoke_note")
-    bundle = tmp_path / "Transcriber"
+    bundle = tmp_path / "TranscriptShelf"
     fake_bundle(bundle_files, bundle / "_internal")
     assert smoke.missing_from_bundle(bundle) == []
     marker = bundle / "_internal" / "study_transcriber" / "scaffold" / "study-transcriber-repo.txt"
@@ -565,4 +566,4 @@ def test_ci_builds_the_installer_on_main_pull_requests_and_tags_with_a_pinned_in
     assert "innosetup-7.1.1-x64.exe" in ci
     assert "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0" in ci
     assert "refs/tags/" in ci and "github.base_ref == 'main'" in ci
-    assert "upload-artifact" in ci and "transcriber.exe" in ci and " check" in ci
+    assert "upload-artifact" in ci and re.search(r"(?<![A-Za-z])tshelf\.exe", ci) and " check" in ci

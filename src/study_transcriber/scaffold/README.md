@@ -1,6 +1,6 @@
 # Transcripts
 
-A library of video transcripts filed by the study transcriber. Each video gets one note, kept in a folder for its
+A library of video transcripts filed by Transcript Shelf. Each video gets one note, kept in a folder for its
 platform: `tiktok/`, `facebook/`, `instagram/`, `youtube/`, `x/` or `other/`. The folder opens as its own Obsidian vault.
 
 ## This repo is private

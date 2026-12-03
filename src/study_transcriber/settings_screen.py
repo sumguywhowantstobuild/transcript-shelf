@@ -14,7 +14,7 @@ after GitHub answered 200. It is in no file, log, label, message or tooltip.
 The theme is applied at Save without a restart. So are the words and the backup address: Save tells the running worker
 (``on_saved``), which uses the words for the next link it starts and checks a new backup address in the background before
 it sends anything to it (a cleared one stops the backup at once). The transcripts folder, the inbox and the expiry date
-are used the next time Transcriber opens. So is a new backup address while the saved folder is not the one the worker files
+are used the next time Transcript Shelf opens. So is a new backup address while the saved folder is not the one the worker files
 into (it would send that library's history to a destination chosen for another): Save writes it and does not tell the worker.
 
 A GitHub address for the library in use is first connected (Task 21f): on the background thread, once the folder is shown
@@ -107,7 +107,7 @@ _BACKUP_WORDS = {
 }
 _KEY_GITHUB_UNUSABLE = "GitHub did not give an answer this can use. Try again."
 _STAYS_CURRENT = ("yt-dlp updates itself at each start.\n"
-                  "The speech engine is fixed and checked by its fingerprint; a new Transcriber says when it needs a "
+                  "The speech engine is fixed and checked by its fingerprint; a new Transcript Shelf says when it needs a "
                   "newer one and the setup fetches it.\n"
                   "FFmpeg, Git and Deno update through their own installers and are checked at each start.")
 _DEVICE_ITEMS = {"Graphics card": "gpu", "Processor": "cpu"}  # what the choice shows, and the device each stands for
@@ -177,7 +177,7 @@ def join_words(words: list[str]) -> str:
 
 def ask_unsaved(parent) -> str:
     """"save", "discard" or "cancel" (keep editing)."""
-    box = QMessageBox(QMessageBox.Icon.Question, "Transcriber", _UNSAVED_QUESTION, parent=parent)
+    box = QMessageBox(QMessageBox.Icon.Question, "Transcript Shelf", _UNSAVED_QUESTION, parent=parent)
     save = box.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
     discard = box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
     box.addButton("Keep editing", QMessageBox.ButtonRole.RejectRole)
@@ -187,7 +187,7 @@ def ask_unsaved(parent) -> str:
 
 
 def ask_replace(parent) -> bool:
-    box = QMessageBox(QMessageBox.Icon.Warning, "Transcriber", FILE_CHANGED_QUESTION,
+    box = QMessageBox(QMessageBox.Icon.Warning, "Transcript Shelf", FILE_CHANGED_QUESTION,
                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, parent)
     box.setDefaultButton(QMessageBox.StandardButton.Cancel)
     return box.exec() == QMessageBox.StandardButton.Yes
@@ -762,7 +762,7 @@ class SettingsScreen(QWidget):
 
     def _build_updates(self, body: QVBoxLayout) -> None:
         self.versionLabel = _text("versionLabel", wrap=False)
-        ui.plain(self.versionLabel, f"Transcriber {_version.__version__}")
+        ui.plain(self.versionLabel, f"Transcript Shelf {_version.__version__}")
         self.versionCheck = _button("versionCheck", "Check for a new version")
         self.versionCheck.clicked.connect(self._check_version)
         body.addLayout(_row(self.versionLabel, self.versionCheck))
@@ -883,11 +883,11 @@ class SettingsScreen(QWidget):
             self._connect_backup(folder, saved_address, wanted, "TRANSCRIPTS_REMOTE" in changes)
         if "THEME" in changes:
             theme.apply(QApplication.instance(), changes["THEME"].lower())
-        later = (" The folder, inbox and expiry date are used the next time Transcriber opens."
+        later = (" The folder, inbox and expiry date are used the next time Transcript Shelf opens."
                  if set(changes) & {"TRANSCRIPTS_PATH", "INBOX_REPO", "KEYS_EXPIRE_ON"} else "")
         if held_back:  # the address waits for the next start too, alone or with the others
-            later = (" The folder, inbox, expiry date and backup address are used the next time Transcriber opens."
-                     if later else " The backup address is used the next time Transcriber opens.")
+            later = (" The folder, inbox, expiry date and backup address are used the next time Transcript Shelf opens."
+                     if later else " The backup address is used the next time Transcript Shelf opens.")
         self.leave.emit("Saved." + later)
         return True
 
@@ -1334,7 +1334,7 @@ class SettingsScreen(QWidget):
             self._say("Save or undo the folder change first.", bad=True)
             return
         if folder_key(self._settings.transcripts) != folder_key(self._active_folder):
-            self._say("Restart Transcriber to use the new folder first.", bad=True)
+            self._say("Restart Transcript Shelf to use the new folder first.", bad=True)
             return
         steps, home, settings, git = self._logic(), self._home, self._settings, self._git
         self.makeLibrary.setEnabled(False)

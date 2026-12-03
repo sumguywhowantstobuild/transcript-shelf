@@ -29,7 +29,7 @@ from study_transcriber.progress import Progress, clock_text, is_unstoppable, row
 IDLE_STATUS = "Idle. Nothing waiting."
 _BLOCKED_STATUS = "Waiting for the problem to be fixed"
 _POPUP_MS = 10000
-_NAME = "Transcriber"
+_NAME = "Transcript Shelf"
 
 TrayState = str  # "idle" | "working" | "needs"
 STATES = ("idle", "working", "needs")
@@ -89,7 +89,7 @@ def carrying_words(item) -> str | None:
     to Needs you instead, with its own notice)."""
     if item is None or item.interrupted >= 1:
         return None
-    return (f'Carrying on: "{row_title(item)}" was running when Transcriber stopped, so it starts again. '
+    return (f'Carrying on: "{row_title(item)}" was running when Transcript Shelf stopped, so it starts again. '
             "If it stops again, it goes to Needs you.")
 
 
@@ -139,9 +139,9 @@ _SITE_WORDS = (("tiktok.com", "a TikTok link"), ("youtube.com", "a YouTube link"
                ("facebook.com", "a Facebook link"), ("fb.watch", "a Facebook link"),
                ("instagram.com", "an Instagram link"), ("x.com", "an X link"), ("twitter.com", "an X link"))
 _STUCK_BODY = "Transcribe stopped: no new text for 10 minutes. The audio is kept; retry when you like."
-UNSTOPPABLE_BODY = ("A run could not be stopped. Close Transcriber and open it again; if links still fail, restart "
+UNSTOPPABLE_BODY = ("A run could not be stopped. Close Transcript Shelf and open it again; if links still fail, restart "
                     "the laptop.")
-_STILL_WORKING_BODY = "Transcriber keeps going in the tray and tells you when all is done."
+_STILL_WORKING_BODY = "Transcript Shelf keeps going in the tray and tells you when all is done."
 _PHONE_REFUSED_BODY = "The laptop key was refused, so shares are not being collected. They are safe on GitHub."
 _TITLE_LIMIT = 60  # Windows shows about 255 characters of a notification
 _REASON_LIMIT = 120
@@ -392,7 +392,7 @@ class TrayIcon(QSystemTrayIcon):
         self.statusAction = QAction(IDLE_STATUS, self._menu)
         self.statusAction.setEnabled(False)  # the status line is read, not clicked
         self.statusAction.setFont(theme.mono(12))
-        self.openAction = QAction("Open Transcriber", self._menu)
+        self.openAction = QAction("Open Transcript Shelf", self._menu)
         self.openAction.setFont(theme.sans(13, QFont.Weight.DemiBold))
         self.quitAction = QAction("Quit", self._menu)
         self.quitAction.setFont(theme.sans(13))

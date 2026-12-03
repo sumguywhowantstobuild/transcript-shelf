@@ -113,7 +113,7 @@ def draw_brand(painter, mode: str, width: int, height: int) -> None:
     painter.setPen(QColor(tokens["text"]))
     text_left = left + mark + 8 * scale
     painter.drawText(QRectF(text_left, top - mark, 300 * scale, mark * 3),
-                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Transcriber")
+                     Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "Transcript Shelf")
 
 
 def write_all(folder: Path) -> list[Path]:

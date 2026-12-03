@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
-Builds the Transcriber installer from a clean environment and writes its SHA-256 next to it.
+Builds the Transcript Shelf installer from a clean environment and writes its SHA-256 next to it.
 
 .DESCRIPTION
     1. a fresh virtual environment in build\venv (never the development .venv), with the three requirements files
        installed with hashes and wheels only, and the package installed from this folder
     2. the tests (unless -SkipTests: CI runs them in their own job)
-    3. PyInstaller: build\dist\Transcriber holds TranscriberApp.exe, transcriber.exe and _internal\
-    4. a smoke test: the built transcriber.exe checks a made-up note (proves the bundle starts and finds its data)
+    3. PyInstaller: build\dist\TranscriptShelf holds TranscriptShelf.exe, tshelf.exe and _internal\
+    4. a smoke test: the built tshelf.exe checks a made-up note (proves the bundle starts and finds its data)
     5. the installer's background pictures drawn, ISCC.exe found from Inno Setup's install, then the installer compiled
        into build\installer with its .sha256 beside it (not with -BundleOnly); installer.iss itself refuses any Inno
        Setup but 7.1.x
@@ -47,7 +47,7 @@ $Venv = Join-Path $Build 'venv'
 $Work = Join-Path $Build 'work'
 $Dist = Join-Path $Build 'dist'
 $Installer = Join-Path $Build 'installer'
-$Bundle = Join-Path $Dist 'Transcriber'
+$Bundle = Join-Path $Dist 'TranscriptShelf'
 $VenvPython = Join-Path $Venv 'Scripts\python.exe'
 
 function Step([string]$Text) {
@@ -153,14 +153,14 @@ Write-Host "version $Version, mutex $MutexName"
 Step 'Build the bundle with PyInstaller'
 Run $VenvPython @('-m', 'PyInstaller', '--noconfirm', '--clean', '--distpath', $Dist, '--workpath', $Work,
     (Join-Path $PSScriptRoot 'transcriber.spec'))
-foreach ($name in 'TranscriberApp.exe', 'transcriber.exe', '_internal\study_transcriber\engine_helper.py') {
+foreach ($name in 'TranscriptShelf.exe', 'tshelf.exe', '_internal\study_transcriber\engine_helper.py') {
     if (-not (Test-Path -LiteralPath (Join-Path $Bundle $name))) { throw "The bundle is missing $name" }
 }
 
-Step 'Smoke test: the built transcriber.exe checks a made-up note'
+Step 'Smoke test: the built tshelf.exe checks a made-up note'
 $Smoke = Join-Path $Build 'smoke'
 $note = Capture $VenvPython @((Join-Path $PSScriptRoot 'smoke_note.py'), $Smoke, $Bundle)
-Run (Join-Path $Bundle 'transcriber.exe') @('check', '--root', $Smoke, $note)
+Run (Join-Path $Bundle 'tshelf.exe') @('check', '--root', $Smoke, $note)
 
 if ($BundleOnly) {
     Step "Bundle built (-BundleOnly): $Bundle"
@@ -185,7 +185,7 @@ function Compile-Installer([string]$AppVersion, [string]$OutputDir) {
     # To the screen, not the pipeline: what ISCC prints must not become part of the path this returns.
     Run $Iscc @('/Qp', "/DAppVersion=$AppVersion", "/DAppMutexName=$MutexName", "/DBundleDir=$Bundle",
         "/DOutputDir=$OutputDir", "/DArtDir=$Art", (Join-Path $PSScriptRoot 'installer.iss')) | Out-Host
-    $written = Join-Path $OutputDir "Transcriber-Setup-$AppVersion.exe"
+    $written = Join-Path $OutputDir "TranscriptShelf-Setup-$AppVersion.exe"
     if (-not (Test-Path -LiteralPath $written)) { throw "The installer was not written: $written" }
     return $written
 }

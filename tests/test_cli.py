@@ -1,7 +1,7 @@
-"""The ``transcriber`` command (Task 17): ``add`` (a link, or a list in a file), ``run`` and ``check``.
+"""The ``tshelf`` command (Task 17): ``add`` (a link, or a list in a file), ``run`` and ``check``.
 
 ``add`` and ``check`` load no window; ``run`` files with the same worker as the window, here with the fake yt-dlp, engine
-helper and FFprobe of ``tests/fakes``, in a temporary working folder (``STUDY_TRANSCRIBER_HOME``-style, passed as ``env``),
+helper and FFprobe of ``tests/fakes``, in a temporary working folder (``TRANSCRIPT_SHELF_HOME``-style, passed as ``env``),
 so nothing here touches the person's own folder, line, key or window: the pipe, the job object and the start checks are
 replaced, and the real pipe is only reached by a helper process that is given a name of its own."""
 
@@ -94,7 +94,7 @@ class Install:
             git_in(self.folder, "add", "--", MARKER)
             git_in(self.folder, "commit", "-q", "-m", "first")
         self.engine = tmp_path / "engine"
-        self.env = {"STUDY_TRANSCRIBER_HOME": str(self.home), "USERPROFILE": str(tmp_path / "profile"),
+        self.env = {"TRANSCRIPT_SHELF_HOME": str(self.home), "USERPROFILE": str(tmp_path / "profile"),
                     "LOCALAPPDATA": str(tmp_path / "local")}
         self.write_settings()
 
@@ -623,7 +623,7 @@ def test_a_help_spelling_in_operand_position_is_an_entry_and_the_run_goes_on(cmd
     assert cmd("add", spelling, A) == Ran(2, [NOT_A_LINK], [])
     assert cmd("add", A, spelling) == Ran(2, ["Not added: the topic starts with a dash."], [])
     assert install.rows().waiting == []
-    assert cmd(spelling).code == 0 and cmd("run", spelling).out[0].startswith("usage: transcriber run")  # alone: help
+    assert cmd(spelling).code == 0 and cmd("run", spelling).out[0].startswith("usage: tshelf run")  # alone: help
 
 
 def test_an_option_shaped_tag_refuses_its_link_and_the_dash_is_never_an_option(cmd, install):
@@ -651,7 +651,7 @@ def test_run_with_only_option_shaped_words_refuses_them_before_anything_starts(c
 def test_the_help_flags_still_print_the_usage(cmd, capsys):
     for argv in (["--help"], ["add", "--help"], ["run", "-h"], ["check", "--help"]):
         ran = cmd(*argv)
-        assert ran.code == 0 and ran.err == [] and any(line.startswith("usage: transcriber") for line in ran.out), argv
+        assert ran.code == 0 and ran.err == [] and any(line.startswith("usage: tshelf") for line in ran.out), argv
 
 
 @pytest.mark.parametrize("argv", [[], ["bogus"], ["--bogus"], ["Add", A], ["run"], ["check"], ["check", "a", "b"]])
@@ -710,7 +710,7 @@ def test_an_open_window_draws_the_rows_the_command_added_without_waiting_for_its
                         poll_ms=3_600_000)  # drawn once; only a refresh can draw the new row
     qtbot.addWidget(window)
     window.show()
-    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     server = InstanceServer(name, window.bring_to_front, on_refresh=window.refresh)
     assert server.listen() is True
     helper = None
@@ -735,7 +735,7 @@ def test_an_open_window_draws_the_rows_the_command_added_without_waiting_for_its
 
 
 def test_tell_window_is_quick_and_quiet_when_no_window_is_open(qapp, monkeypatch):
-    monkeypatch.setattr(cli, "_window_name", lambda: f"study-transcriber-test-{uuid.uuid4().hex}")
+    monkeypatch.setattr(cli, "_window_name", lambda: f"transcript-shelf-test-{uuid.uuid4().hex}")
     started = time.monotonic()
     assert cli._tell_window() is None
     assert time.monotonic() - started < 3
@@ -767,7 +767,7 @@ def test_run_uses_the_configured_device(cmd, install, engine_calls):
     assert cmd("run", A).code == 0
     install.write_settings("ENGINE_DEVICE=cpu\n")
     assert cmd("run", B).code == 0
-    assert [call["STUDY_TRANSCRIBER_DEVICE"] for call in engine_calls()] == ["gpu", "cpu"]
+    assert [call["TRANSCRIPT_SHELF_DEVICE"] for call in engine_calls()] == ["gpu", "cpu"]
 
 
 def test_run_says_already_filed_and_counts_it_as_done(cmd, install):
@@ -896,7 +896,7 @@ def test_run_exit_30_returns_1_no_switch(cmd, install, engine_calls, monkeypatch
     install.write_settings("ENGINE_DEVICE=cpu\n")
     again = cmd("run", B)
     assert again.code == 1 and "could not be used on the processor." in again.out[0]
-    assert [call["STUDY_TRANSCRIBER_DEVICE"] for call in engine_calls()] == ["gpu", "cpu"]  # each on its configured device only
+    assert [call["TRANSCRIPT_SHELF_DEVICE"] for call in engine_calls()] == ["gpu", "cpu"]  # each on its configured device only
 
 
 def test_run_refused_while_window_open_exit_3(cmd, install, told, ytdlp_calls):
@@ -906,7 +906,7 @@ def test_run_refused_while_window_open_exit_3(cmd, install, told, ytdlp_calls):
         ran = cmd("run", A)
     finally:
         held.release()
-    assert ran.code == 3 and ran.out == [] and len(ran.err) == 1 and "Transcriber is open" in ran.err[0]
+    assert ran.code == 3 and ran.out == [] and len(ran.err) == 1 and "Transcript Shelf is open" in ran.err[0]
     assert install.rows().waiting == [] and ytdlp_calls() == [] and told == []  # nothing was added or started
     assert cmd("run", A).code == 0  # and it works once the window is closed
 
@@ -1006,7 +1006,7 @@ def test_run_tries_each_requested_row_once_in_order(cmd, install, monkeypatch):
 
 
 def test_run_marks_the_lock_as_a_commands_while_it_works_and_clears_it_after(cmd, install, monkeypatch):
-    """Review finding 11: a window launched meanwhile is told a command is filing, not that Transcriber is unresponsive."""
+    """Review finding 11: a window launched meanwhile is told a command is filing, not that Transcript Shelf is unresponsive."""
     inside: list[bool] = []
     real = cli.worker_loop
 
@@ -1042,12 +1042,12 @@ def named_mutex_exists(name: str) -> bool:
 
 
 def test_run_holds_the_apps_mutex_while_it_works_so_the_installer_refuses_an_upgrade_underneath_it(cmd, install, monkeypatch):
-    """End-of-plan review, F2: Inno's ``AppMutex`` saw only the window. A running ``transcriber run`` holds the same mutex
+    """End-of-plan review, F2: Inno's ``AppMutex`` saw only the window. A running ``tshelf run`` holds the same mutex
     for as long as it works (a made-up name stands in for the real one, so a test run never stops an install here), and lets
     it go when it ends, however it ends."""
     from study_transcriber import mutex
 
-    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     monkeypatch.setattr(mutex, "APP_MUTEX", name)
     monkeypatch.setattr(cli, "_hold_mutex", REAL_HOLD_MUTEX)
     seen: list[bool] = []
@@ -1068,7 +1068,7 @@ def test_run_holds_the_apps_mutex_while_it_works_so_the_installer_refuses_an_upg
 def test_run_refused_for_a_window_never_holds_the_mutex(cmd, install, monkeypatch):
     from study_transcriber import mutex
 
-    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     monkeypatch.setattr(mutex, "APP_MUTEX", name)
     monkeypatch.setattr(cli, "_hold_mutex", lambda: pytest.fail("the mutex was taken for a run that was refused"))
     held = acquire(install.home)  # a window
@@ -1094,7 +1094,7 @@ def test_the_windows_own_hold_and_the_commands_do_not_block_each_other(monkeypat
     starts while a command holds the name, or a command that does after the window, still gets its own handle."""
     from study_transcriber import mutex
 
-    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     first, second = mutex.create_mutex(name), mutex.create_mutex(name)
     try:
         assert first and second
@@ -1119,7 +1119,7 @@ def test_run_with_a_working_folder_that_cannot_be_used_is_a_start_problem_not_a_
     """Review finding 13."""
     occupied = tmp_path / "a-file-where-the-folder-should-be"
     occupied.write_text("not a folder", encoding="utf-8")
-    ran = cmd("run", A, env={**install.env, "STUDY_TRANSCRIBER_HOME": str(occupied)})
+    ran = cmd("run", A, env={**install.env, "TRANSCRIPT_SHELF_HOME": str(occupied)})
     assert ran.code == 3 and ran.out == [] and len(ran.err) == 1 and "working folder" in ran.err[0]
     assert occupied.read_text(encoding="utf-8") == "not a folder"
 
@@ -1307,7 +1307,7 @@ def test_check_reads_the_note_only_through_the_checker(cmd, install, monkeypatch
 # ---- loading, the entry points and the words ---------------------------------------------------------------------------------
 
 def run_helper(install, *argv):
-    result = subprocess.run([sys.executable, str(RUN_CLI), f"study-transcriber-test-{uuid.uuid4().hex}", *argv],
+    result = subprocess.run([sys.executable, str(RUN_CLI), f"transcript-shelf-test-{uuid.uuid4().hex}", *argv],
                             env={**os.environ, **install.env}, capture_output=True, text=True, stdin=subprocess.DEVNULL,
                             timeout=120)
     lines = result.stderr.splitlines()
@@ -1326,7 +1326,7 @@ def test_add_and_check_load_no_widgets_and_no_window(install):
 
 def test_the_module_entry_point_runs_the_command_and_the_console_script_names_main():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["scripts"] == {"transcriber": "study_transcriber.cli:main"}
+    assert pyproject["project"]["scripts"] == {"tshelf": "study_transcriber.cli:main"}
     assert cli.main.__module__ == "study_transcriber.cli"
 
 

@@ -31,23 +31,23 @@ from study_transcriber.note import clean_line, safe_url, yaml_text
 from study_transcriber.proc import Result, run
 from study_transcriber.settings import Settings
 
-MARKER = ".study-transcriber-repo"
+MARKER = ".study-transcriber-repo"  # a fixed format label, not the product's name: every library made before the rename has it
 _GIT_SECONDS = 30
 _HEAD_BYTES = 8192  # the front matter is far smaller; only the top of a note is read to find its id
 # Said after "The transcripts folder at <path> cannot be written to" when Windows refused the write and its ransomware
 # protection is on: that protection blocks programs it does not know from Documents, Pictures, Music and Videos, and a
-# new Transcriber is one (Task 19 live check, Defender event 1123). ``notices`` gives the steps to allow it.
-BLOCKED_BY_PROTECTION = ": Windows' ransomware protection (Controlled folder access) is blocking Transcriber there."
+# new Transcript Shelf is one (Task 19 live check, Defender event 1123). ``notices`` gives the steps to allow it.
+BLOCKED_BY_PROTECTION = ": Windows' ransomware protection (Controlled folder access) is blocking Transcript Shelf there."
 # Where a person allows a program through that protection, in Windows Security's own words (said by the notice and by setup).
 ALLOW_PATH = ("Windows Security, then Virus & threat protection, then Manage ransomware protection, then Allow an app "
               "through Controlled folder access")
 
 
 def app_program_path() -> Path | None:
-    """The installed window program, ``TranscriberApp.exe`` beside the running one, for the person to paste into Windows
+    """The installed window program, ``TranscriptShelf.exe`` beside the running one, for the person to paste into Windows
     Security's Browse all apps; None when run from the source (there is no program of its own to allow)."""
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent / "TranscriberApp.exe"
+        return Path(sys.executable).parent / "TranscriptShelf.exe"
     return None
 _PROTECTION_KEY = r"SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access"
 _PROTECTION_POLICY_KEY = (r"SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard"

@@ -13,7 +13,7 @@ dependencies = ["PySide6-Essentials==6.12.0", "PyYAML==6.0.3"]
 
 # The command for automations and sessions (a source install has it too; the installer's own is Task 18's).
 [project.scripts]
-transcriber = "study_transcriber.cli:main"
+tshelf = "study_transcriber.cli:main"
 
 # The one place the version number lives; the Settings screen and the package both read it from there.
 [tool.setuptools.dynamic]

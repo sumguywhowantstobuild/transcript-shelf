@@ -269,12 +269,12 @@ def test_a_file_made_as_the_dialog_returns_is_never_replaced_without_a_yes(tmp_p
 
 def test_a_temporary_file_this_save_did_not_create_is_never_removed(tmp_path, monkeypatch):
     """A forced collision of the temporary name: the file already there keeps its bytes, and the save fails."""
-    other = tmp_path / ".transcriber-fixed.tmp"
+    other = tmp_path / ".transcript-shelf-fixed.tmp"
     other.write_bytes(b"OTHER")
     monkeypatch.setattr(savefile, "_random_name", lambda: "fixed")
     with pytest.raises(SaveError):
         save(tmp_path, tmp_path / "mine")
-    assert other.read_bytes() == b"OTHER" and files(tmp_path) == [".transcriber-fixed.tmp"]
+    assert other.read_bytes() == b"OTHER" and files(tmp_path) == [".transcript-shelf-fixed.tmp"]
 
 
 def test_the_temporary_name_is_left_alone_once_the_file_is_in_place(tmp_path, monkeypatch):

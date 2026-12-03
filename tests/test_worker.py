@@ -2533,7 +2533,7 @@ def test_try_now_still_pushes_after_the_mismatch_is_fixed(pushing, line, repo, b
 # ---- Task 22, half 2: the device, the gate, and the retry with kept audio ------------------------------------------------
 
 def devices_run(engine_calls) -> list:
-    return [row["STUDY_TRANSCRIBER_DEVICE"] for row in engine_calls()]
+    return [row["TRANSCRIPT_SHELF_DEVICE"] for row in engine_calls()]
 
 
 def test_the_engine_runs_on_the_device_the_settings_name(ctx, line, repo, engine_calls, ids_from_urls):

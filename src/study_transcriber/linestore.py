@@ -126,7 +126,7 @@ class DamagedFile(Exception):
 
 
 class NewerFile(Exception):
-    """The file was saved by a newer Transcriber than this one. It is left exactly as it is."""
+    """The file was saved by a newer Transcript Shelf than this one. It is left exactly as it is."""
 
 
 def _is_damage(exc: sqlite3.DatabaseError) -> bool:

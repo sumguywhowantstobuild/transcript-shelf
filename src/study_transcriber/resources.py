@@ -7,6 +7,9 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 # The files first setup puts into a new transcripts folder: stored name (inside ``scaffold/``) -> the name it is copied
 # under. Stored under names that are not live in the code repo (a file named CLAUDE.md or .gitignore would act here).
 # Nothing copies them in this module; first setup does.
+#
+# The stored name ``study-transcriber-repo.txt`` and the marker's name ``.study-transcriber-repo`` are fixed format labels, not the
+# product's name: every library made before the rename has the marker, and the tool files notes only where it is.
 REQUIRED_SCAFFOLD = {
     "README.md": "README.md",
     "gitignore.txt": ".gitignore",

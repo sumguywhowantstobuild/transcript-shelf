@@ -4,7 +4,7 @@
                                                        and <out dir>\\subtitles.srt
     engine_helper.py --self-check                      load the engine and the model, encode one block, exit
 
-Both need ``STUDY_TRANSCRIBER_DEVICE`` in the environment, ``gpu`` or ``cpu``: the tool sets it on every run (a missing or
+Both need ``TRANSCRIPT_SHELF_DEVICE`` in the environment, ``gpu`` or ``cpu``: the tool sets it on every run (a missing or
 other value is a wrong call and exits 2 before anything of the engine is imported). ``gpu`` loads the model on the graphics
 card; ``cpu`` loads it on the processor with ``compute_type="int8"``.
 
@@ -40,7 +40,7 @@ EXIT_USAGE = 2
 EXIT_ENGINE = 30  # the engine or the graphics card
 EXIT_AUDIO = 31  # the audio could not be decoded
 USAGE = "usage: engine_helper.py --self-check | engine_helper.py <audio> <out dir> <word list>"
-DEVICE_VARIABLE = "STUDY_TRANSCRIBER_DEVICE"
+DEVICE_VARIABLE = "TRANSCRIPT_SHELF_DEVICE"
 DEVICES = ("gpu", "cpu")
 DEVICE_USAGE = f"usage: set {DEVICE_VARIABLE} to gpu or cpu"
 SELF_CHECK_FLAG = "--self-check"
@@ -460,7 +460,7 @@ def _clean_exit() -> int:
 
 
 def _device_from_environment() -> str | None:
-    """``gpu`` or ``cpu`` exactly as the tool wrote it into ``STUDY_TRANSCRIBER_DEVICE``; None for anything else."""
+    """``gpu`` or ``cpu`` exactly as the tool wrote it into ``TRANSCRIPT_SHELF_DEVICE``; None for anything else."""
     value = os.environ.get(DEVICE_VARIABLE)
     return value if value in DEVICES else None
 

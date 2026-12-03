@@ -2,7 +2,7 @@
 
 The first copy listens on a local pipe named from the user's SID (``server_name``), so another account's copy is never
 reached and the pipe is for this user only. A second launch (``ask_first_to_show``) connects, says ``show`` and waits
-for ``ok``. The command (``transcriber add``) says ``refresh`` the same way (``ask_first_to_refresh``), so a window that
+for ``ok``. The command (``tshelf add``) says ``refresh`` the same way (``ask_first_to_refresh``), so a window that
 is open draws the line it has just been given links in. The server accepts only those two exact words: anything else,
 anything long, or silence is disconnected with no reply and no call, so a stranger's bytes on the pipe can do nothing.
 """
@@ -31,7 +31,7 @@ _RETRY_SECONDS = 0.1
 
 
 def server_name() -> str:
-    """``study-transcriber-`` and the current user's SID (``S-1-5-21-...``)."""
+    """``transcript-shelf-`` and the current user's SID (``S-1-5-21-...``)."""
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
@@ -55,7 +55,7 @@ def server_name() -> str:
         if not advapi32.ConvertSidToStringSidW(sid_pointer, ctypes.byref(text)):
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            return "study-transcriber-" + ctypes.wstring_at(text.value)
+            return "transcript-shelf-" + ctypes.wstring_at(text.value)
         finally:
             kernel32.LocalFree(text)
     finally:

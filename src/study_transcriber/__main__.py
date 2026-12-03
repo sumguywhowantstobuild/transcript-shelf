@@ -2,9 +2,9 @@ import sys
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--cleanup":
-        # The uninstaller's own call (``TranscriberApp.exe --cleanup``, run in view by installer.iss): handled before any window
+        # The uninstaller's own call (``TranscriptShelf.exe --cleanup``, run in view by installer.iss): handled before any window
         # is made or Qt loaded. It is here and not in the command because this program has no console to hide, and the
-        # ``transcriber`` command no longer reaches it. Typing ``TranscriberApp --cleanup`` (or ``python -m study_transcriber
+        # ``tshelf`` command no longer reaches it. Typing ``TranscriptShelf --cleanup`` (or ``python -m study_transcriber
         # --cleanup`` from source) still runs it without a question: not documented, parked by the stop rule (end-of-plan
         # review, 2026-12-02). The clean-up shows its own message boxes (uninstall.py).
         from study_transcriber import uninstall

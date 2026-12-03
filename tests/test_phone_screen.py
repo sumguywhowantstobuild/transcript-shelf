@@ -228,12 +228,12 @@ STEP_WORDS = {
         "Signed in to GitHub: a key for the inbox only, with Issues read and write, lasting 366 days. GitHub shows it "
         "once."),
     2: ("Install HTTP Shortcuts", "GOOGLE PLAY OR F-DROID", "Free and open source. The F-Droid build sends no crash reports."),
-    3: ('Import "Send to transcriber"', "IN THE APP",
+    3: ('Import "Send to Transcript Shelf"', "IN THE APP",
         "Import the ready-made shortcut from the guide, then fill in the inbox name and paste the key into its secret "
         "value. Turn on the app lock. Afterwards copy something else, so the key leaves the clipboard."),
     4: ("Write down when the key expires", "HERE", "The date GitHub showed when you made the key."),
     5: ("Share one post", "PHONE",
-        'In TikTok, Facebook, Instagram or X: Share, then "Send to transcriber". "Saved to inbox" should follow.'),
+        'In TikTok, Facebook, Instagram or X: Share, then "Send to Transcript Shelf". "Saved to inbox" should follow.'),
     6: ("See it arrive here", "HERE",
         "The laptop checks the inbox every 5 minutes while it is open, and when it opens."),
 }
@@ -245,7 +245,7 @@ def test_the_page_has_the_header_the_this_laptop_block_and_the_six_steps_in_the_
     assert text_of(page, "phoneTitle") == "PHONE SETUP"
     assert text_of(page, "phoneProgress") == "0 of 6 done · about 10 minutes, Android"
     assert text_of(page, "phoneLaptopLabel") == "THIS LAPTOP"
-    assert page.phoneInbox.placeholderText() == "you/transcriber-inbox" and page.phoneInbox.accessibleName() == "Inbox name"
+    assert page.phoneInbox.placeholderText() == "you/transcript-shelf-inbox" and page.phoneInbox.accessibleName() == "Inbox name"
     assert page.phoneKey.placeholderText() == "Paste the key you made for this laptop"
     assert page.phoneKey.echoMode() == QLineEdit.EchoMode.Password and page.phoneKeyCheck.text() == "Check and save"
     assert page.phoneInboxCopy.text() == "Copy"
@@ -260,7 +260,7 @@ def test_the_page_has_the_header_the_this_laptop_block_and_the_six_steps_in_the_
     assert [child(page, QPushButton, f"phoneDone{n}").text() for n in range(1, 6)] == ["Mark done"] * 5
     assert page.findChild(QPushButton, "phoneDone6") is None  # the last step ticks itself
     assert text_of(page, "phoneHelpLabel") == "IF IT DOESN'T WORK"
-    assert text_of(page, "phoneHelp1") == '"Send to transcriber" isn\'t in the Share menu.'
+    assert text_of(page, "phoneHelp1") == '"Send to Transcript Shelf" isn\'t in the Share menu.'
     assert text_of(page, "phoneHelp1Text") == (
         'Tick "Allow Receiving Value from Share Dialog" on the shared_text variable, and "Show as app shortcut on launcher" '
         "on the shortcut (the guide shows both). The first time, Android may put it under More.")
@@ -664,9 +664,9 @@ def test_while_the_repository_is_private_get_the_shortcut_shows_the_file_and_the
     assert text_of(page, "phoneText3").endswith("Send this file to the phone yourself (for example by email), then open it "
                                                 "with HTTP Shortcuts.")
     click(page, "phoneGuide3")
-    shortcut = resources.path("phone/send-to-transcriber.json")
+    shortcut = resources.path("phone/send-to-transcript-shelf.json")
     assert link.opened == [shortcut.parent] and shortcut.is_file()  # the folder that holds the file
-    assert text_of(page, "phoneReply") == "› The shortcut file is in the folder that opened: send-to-transcriber.json"
+    assert text_of(page, "phoneReply") == "› The shortcut file is in the folder that opened: send-to-transcript-shelf.json"
 
 
 def test_the_renew_guide_button_opens_the_renewing_keys_section(make, link):

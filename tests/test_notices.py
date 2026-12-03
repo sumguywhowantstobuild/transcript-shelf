@@ -166,12 +166,12 @@ def test_backup_states_become_notices():
 
 def test_a_public_or_not_github_backup_is_a_notice_that_says_why_and_offers_no_try_now():
     """Nothing is pushed to a public repository or an address that is not GitHub. The answer is kept until the tool
-    starts again, so Try now would not change it: the steps end with opening Transcriber again."""
+    starts again, so Try now would not change it: the steps end with opening Transcript Shelf again."""
     public = notices.backup_notice(BackupState("needs_you", notes=2, reason="public"), REPO)
     assert (public.level, public.key, public.title) == ("WARN", "backup", "Backup off")
     assert public.text == "2 notes wait. The backup repository is public, so nothing is sent to it."
     assert not public.fix and not public.fix_label and public.stacked
-    assert "private" in public.steps[0] and public.steps[-1] == "Close Transcriber and open it again."
+    assert "private" in public.steps[0] and public.steps[-1] == "Close Transcript Shelf and open it again."
     other = notices.backup_notice(BackupState("needs_you", reason="not_github"), REPO)
     assert other.text == "The backup address is not a GitHub repository, so nothing is sent."
     assert "https://github.com/owner/name" in other.steps[0] and not other.fix
@@ -351,15 +351,15 @@ def test_a_folder_blocked_by_ransomware_protection_says_how_to_allow_the_app(mon
 
     message = rf"The transcripts folder at C:\Users\x\Documents\Transcripts cannot be written to{BLOCKED_BY_PROTECTION}"
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", str(tmp_path / "Programs" / "Transcriber" / "TranscriberApp.exe"))
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "Programs" / "Transcript Shelf" / "TranscriptShelf.exe"))
     (found,) = notices.startup_notices(None, [message], [], [])
     assert found.title == "Windows is blocking the transcripts folder" and found.text == message
     assert (found.fix, found.other) == ("check_again", "open_settings")
     assert "Allow an app through Controlled folder access" in found.steps[0] and "Open Windows Security" in found.steps[0]
     # Windows lists a program it just blocked under Recently blocked apps, so nobody needs the long path in AppData
     # (Task 19 live re-run: the path could not be copied out of the steps); Browse all apps is the fallback.
-    assert "Recently blocked apps" in found.steps[1] and "TranscriberApp.exe" in found.steps[1]
-    assert "transcriber.exe" in found.steps[1] and "Copy program location" in found.steps[1]
+    assert "Recently blocked apps" in found.steps[1] and "TranscriptShelf.exe" in found.steps[1]
+    assert "(and tshelf.exe too" in found.steps[1] and "Copy program location" in found.steps[1]
     assert "AppData" not in found.steps[1]
     assert "open it again" in found.steps[2]
     assert found.step_buttons == (("Open Windows Security", "open_windows_security"),
@@ -373,8 +373,8 @@ def test_the_program_location_is_the_installed_app_and_none_from_the_source(monk
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     assert repo.app_program_path() is None
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", str(tmp_path / "Programs" / "Transcriber" / "transcriber.exe"))
-    assert repo.app_program_path() == tmp_path / "Programs" / "Transcriber" / "TranscriberApp.exe"  # the window's one
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "Programs" / "Transcript Shelf" / "tshelf.exe"))
+    assert repo.app_program_path() == tmp_path / "Programs" / "Transcript Shelf" / "TranscriptShelf.exe"  # the window's one
 
 
 def test_windows_security_opens_at_its_ransomware_page_through_explorer(monkeypatch):

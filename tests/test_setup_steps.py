@@ -632,7 +632,7 @@ def test_an_unexpected_error_ends_the_run_in_plain_words(home, settings, error):
     assert wait_until(lambda: run_.done)  # a run that never ended would leave the screen at WORKING for ever
     assert run_.result.ok is False and "secret" not in run_.result.message
     assert run_.result.message == ("The speech engine could not be changed because of an unexpected problem. Close "
-                                   "Transcriber, open it again and try again.")
+                                   "Transcript Shelf, open it again and try again.")
     assert not gate.paused
 
 
@@ -712,7 +712,7 @@ def clip_seconds() -> int:
 
 def test_try_clip_passes_and_fails(home, settings, monkeypatch):
     seen: list[dict] = []
-    answer: dict = {"cues": [Cue(0.0, 2.0, "This is the Transcriber test clip."), Cue(2.0, 3.0, "One, two, three.")]}
+    answer: dict = {"cues": [Cue(0.0, 2.0, "This is the Transcript Shelf test clip."), Cue(2.0, 3.0, "One, two, three.")]}
 
     def fake_transcribe(tools, used, audio, out_dir, **more):
         seen.append({"tools": tools, "settings": used, "audio": audio, "out_dir": out_dir, "more": more,
@@ -836,8 +836,8 @@ def test_a_folder_the_protection_will_not_let_be_made_names_it_with_what_to_do(t
     assert not result.ok
     assert result.message.startswith(f"The folder at {folder} could not be created{repo.BLOCKED_BY_PROTECTION}")
     assert str(tmp_path / "Users" / "someone" / "Transcripts") in result.message  # a place it does not guard
-    assert repo.ALLOW_PATH in result.message  # or allow Transcriber, by Windows Security's own path
-    assert "Recently blocked apps" in result.message and "TranscriberApp.exe" in result.message  # what to pick there
+    assert repo.ALLOW_PATH in result.message  # or allow Transcript Shelf, by Windows Security's own path
+    assert "Recently blocked apps" in result.message and "TranscriptShelf.exe" in result.message  # what to pick there
     assert "Programs" not in result.message  # no long install path to type (Task 19 live re-run)
 
 
@@ -975,7 +975,7 @@ def test_a_marker_that_is_not_a_plain_file_is_not_taken(tmp_path, home, settings
 
 
 def test_folder_inside_captions_or_engine_refused(tmp_path, home, settings):
-    inside = "That folder is inside Transcriber's own files. Pick another folder."
+    inside = "That folder is inside Transcript Shelf's own files. Pick another folder."
     elsewhere = replace(settings, engine=tmp_path / "somewhere" / "engine")
     for used, folder in ((settings, home / "captions"), (settings, home / "captions" / "mine"),
                          (settings, home / "engine" / "notes"), (elsewhere, tmp_path / "somewhere" / "engine"),
@@ -1017,7 +1017,7 @@ def test_library_mode_checks_the_folder_the_same_way_first(tmp_path, home, setti
     assert steps.prepare_folder(home, settings, link, "library", git=NoGit()).message == (
         "That folder is a link to somewhere else. Pick the real folder.")
     assert steps.prepare_folder(home, settings, home / "captions" / "x", "library", git=NoGit()).message == (
-        "That folder is inside Transcriber's own files. Pick another folder.")
+        "That folder is inside Transcript Shelf's own files. Pick another folder.")
 
 
 # ---- the transcripts folder as a library ---------------------------------------------------------------------------
@@ -1090,7 +1090,7 @@ def test_a_library_folder_with_other_files_is_refused_and_untouched(tmp_path, ho
     (folder / "youtube").mkdir()
     before = snapshot(folder)
     result = steps.prepare_folder(home, settings, folder, "library")
-    assert result == StepResult(False, "That folder has other files in it. Pick an empty folder, or one Transcriber made "
+    assert result == StepResult(False, "That folder has other files in it. Pick an empty folder, or one Transcript Shelf made "
                                        "before.")
     assert snapshot(folder) == before and not (folder / ".git").exists() and not (home / "settings.env").exists()
 
@@ -1373,8 +1373,8 @@ def test_shortcut_paths_passed_as_arguments(tmp_path, monkeypatch):
         assert cmd[1:4] == ["-NoProfile", "-NonInteractive", "-Command"]
         assert cmd[4] == steps.SHORTCUT_SCRIPT  # the script is the same text whatever the paths are
         pythonw = str(Path(sys.executable).with_name("pythonw.exe"))
-        assert cmd[5:] == [pythonw, str(Path(sys.executable).parent), str(expected["programs"] / "Transcriber.lnk"),
-                           str(expected["desktop"] / "Transcriber.lnk")]
+        assert cmd[5:] == [pythonw, str(Path(sys.executable).parent), str(expected["programs"] / "Transcript Shelf.lnk"),
+                           str(expected["desktop"] / "Transcript Shelf.lnk")]
         assert "shell" not in kwargs and kwargs.get("timeout")
         script = cmd[4]
         for text in (*map(str, expected.values()), pythonw, "evil", "Start", "Desk"):
@@ -1390,10 +1390,10 @@ def test_shortcut_places_are_chosen_by_the_two_boxes(tmp_path, monkeypatch):
     assert fake.calls == []
     only_menu = steps.make_shortcuts(True, False, run=fake)
     assert only_menu == StepResult(True, "Added to the Start menu.")
-    assert fake.calls[0][0][5:][2:] == [str(tmp_path / "programs" / "Transcriber.lnk"), ""]  # the unused place is empty
+    assert fake.calls[0][0][5:][2:] == [str(tmp_path / "programs" / "Transcript Shelf.lnk"), ""]  # the unused place is empty
     only_desktop = steps.make_shortcuts(False, True, run=fake)
     assert only_desktop == StepResult(True, "Added to the desktop.")
-    assert fake.calls[1][0][5:][2:] == ["", str(tmp_path / "desktop" / "Transcriber.lnk")]
+    assert fake.calls[1][0][5:][2:] == ["", str(tmp_path / "desktop" / "Transcript Shelf.lnk")]
 
 
 @pytest.mark.parametrize("answer", [Result(1, "", "boom: C:\\secret"), Result(-1, "", "", True), OSError("no powershell")])
@@ -1433,7 +1433,7 @@ def test_the_shortcuts_really_are_made_from_paths_with_awkward_characters(tmp_pa
     assert before == ["Desk top é\\already-here.txt"]  # (counted: something is there to be left alone)
     result = steps.make_shortcuts(True, True)
     assert result == StepResult(True, "Added to the Start menu and to the desktop.")
-    links = [programs / "Transcriber.lnk", desktop / "Transcriber.lnk"]
+    links = [programs / "Transcript Shelf.lnk", desktop / "Transcript Shelf.lnk"]
     after = make_listing(tmp_path)  # before the read-back below, which makes nothing
     assert added_files(before, after) == sorted(os.path.relpath(link, tmp_path) for link in links)  # the two links, nothing else
     assert all(link.is_file() and link.stat().st_size > 0 for link in links)
@@ -2137,7 +2137,7 @@ def test_an_unborn_git_that_setup_did_not_make_is_refused_untouched(tmp_path, ho
     before = snapshot(folder)
     spy = Spy()
     result = steps.prepare_folder(home, settings, folder, "library", git=spy)
-    assert result == StepResult(False, "That folder has other files in it. Pick an empty folder, or one Transcriber made "
+    assert result == StepResult(False, "That folder has other files in it. Pick an empty folder, or one Transcript Shelf made "
                                        "before.")
     assert (folder / ".git" / "config").read_bytes() == config and (folder / ".git" / "HEAD").read_bytes() == head
     assert snapshot(folder) == before and not (home / "settings.env").exists()
@@ -2315,7 +2315,7 @@ def test_a_relative_folder_is_resolved_like_the_settings_do(tmp_path, home, sett
     assert load_settings(home, {}).transcripts == home / "Notes"
     assert f"TRANSCRIPTS_PATH={home / 'Notes'}" in (home / "settings.env").read_text(encoding="utf-8")  # absolute in the file
     inside = steps.prepare_folder(home, settings, Path("captions") / "mine", mode, git=NoGit())
-    assert inside.message == "That folder is inside Transcriber's own files. Pick another folder."  # judged where it lands
+    assert inside.message == "That folder is inside Transcript Shelf's own files. Pick another folder."  # judged where it lands
     assert list(elsewhere.iterdir()) == [] and not (home / "captions").exists()
 
 

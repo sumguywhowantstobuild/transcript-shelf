@@ -1,6 +1,6 @@
 """The laptop key, kept only in Windows Credential Manager.
 
-One generic credential, target ``study-transcriber/inbox-key``, persisted on this machine only
+One generic credential, target ``transcript-shelf/inbox-key``, persisted on this machine only
 (``CRED_PERSIST_LOCAL_MACHINE``: it never roams to another computer). The secret is written, read and removed through
 ``CredWriteW``, ``CredReadW``, ``CredFree`` and ``CredDeleteW`` with ``ctypes``; nothing else in the tool stores it, and
 nothing but ``net`` ever sends it. It is never part of an error: every failure here is a fixed sentence.
@@ -13,7 +13,7 @@ import ctypes
 import time
 from ctypes import wintypes
 
-PRODUCTION_TARGET = "study-transcriber/inbox-key"
+PRODUCTION_TARGET = "transcript-shelf/inbox-key"
 SAVE_FAILED = "The laptop key could not be saved on this laptop."
 READ_FAILED = "The laptop key could not be read from this laptop."
 DELETE_FAILED = "The laptop key could not be removed from this laptop."
@@ -24,7 +24,7 @@ _ERROR_NOT_FOUND = 1168
 _MAX_BLOB_BYTES = 5 * 512  # CRED_MAX_CREDENTIAL_BLOB_SIZE
 _ATTEMPTS = 5
 _RETRY_SECONDS = 0.05  # the wait after the first failed attempt; each next one waits longer
-_USER_NAME = "study-transcriber"
+_USER_NAME = "transcript-shelf"
 
 
 class CredentialError(Exception):

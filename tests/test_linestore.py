@@ -335,7 +335,7 @@ def test_outbox_is_shared_by_the_window_thread_and_the_worker_thread(db):
 
 # -- Task 7: schema version 2, the filed table, the meta table ------------------------------------------
 
-# The file as every Transcriber before Task 7 made it (copied here: the tests must not follow the code under test).
+# The file as every Transcript Shelf before Task 7 made it (copied here: the tests must not follow the code under test).
 V1_LINKS = """
 CREATE TABLE links (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -633,7 +633,7 @@ def test_remove_clear_and_retry_are_shared_by_the_window_thread_and_the_worker_t
 
 # -- Task 22, half 1: the filing folder on filed rows (schema version 3) --------------------------------------------
 
-# The file as Transcriber made it at version 2 (copied here: the test must not follow the code under test).
+# The file as Transcript Shelf made it at version 2 (copied here: the test must not follow the code under test).
 V2_SCHEMA = [
     """CREATE TABLE links (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, topic TEXT NOT NULL,
        state TEXT NOT NULL, step TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', run_dir TEXT, audio TEXT,
@@ -1016,7 +1016,7 @@ def test_has_receipt_and_received_since_are_read_from_another_thread(db):
 
 # ---- Task 24, half 2: the filing id and the captions result on filed rows (schema version 5) --------------------------------
 
-# The file as Transcriber made it at version 4 (copied here: the test must not follow the code under test).
+# The file as Transcript Shelf made it at version 4 (copied here: the test must not follow the code under test).
 V4_SCHEMA = [
     """CREATE TABLE links (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, topic TEXT NOT NULL,
        state TEXT NOT NULL, step TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '', run_dir TEXT, audio TEXT,

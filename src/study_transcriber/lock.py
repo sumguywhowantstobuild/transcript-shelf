@@ -10,8 +10,10 @@ import secrets
 import stat
 from pathlib import Path
 
-COMMAND_MARK = "tool.lock.command"  # beside the lock: present while a command (``transcriber run``), not the window, holds it
-MARK_TOKEN = b"study-transcriber: a transcriber command holds the lock\n"  # the mark's whole content; nothing else counts
+COMMAND_MARK = "tool.lock.command"  # beside the lock: present while a command (``tshelf run``), not the window, holds it
+# The mark's whole content; nothing else counts. A fixed format label, not the product's name: a mark written before the rename
+# is still read as a mark.
+MARK_TOKEN = b"study-transcriber: a transcriber command holds the lock\n"
 
 
 class Lock:

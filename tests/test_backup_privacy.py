@@ -59,7 +59,7 @@ def test_ssh_address_read(remote, owner_name):
 
 
 @pytest.mark.parametrize("remote", [
-    "", " ", r"C:\Users\Ariel\remote.git", "/tmp/remote.git", "http://github.com/o/n.git", "https://github.com/o",
+    "", " ", r"C:\Users\MU-user\remote.git", "/tmp/remote.git", "http://github.com/o/n.git", "https://github.com/o",
     "https://github.com/o/n/extra", "https://github.com/o/n.git/", "https://github.com/o/n.git ", " https://github.com/o/n.git",
     "https://github.com.evil.example/o/n.git", "https://evil.example/github.com/o/n.git",
     "https://user:pw@github.com/o/n.git", "https://github.com:443/o/n.git", "https://github.com/o/n.git?x=1",

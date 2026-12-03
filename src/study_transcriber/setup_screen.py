@@ -68,7 +68,7 @@ _PANEL_WORDS = {
     "folder-library": "Where your notes are written, one folder per site. Open it in Obsidian as a vault. It keeps its own "
                       "history, so a note can always be brought back.",
     "phone": "Share a post from your phone and it waits here next time. Needs a GitHub account.",
-    "shortcut": "So you can open Transcriber like any other app. Opening it a second time brings this window to the front.",
+    "shortcut": "So you can open Transcript Shelf like any other app. Opening it a second time brings this window to the front.",
     "test": "Optional, but recommended: a first link tried here shows that the whole path works. Paste a short public video, a minute or "
             "two long. It is filed as a real note, which you can delete afterwards.",
 }
@@ -621,7 +621,7 @@ class SetupScreen(QWidget):
         heading_row.setSpacing(12)
         heading_row.addWidget(_Logo())
         self.setupHeading = _label("setupHeading", theme.sans(24, QFont.Weight.Medium))
-        ui.plain(self.setupHeading, "Setup" if self._read_only else "Set up Transcriber")
+        ui.plain(self.setupHeading, "Setup" if self._read_only else "Set up Transcript Shelf")
         heading_row.addWidget(self.setupHeading)
         self._heading_rise = motion.Rise(heading_part, "setupHeadingRise")
         self._bar_top.addWidget(self._heading_rise)
@@ -2221,7 +2221,7 @@ class LibraryPreviewDialog(QDialog):
         if preview.scaffold:
             lines.append("Added with them: " + self._names(preview.scaffold) + ".")
         if preview.readme == "replace":
-            lines.append("README.md is the folder README Transcriber made, so it will be replaced by the library README.")
+            lines.append("README.md is the folder README Transcript Shelf made, so it will be replaced by the library README.")
         else:
             lines.append("README.md was changed, so it is kept as it is and left out of the history; the library README is "
                          "not written.")

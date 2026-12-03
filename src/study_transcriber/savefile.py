@@ -123,7 +123,7 @@ def save_as(parent, suggested_stem: str, extension: str, data: bytes, forbidden:
     path = check_path(chosen if chosen.lower().endswith(extension) else chosen + extension)
     if _is_one_of(path, forbidden) or _is_inside(path, forbidden_dirs):
         raise SaveError(OWN_FILE)
-    temp = path.parent / f".transcriber-{_random_name()}.tmp"
+    temp = path.parent / f".transcript-shelf-{_random_name()}.tmp"
     made = False  # the temporary file is this save's only from the moment its exclusive creation worked until it is moved
     try:
         try:
@@ -164,7 +164,7 @@ def ask_for_path(parent, title: str, suggested_name: str, extension: str) -> str
 
 def ask_replace(parent, name: str) -> bool:
     """"<name> already exists. Replace it?" with No as the default answer."""
-    box = QMessageBox(QMessageBox.Icon.Warning, "Transcriber", f"{name} already exists. Replace it?",
+    box = QMessageBox(QMessageBox.Icon.Warning, "Transcript Shelf", f"{name} already exists. Replace it?",
                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, parent)
     box.setTextFormat(Qt.TextFormat.PlainText)
     box.setDefaultButton(QMessageBox.StandardButton.No)

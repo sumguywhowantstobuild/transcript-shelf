@@ -85,13 +85,13 @@ def engine_command(tools: Tools, audio: Path, out_dir: Path, word_list: str) -> 
 def engine_env(base: Mapping[str, str], engine_dir: Path, device: str) -> dict[str, str]:
     """A copy of ``base`` for the helper's process only: the engine's ``libs`` first on ``PATH`` (so its CUDA
     libraries are the ones that load), the engine's network and telemetry switches off, and the device the run is for
-    (``gpu`` or ``cpu``) in ``STUDY_TRANSCRIBER_DEVICE``, the tool's word and never one it inherited."""
+    (``gpu`` or ``cpu``) in ``TRANSCRIPT_SHELF_DEVICE``, the tool's word and never one it inherited."""
     env = dict(base)
     path_name = next((name for name in env if name.upper() == "PATH"), "PATH")  # Windows spells it any way
     env[path_name] = os.pathsep.join(part for part in (str(engine_dir / "libs"), env.get(path_name, "")) if part)
     env["HF_HUB_OFFLINE"] = "1"
     env["ORT_DISABLE_TELEMETRY"] = "1"
-    env["STUDY_TRANSCRIBER_DEVICE"] = device
+    env["TRANSCRIPT_SHELF_DEVICE"] = device
     return env
 
 

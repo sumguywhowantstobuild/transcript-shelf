@@ -128,7 +128,7 @@ jobs:
           $ran = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=$folder" -Wait -PassThru
           if ($ran.ExitCode -ne 0) { throw "Inno Setup's installer exited with $($ran.ExitCode)" }
           if (-not (Test-Path -LiteralPath (Join-Path $folder 'ISCC.exe'))) { throw 'ISCC.exe is not where the install was told to put it' }
-      # build.ps1 also runs the smoke check (the bundle's files, then the built transcriber.exe on a made-up note): one
+      # build.ps1 also runs the smoke check (the bundle's files, then the built tshelf.exe on a made-up note): one
       # place for it, so CI and a laptop build check the same way.
       # -NextVersion also compiles the same bundle one patch version up into build/installer-next, for the upgrade below;
       # it is never uploaded.
@@ -139,11 +139,11 @@ jobs:
       # an installer that fails any of them is never kept.
       - name: Install, upgrade and uninstall on this clean runner
         shell: pwsh
-        run: ./packaging/installer_smoke.ps1 -Installer (Get-Item build/installer/Transcriber-Setup-*.exe).FullName -Upgrade (Get-Item build/installer-next/Transcriber-Setup-*.exe).FullName -SmokeRoot build/smoke
+        run: ./packaging/installer_smoke.ps1 -Installer (Get-Item build/installer/TranscriptShelf-Setup-*.exe).FullName -Upgrade (Get-Item build/installer-next/TranscriptShelf-Setup-*.exe).FullName -SmokeRoot build/smoke
       - name: Keep the installer and its SHA-256
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: transcriber-installer
+          name: transcript-shelf-installer
           path: build/installer/*
           if-no-files-found: error
 

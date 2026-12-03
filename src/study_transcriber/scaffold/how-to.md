@@ -107,7 +107,7 @@ came from; it is not stored anywhere unless you ask.
 Only notes that passed "Before you change any note" are changed. Then, for the notes the session changed (`<rels>`,
 each `<rel>`):
 
-1. It runs `transcriber check <rel>` on each note. It must pass. If it does not, the session puts the note back as it
+1. It runs `tshelf check <rel>` on each note. It must pass. If it does not, the session puts the note back as it
    was and tells you.
 2. It runs `git diff HEAD -- <rels>`. It must show only the allowed fields: `review`, `review_on` and `updated` for a
    mark, or `tags` and `updated` for tags. If it shows anything else, the session puts the note back and tells you.
@@ -142,7 +142,7 @@ To restore a note deleted by mistake, on your request:
 2. It brings the note back and stages it: `git restore --source=<commit>^ -- <rel>`, then `git add -- <rel>` (the
    commit just before that one holds the note).
 3. It takes the note's entry out of `deleted.json` and runs `git add -- deleted.json`.
-4. It runs `transcriber check <rel>`, then commits exactly the note and the list:
+4. It runs `tshelf check <rel>`, then commits exactly the note and the list:
    `git commit --only -m "transcripts: restore" -- <rel> deleted.json`. It does not push.
 
 ## Fix-up steps when the backup needs you
@@ -154,11 +154,11 @@ GitHub has commits this laptop does not. The tool never pulls and never force-pu
 2. Look before changing anything. Run `git status`, then `git log --oneline main..origin/main` (commits only GitHub
    has) and `git log --oneline origin/main..main` (commits only this laptop has).
 3. If GitHub has commits this laptop does not, run `git merge origin/main`. Notes are separate files, so a conflict is
-   rare. If one comes up, keep both sides' lines, finish the merge and run `transcriber check <rel>` on the notes it
+   rare. If one comes up, keep both sides' lines, finish the merge and run `tshelf check <rel>` on the notes it
    touched. If the merge looks wrong, run `git merge --abort` and ask for help.
 4. If the push was refused only because the sign-in ran out, sign in to GitHub again the way you did the first time.
 5. Run `git push origin main`.
-6. Press Try now in Transcriber. Never force-push (`--force`): it can erase transcripts from the backup.
+6. Press Try now in Transcript Shelf. Never force-push (`--force`): it can erase transcripts from the backup.
 
 A session started here does not push. It tells you which of these steps are left.
 
@@ -183,7 +183,7 @@ For a big pile of links you already saved (TikTok, Instagram, Facebook and X's s
 2. The session reads the saved and liked lists in the download as data, and writes one link per line into a plain text
    file (UTF-8). It skips anything that is not a link. It can put tags after a link on its line, as in the window.
 3. It asks you before queuing the file, and says how many links there are.
-4. It runs `transcriber add --file <list>`. That puts the links in the line and returns at once, and the window can be
+4. It runs `tshelf add --file <list>`. That puts the links in the line and returns at once, and the window can be
    open or closed. Links already filed are skipped. The command reports lines that are not links (exit code 2); the
    rest are still added.
 5. Links the download does not hold are shared by hand.

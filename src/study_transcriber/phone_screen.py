@@ -45,7 +45,7 @@ from study_transcriber.window import NARROW_BELOW, _draw_tick, _FlowLayout, _lab
 # (``net.RELEASES_PATH``; a test keeps the two together).
 GUIDE_ADDRESS = "https://github.com/sumguywhowantstobuild/study-transcriber/blob/main/docs/PHONE.md"
 GUIDE_SECTIONS = ("making-the-phone-key", "installing-http-shortcuts", "importing-the-shortcut", "renewing-keys")
-SHORTCUT_FILE = "phone/send-to-transcriber.json"
+SHORTCUT_FILE = "phone/send-to-transcript-shelf.json"
 # The import link for the shortcut is published only once the repository is public; until then the file is sent to the phone
 # by hand (the phone try). Set to True with the repository's go-public, and the button opens the guide instead.
 REPO_IS_PUBLIC = False
@@ -62,18 +62,18 @@ PHONE_STEPS = (
     ("Make the phone key", "PHONE'S BROWSER",
      "Signed in to GitHub: a key for the inbox only, with Issues read and write, lasting 366 days. GitHub shows it once."),
     ("Install HTTP Shortcuts", "GOOGLE PLAY OR F-DROID", "Free and open source. The F-Droid build sends no crash reports."),
-    ('Import "Send to transcriber"', "IN THE APP",
+    ('Import "Send to Transcript Shelf"', "IN THE APP",
      "Import the ready-made shortcut from the guide, then fill in the inbox name and paste the key into its secret value. "
      "Turn on the app lock. Afterwards copy something else, so the key leaves the clipboard."),
     ("Write down when the key expires", "HERE", "The date GitHub showed when you made the key."),
     ("Share one post", "PHONE",
-     'In TikTok, Facebook, Instagram or X: Share, then "Send to transcriber". "Saved to inbox" should follow.'),
+     'In TikTok, Facebook, Instagram or X: Share, then "Send to Transcript Shelf". "Saved to inbox" should follow.'),
     ("See it arrive here", "HERE", "The laptop checks the inbox every 5 minutes while it is open, and when it opens."),
 )
 _PHONE_REPLIES = {1: "Phone key made.", 2: "App installed.", 3: "Shortcut imported.", 4: "Expiry date saved.",
                   5: "Share marked done."}
 _HELP = (
-    ('"Send to transcriber" isn\'t in the Share menu.',
+    ('"Send to Transcript Shelf" isn\'t in the Share menu.',
      'Tick "Allow Receiving Value from Share Dialog" on the shared_text variable, and "Show as app shortcut on launcher" '
      "on the shortcut (the guide shows both). The first time, Android may put it under More."),
     ('"Key not accepted" on the first share.',
@@ -492,7 +492,7 @@ class PhonePage(_Page):
     def _build_laptop(self, inbox: str) -> QFrame:
         group = _Group("phoneLaptop", "THIS LAPTOP")
         body = group.body
-        self.phoneInbox = self._stretchy(_field("phoneInbox", "Inbox name", "you/transcriber-inbox"))
+        self.phoneInbox = self._stretchy(_field("phoneInbox", "Inbox name", "you/transcript-shelf-inbox"))
         self.phoneInbox.setText(inbox)
         self.phoneInbox.textChanged.connect(self._inbox_typed)
         self.phoneInboxCopy = _button("phoneInboxCopy", "Copy")

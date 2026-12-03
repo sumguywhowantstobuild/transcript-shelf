@@ -24,7 +24,7 @@ ASK_SHOW = HELPERS / "ask_show.py"
 
 @pytest.fixture
 def name():
-    return f"study-transcriber-test-{uuid.uuid4().hex}"
+    return f"transcript-shelf-test-{uuid.uuid4().hex}"
 
 
 @pytest.fixture
@@ -77,7 +77,7 @@ def send(qtbot, name: str, payload: bytes, hold: float = 0.0) -> bytes:
 def test_the_name_carries_the_users_sid():
     result = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, timeout=30)
     sid = result.stdout.strip().strip('"').split('","')[1]
-    assert sid.startswith("S-1-5-") and server_name() == f"study-transcriber-{sid}"
+    assert sid.startswith("S-1-5-") and server_name() == f"transcript-shelf-{sid}"
 
 
 # -- the server ----------------------------------------------------------------------------------

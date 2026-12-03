@@ -49,17 +49,17 @@ from study_transcriber.tray import Notifier, TrayIcon, carrying_words
 from study_transcriber.window import MainWindow
 from study_transcriber.worker import Context, worker_loop
 
-_TITLE = "Transcriber"
-# The mutex the running app holds is ``mutex.APP_MUTEX`` (the installer's AppMutex looks for it, and a running ``transcriber
+_TITLE = "Transcript Shelf"
+# The mutex the running app holds is ``mutex.APP_MUTEX`` (the installer's AppMutex looks for it, and a running ``tshelf
 # run`` holds it too); it is made by ``mutex.create_mutex``, here under the names the app and its tests have always used.
 _held = None  # the mutex handle, kept for the life of the process (the system closes it when the process ends)
-_NO_CLEANUP = "Transcriber could not set up the clean-up of the programs it starts, so it did not open."
-_NOT_ANSWERING = "Transcriber is already running but isn't answering."
-_NOT_ANSWERING_MORE = ("Wait a minute and open it again. If it still doesn't answer, end Transcriber in Task Manager; "
+_NO_CLEANUP = "Transcript Shelf could not set up the clean-up of the programs it starts, so it did not open."
+_NOT_ANSWERING = "Transcript Shelf is already running but isn't answering."
+_NOT_ANSWERING_MORE = ("Wait a minute and open it again. If it still doesn't answer, end Transcript Shelf in Task Manager; "
                        "the line is kept and carries on when you open it.")
-_COMMAND_FILING = "A transcriber command is filing links right now. Open Transcriber again when it has finished."
+_COMMAND_FILING = "A tshelf command is filing links right now. Open Transcript Shelf again when it has finished."
 _STARTED_WITH_PROBLEM ="Started with a problem; see the notice."
-_NEWER_LINE = "This line was saved by a newer Transcriber, so it was not opened."
+_NEWER_LINE = "This line was saved by a newer Transcript Shelf, so it was not opened."
 _NEWER_LINE_MORE = "Install the newer version, or move line.db out of the working folder to start with an empty line."
 
 
@@ -85,11 +85,11 @@ _DEVICE_WORDS = {"gpu": "the graphics card", "cpu": "the processor"}
 
 
 def _ask_switch_choice(device: str, other: str) -> str | None:
-    """The question after a switch of the speech engine was cut short (Transcriber closed between the swap and the write): keep
+    """The question after a switch of the speech engine was cut short (Transcript Shelf closed between the swap and the write): keep
     the engine now in place (for ``device``), or go back to the one for ``other``. ``"keep"``, ``"back"``, or None for Decide
     later, which changes nothing: the start then says in plain words what does not match, and asks again at Check again."""
     keep, back = _DEVICE_WORDS[device], _DEVICE_WORDS[other]
-    box = QMessageBox(QMessageBox.Icon.Question, _TITLE, f"The speech engine was being switched to {keep} when Transcriber "
+    box = QMessageBox(QMessageBox.Icon.Question, _TITLE, f"The speech engine was being switched to {keep} when Transcript Shelf "
                       f"closed. Keep {keep}, or go back to {back}?")
     keep_button = box.addButton(f"Keep {keep}", QMessageBox.ButtonRole.AcceptRole)
     back_button = box.addButton(f"Go back to {back}", QMessageBox.ButtonRole.DestructiveRole)

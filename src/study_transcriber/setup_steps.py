@@ -54,6 +54,8 @@ SETUP_DONE_KEY = "setup_done"  # line meta, "1" once setup is done
 MARKS_KEY = "setup_marks"  # line meta, a comma list of the marks below
 TEST_ITEM_KEY = "setup_test_item"  # line meta, the id of the link Try one link added
 CONVERSION_RECORD = "library-conversion.json"  # in the working folder: a conversion that was started and not finished
+# The two names inside .git below, and the pathspec file's, are fixed format labels, not the product's name: libraries made
+# before the rename carry them.
 CONVERSION_ID_FILE = "study-transcriber-conversion"  # inside .git: the record's id, written right after git init
 SETUP_ID_FILE = "study-transcriber-setup"  # inside .git: the mark of a repo first setup made, written right after git init
 REQUIRED_STEPS = ("programs", "engine", "folder")  # Try one link is recommended, never needed to finish (Task 16b)
@@ -76,11 +78,11 @@ _NOT_DOWNLOADED = "yt-dlp could not be downloaded. Check the internet connection
 _CLIP_FAILED = "The engine ran but the test clip did not come out right. Run the setup again."
 _CHECKING = "checking the engine with a test clip"
 _LINK = "That folder is a link to somewhere else. Pick the real folder."
-_OWN_FILES = "That folder is inside Transcriber's own files. Pick another folder."
+_OWN_FILES = "That folder is inside Transcript Shelf's own files. Pick another folder."
 _NOT_A_FOLDER = "That is not a folder. Pick a folder."
 _NOT_MADE = "The folder could not be created. Pick another folder."
 _NOT_WRITTEN = "A file could not be written in that folder. Pick another folder."
-_OTHER_FILES = "That folder has other files in it. Pick an empty folder, or one Transcriber made before."
+_OTHER_FILES = "That folder has other files in it. Pick an empty folder, or one Transcript Shelf made before."
 _GIT_NOT_RUN = "Git could not be run. Check that it is installed, then try again."
 _GIT_FAILED = "Git could not finish setting up the folder. Try again."
 _NEEDS_IDENTITY = "Git needs your name and email address for the notes' history. Fill them in and try again."
@@ -91,13 +93,13 @@ _UNEXPECTED_CONVERSION = ("The folder could not be made a study library because 
                           "not changed.")
 _ALREADY_LIBRARY = "Your transcripts are already kept as a study library."
 _NO_FOLDER = "The transcripts folder was not found, so it cannot be made a study library."
-_GIT_NOT_OURS = ("This folder already has git history that Transcriber did not make, so it was left as it is. A study "
+_GIT_NOT_OURS = ("This folder already has git history that Transcript Shelf did not make, so it was left as it is. A study "
                  "library needs a folder without it.")
 _INSIDE_REPO = ("This folder is inside another git repository, so it was left as it is. Move your notes to a folder of "
                 "their own first.")
 _NOTE_CHANGED = ("A note changed while the library was being made, so nothing was committed. Open Make it a study library "
                  "again to see the list as it is now.")
-_DELETED_BAD ="deleted.json in this folder is not a list Transcriber can read, so nothing was changed. Fix or remove it first."
+_DELETED_BAD ="deleted.json in this folder is not a list Transcript Shelf can read, so nothing was changed. Fix or remove it first."
 _OTHER_CONVERSION = "An earlier conversion of a different folder was never finished, so nothing was changed."
 _NOT_PRIVATE = {
     "public": "This repository is public, so nothing was pushed. Make it private on GitHub first.",
@@ -471,7 +473,7 @@ def _known_folder(which: str) -> Path | None:
 def suggested_folder() -> Path:
     """The person's own user folder (the Profile known folder, falling back to ``%USERPROFILE%``) plus ``Transcripts``.
     Not Documents: Windows' ransomware protection (Controlled folder access), when it is on, guards Documents, Pictures,
-    Music and Videos against programs it does not know, and a new Transcriber is one (Task 19 live check, Defender event
+    Music and Videos against programs it does not know, and a new Transcript Shelf is one (Task 19 live check, Defender event
     1123); the user folder itself is not among the places it guards. OneDrive does not sync it either."""
     profile = _known_folder("profile") or Path(os.environ.get("USERPROFILE") or Path.home())
     return profile / "Transcripts"
@@ -551,10 +553,10 @@ def _folder_problem(home: Path, settings: Settings, folder: Path) -> str | None:
 
 
 def _protection_advice() -> str:
-    """What to do when Windows' ransomware protection refuses the picked folder (the design: the steps to allow Transcriber
+    """What to do when Windows' ransomware protection refuses the picked folder (the design: the steps to allow Transcript Shelf
     or to move the folder), said after the refusal on the setup screen."""
-    return (f" Pick a folder it does not guard, such as {suggested_folder()}, or allow Transcriber in {ALLOW_PATH} "
-            "(Add an allowed app, then Recently blocked apps, and pick TranscriberApp.exe), then quit Transcriber and open "
+    return (f" Pick a folder it does not guard, such as {suggested_folder()}, or allow Transcript Shelf in {ALLOW_PATH} "
+            "(Add an allowed app, then Recently blocked apps, and pick TranscriptShelf.exe), then quit Transcript Shelf and open "
             "it again.")
 
 
@@ -755,7 +757,7 @@ def _commit_start(git, folder: Path, paths: list[str]) -> None:
 def _write_pathspec_file(folder: Path, paths: list[str]) -> Path:
     """The paths for one git call, NUL-separated, in a file of its own inside ``.git`` (made exclusively, removed by the
     caller): a few hundred notes would not fit on Windows' command line, and git reads each entry literally."""
-    path = folder / ".git" / f"study-transcriber-paths-{secrets.token_hex(6)}"
+    path = folder / ".git" / f"study-transcriber-paths-{secrets.token_hex(6)}"  # a fixed format label, not the product's name
     with open(path, "xb") as out:
         out.write(b"".join(item.encode("utf-8") + b"\0" for item in paths))
     return path
@@ -845,7 +847,7 @@ SHORTCUT_SCRIPT = (
     "$ErrorActionPreference = 'Stop'; $a = [Environment]::GetCommandLineArgs(); "
     "$shell = New-Object -ComObject WScript.Shell; "
     "foreach ($link in @($a[7], $a[8])) { if ($link) { $s = $shell.CreateShortcut($link); $s.TargetPath = $a[5]; "
-    "$s.Arguments = '-m study_transcriber'; $s.WorkingDirectory = $a[6]; $s.Description = 'Transcriber'; $s.Save() } }; "
+    "$s.Arguments = '-m study_transcriber'; $s.WorkingDirectory = $a[6]; $s.Description = 'Transcript Shelf'; $s.Save() } }; "
     "exit 0 #")
 
 
@@ -855,7 +857,7 @@ def shortcut_by_installer() -> bool:
 
 
 def make_shortcuts(start_menu: bool, desktop: bool, run=proc.run) -> StepResult:
-    """``Transcriber.lnk`` for ``pythonw.exe -m study_transcriber`` (beside this program's Python) in the Start menu's Programs
+    """``Transcript Shelf.lnk`` for ``pythonw.exe -m study_transcriber`` (beside this program's Python) in the Start menu's Programs
     folder and on the desktop, made by PowerShell's ``WScript.Shell`` from the fixed script. Every path is an element of the
     argument list; one that holds a line break, or a known folder Windows will not name, stops it before PowerShell runs."""
     if not (start_menu or desktop):
@@ -868,7 +870,7 @@ def make_shortcuts(start_menu: bool, desktop: bool, run=proc.run) -> StepResult:
         folder = _known_folder(which)
         if folder is None:
             return StepResult(False, _SHORTCUT_FAILED)
-        places.append(str(folder / "Transcriber.lnk"))
+        places.append(str(folder / "Transcript Shelf.lnk"))
     python = Path(sys.executable)
     pythonw = python.with_name("pythonw.exe")
     arguments = [str(pythonw), str(python.parent), *places]

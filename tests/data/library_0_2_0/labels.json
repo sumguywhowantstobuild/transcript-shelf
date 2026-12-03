@@ -1,0 +1,21 @@
+{
+  "made_by": "study_transcriber 0.2.0 code at the commit before Task 0c",
+  "library_marker_file": ".study-transcriber-repo",
+  "library_marker_text": "This folder is a Study Transcriber transcripts repo. The tool files notes here only when this file is present.\n",
+  "scaffold_marker_stored_as": "scaffold/study-transcriber-repo.txt",
+  "captions_marker_file": ".study-transcriber-owned",
+  "captions_marker_text": "Made by the study-transcriber captions store. Safe to delete.\n",
+  "engine_marker_file": ".study-transcriber-owned",
+  "engine_marker_text": "Made by the study-transcriber engine setup. Safe to delete.\n",
+  "git_dir_files_after_first_setup": [
+    "study-transcriber-setup"
+  ],
+  "setup_id_file": "study-transcriber-setup",
+  "conversion_id_file": "study-transcriber-conversion",
+  "pushed_ref_address": "https://github.com/MU-owner/MU-backup.git",
+  "pushed_ref": "refs/study-transcriber/pushed/6aaa5fabab841483b703886b",
+  "pushed_ref_prefix": "refs/study-transcriber/pushed/",
+  "lock_mark_file": "tool.lock.command",
+  "lock_mark_token": "study-transcriber: a transcriber command holds the lock\n",
+  "pathspec_file_prefix": "study-transcriber-paths-"
+}

@@ -37,7 +37,7 @@ Approved by Ariel 2026-11-09. ✅ works today · 🔨 planned · ❓ a gap waiti
 1. First setup on a laptop: programs, speech engine, transcripts repo, phone inbox and its laptop key, settings,
    shortcut, a test link; for Ariel, or a stranger from the open-source guide. A stranger needs no NVIDIA card (the
    processor is used) and no Git (a plain folder). 🔨 partly
-2. Set up the phone: install the share app, add its key, put "Send to transcriber" in the Share menu, try one share. 🔨
+2. Set up the phone: install the share app, add its key, put "Send to Transcript Shelf" in the Share menu, try one share. 🔨
 3. Change a setting, or add a word that keeps coming out wrong. ✅ by editing a file
 
 **Every day**

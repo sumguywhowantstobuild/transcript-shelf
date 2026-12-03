@@ -1,22 +1,22 @@
-"""The ``transcriber`` command, for automations and sessions (Task 17; design 2026-11-20 section 6).
+"""The ``tshelf`` command, for automations and sessions (Task 17; design 2026-11-20 section 6).
 
-* ``transcriber add <link> [tags]`` and ``transcriber add --file <list>`` put links in the line with the source ``command``
+* ``tshelf add <link> [tags]`` and ``tshelf add --file <list>`` put links in the line with the source ``command``
   and return at once, whether the window is open or not. Every entry is read by the window's own parser (``linkline``) and
   answered in the window's own words (``progress.add_reply``); a window that is open is told ``refresh`` on its pipe and draws
   the rows now, a closed one finds them at its next start. No window or Qt widget is loaded.
-* ``transcriber run <link> [tags] ...`` does the work and waits. It takes the tool lock (so it cannot run while the window is
+* ``tshelf run <link> [tags] ...`` does the work and waits. It takes the tool lock (so it cannot run while the window is
   open), then files each link it was given, in order, with the worker the window uses and the window's own replies. It makes
   no git call in a plain folder, keeps the captions, uses the device the settings name and never switches it: a speech engine
   that cannot be used (exit code 30) is a failed link with the same message the window shows.
-* ``transcriber check <rel> [--root <folder>]`` runs the note checker for sessions. The root is the folder with the marker
+* ``tshelf check <rel> [--root <folder>]`` runs the note checker for sessions. The root is the folder with the marker
   file, found by walking up from the current folder, in either mode; ``rel`` must be a note path (``note_path``).
 
-``transcriber --cleanup`` does nothing but say where to uninstall (end-of-plan review, 2026-12-02): the clean-up that removes the
-key, the settings, the line and the engine is the uninstaller's own call, ``TranscriberApp.exe --cleanup`` (``__main__.py``),
+``tshelf --cleanup`` does nothing but say where to uninstall (end-of-plan review, 2026-12-02): the clean-up that removes the
+key, the settings, the line and the engine is the uninstaller's own call, ``TranscriptShelf.exe --cleanup`` (``__main__.py``),
 which has no console and is started in view so its boxes can be seen. The install folder is on the person's ``PATH``, so a
-typed or scripted ``transcriber --cleanup`` must never delete anything; this module does not even import the clean-up.
+typed or scripted ``tshelf --cleanup`` must never delete anything; this module does not even import the clean-up.
 
-While ``transcriber run`` works it holds the app's named mutex (``mutex.APP_MUTEX``), as the window does, so Inno Setup refuses
+While ``tshelf run`` works it holds the app's named mutex (``mutex.APP_MUTEX``), as the window does, so Inno Setup refuses
 an upgrade or an uninstall underneath it. ``add`` and ``check`` are quick, hold no lock and do not hold it.
 
 Exit codes: 0 all added or filed (already filed counts), 1 a link failed (``run``), 2 some input was not a link or a list
@@ -76,19 +76,19 @@ NEEDS_YOU = "Already under Needs you. Run it again with the word again after the
 LISTED_TWICE = "Listed twice, so this one was skipped."
 NOT_WAITING = "Not filed: the link is not waiting in the line."
 NOT_TAKEN = "Not filed: it was not taken up."
-SETUP_UNFINISHED = "First setup is not finished. Open Transcriber and finish it, then try again."
-WINDOW_OPEN = ("Transcriber is open, so it is doing the filing. Close it first, or use transcriber add to put links in its "
+SETUP_UNFINISHED = "First setup is not finished. Open Transcript Shelf and finish it, then try again."
+WINDOW_OPEN = ("Transcript Shelf is open, so it is doing the filing. Close it first, or use tshelf add to put links in its "
                "line.")
-CONVERTING = "Transcriber is making your transcripts folder a study library. Try again once that has finished."
-NO_CLEANUP = "Transcriber could not set up the clean-up of the programs it starts, so nothing was run."
-LINE_DAMAGED = "The saved line could not be read. Open Transcriber, which sets it aside and starts a new one."
-LINE_NEWER = "The saved line was made by a newer Transcriber. Install the newer version first."
+CONVERTING = "Transcript Shelf is making your transcripts folder a study library. Try again once that has finished."
+NO_CLEANUP = "Transcript Shelf could not set up the clean-up of the programs it starts, so nothing was run."
+LINE_DAMAGED = "The saved line could not be read. Open Transcript Shelf, which sets it aside and starts a new one."
+LINE_NEWER = "The saved line was made by a newer Transcript Shelf. Install the newer version first."
 LINE_BUSY = "The saved line could not be opened just now. Try again in a moment."
 NO_ROOT = "No transcripts folder was found here. Run this inside it, or give --root <folder>."
 NOT_A_NOTE = "{rel} is not a note path in the transcripts folder (it must be <platform>/<name>.md)."
 STOPPED = "Stopped."
 UNEXPECTED = "Something unexpected went wrong ({kind})."
-NO_CLEANUP_HERE = ("--cleanup is not a command, so nothing was cleaned up. To remove Transcriber and what it keeps, uninstall "
+NO_CLEANUP_HERE = ("--cleanup is not a command, so nothing was cleaned up. To remove Transcript Shelf and what it keeps, uninstall "
                    "it from Windows Settings, Installed apps.")
 
 
@@ -147,8 +147,8 @@ class _Parser(argparse.ArgumentParser):
 
 def _parser() -> argparse.ArgumentParser:
     parser = _Parser(
-        prog="transcriber", allow_abbrev=False,
-        description="Put links in Transcriber's line, file them without the window, or check a note.")
+        prog="tshelf", allow_abbrev=False,
+        description="Put links in Transcript Shelf's line, file them without the window, or check a note.")
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
     add = commands.add_parser("add", allow_abbrev=False, help="put links in the line and return at once",
                               description="Put links in the line and return at once, with the window open or closed.")
@@ -491,7 +491,7 @@ def _run_command(args: argparse.Namespace, env: Mapping[str, str], which, tools:
     held = _hold_mutex()  # for as long as the run works: Inno's AppMutex then refuses an upgrade or uninstall underneath it
     try:
         try:
-            mark_command(home)  # a window opened meanwhile is told a command is filing, not that Transcriber is stuck
+            mark_command(home)  # a window opened meanwhile is told a command is filing, not that Transcript Shelf is stuck
         except OSError:
             raise _CantStart(WORKING_FOLDER) from None
         return _run_locked(answers, home, env, which, tools, git)
@@ -632,7 +632,7 @@ def main(argv: list[str] | None = None, *, env: Mapping[str, str] | None = None,
     _use_utf8()
     env = os.environ if env is None else env
     words = list(sys.argv[1:] if argv is None else argv)
-    if words[:1] == ["--cleanup"]:  # no longer a command (the uninstaller runs TranscriberApp.exe --cleanup): said, never done
+    if words[:1] == ["--cleanup"]:  # no longer a command (the uninstaller runs TranscriptShelf.exe --cleanup): said, never done
         _complain(NO_CLEANUP_HERE)
         return EXIT_BAD_INPUT
     parser = _parser()

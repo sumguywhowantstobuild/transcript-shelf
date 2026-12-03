@@ -184,7 +184,7 @@ def test_the_fields_show_what_the_file_holds(make, tmp_path):
     assert screen.inboxEdit.text() == "someone/inbox" and screen.expiryEdit.text() == "2026-12-02"
     assert screen.themeChoice.currentText() == "Light"
     assert [screen.wordsList.item(i).text() for i in range(screen.wordsList.count())] == ["Claude", "n8n"]
-    assert text_of(screen, "versionLabel") == f"Transcriber {_version.__version__}"
+    assert text_of(screen, "versionLabel") == f"Transcript Shelf {_version.__version__}"
 
 
 def test_the_defaults_show_when_the_file_is_empty(make, tmp_path):
@@ -528,15 +528,15 @@ def test_no_inbox_means_credential_manager_is_not_asked(make, monkeypatch, canar
     monkeypatch.setattr(credential, "exists", lambda: (asked.append(1), real_exists())[1])
     screen = make("")
     assert asked == [] and text_of(screen, "keyStatus") == "No phone inbox set up, so no laptop key is used."
-    screen = make("INBOX_REPO=you/transcriber-inbox\n")
+    screen = make("INBOX_REPO=you/transcript-shelf-inbox\n")
     assert asked and text_of(screen, "keyStatus") == "A laptop key is saved on this laptop."
 
 
 def test_the_key_status_never_shows_the_key(make, canary):
-    screen = make("INBOX_REPO=you/transcriber-inbox\n")
+    screen = make("INBOX_REPO=you/transcript-shelf-inbox\n")
     assert text_of(screen, "keyStatus") == "No laptop key saved yet."
     credential.save(canary)
-    screen = make("INBOX_REPO=you/transcriber-inbox\n")
+    screen = make("INBOX_REPO=you/transcript-shelf-inbox\n")
     assert text_of(screen, "keyStatus") == "A laptop key is saved on this laptop."
     assert canary not in " ".join(every_text(screen)) and canary[:6] not in " ".join(every_text(screen))
 
@@ -973,7 +973,7 @@ def test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the
     assert f"TRANSCRIPTS_REMOTE={HTTPS}" in read_file(home)  # kept for the next start
     assert len(told) == 1 and "WORD_LIST" in told[0]  # the call was made, and it carried the words
     assert "TRANSCRIPTS_REMOTE" not in told[0]
-    assert "next time Transcriber opens" in screen.left[0]  # and the screen says the address waits for the next start
+    assert "next time Transcript Shelf opens" in screen.left[0]  # and the screen says the address waits for the next start
 
     # 2. The folder changed in this same Save, to one that is not the worker's.
     told = []
@@ -984,7 +984,7 @@ def test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the
     assert f"TRANSCRIPTS_REMOTE={HTTPS}" in read_file(home)
     assert told == [{"TRANSCRIPTS_PATH": str(other)}]  # the call was made with the other change, and held no address
     assert screen.left[0] == ("Saved. The folder, inbox, expiry date and backup address are used the next time "
-                              "Transcriber opens.")  # the reply says the address waits too
+                              "Transcript Shelf opens.")  # the reply says the address waits too
 
     # 3. Control: the saved folder is the worker's own folder, so the address is told.
     told = []
@@ -1054,11 +1054,11 @@ def test_only_the_folder_the_inbox_and_the_expiry_wait_for_the_next_start(make):
     screen = make("")
     screen.expiryEdit.setText("2027-01-01")
     screen.saveButton.click()
-    assert screen.left[0] == "Saved. The folder, inbox and expiry date are used the next time Transcriber opens."
+    assert screen.left[0] == "Saved. The folder, inbox and expiry date are used the next time Transcript Shelf opens."
     screen = make("")
     screen.transcriptsEdit.setText(r"E:\elsewhere")
     screen.saveButton.click()
-    assert "next time Transcriber opens" in screen.left[0]
+    assert "next time Transcript Shelf opens" in screen.left[0]
 
 
 @pytest.mark.parametrize("separator", ["\u2028", "\x85"])
@@ -1966,7 +1966,7 @@ def test_an_address_held_back_for_the_next_start_connects_nothing_now(make, bg, 
     screen.saveButton.click()
     assert bg.submit(lambda: None).wait(10)
     assert git.calls == [] and github.calls == [] and push_addresses(converted) == [] and told.changes == []
-    assert "next time Transcriber opens" in screen.left[0]
+    assert "next time Transcript Shelf opens" in screen.left[0]
 
 
 def test_the_connection_runs_off_the_window_thread(make, bg, github, converted):
@@ -2081,7 +2081,7 @@ def test_the_folder_and_mode_come_from_the_settings_actually_written(make, bg, g
     assert asks.replace_asked == 1 and f"TRANSCRIPTS_PATH={other}" in read_file(home)
     assert bg.submit(lambda: None).wait(10)
     assert git.calls == [] and github.calls == [] and push_addresses(converted) == [] and told.changes == []
-    assert "next time Transcriber opens" in screen.left[0]
+    assert "next time Transcript Shelf opens" in screen.left[0]
 
 
 def test_a_hand_edited_mode_decides_too(make, bg, github, converted, home, asks):

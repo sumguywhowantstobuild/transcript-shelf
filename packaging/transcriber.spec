@@ -1,9 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller spec (6.22.x): one onedir folder, two programs sharing its _internal\ folder.
-#   TranscriberApp.exe  the window (no console); starts at the package's own __main__.py, which also routes the
+#   TranscriptShelf.exe the window (no console); starts at the package's own __main__.py, which also routes the
 #                       command words, --open-outside (proc.open_outside starts the running program with it) and the
 #                       uninstaller's --cleanup (no console to hide, so its message boxes are seen)
-#   transcriber.exe     the command (console), for automations and sessions; it deletes nothing of the tool's data
+#   tshelf.exe          the command (console), for automations and sessions; it deletes nothing of the tool's data
 # Run from build.ps1:  pyinstaller --noconfirm --distpath <dist> --workpath <work> packaging\transcriber.spec
 import sys
 from pathlib import Path
@@ -44,7 +44,7 @@ app_exe = EXE(
     app_scripts,
     [],
     exclude_binaries=True,
-    name='TranscriberApp',
+    name='TranscriptShelf',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -58,7 +58,7 @@ cli_exe = EXE(
     cli_scripts,
     [],
     exclude_binaries=True,
-    name='transcriber',
+    name='tshelf',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -74,5 +74,5 @@ collected = COLLECT(
     analysis.datas,
     strip=False,
     upx=False,
-    name='Transcriber',
+    name='TranscriptShelf',
 )

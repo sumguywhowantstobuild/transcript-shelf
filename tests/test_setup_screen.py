@@ -499,7 +499,7 @@ def test_first_open_shows_setup(window_with_setup):
     window = window_with_setup(True)
     (screen,) = window.built
     assert window._stack.currentWidget() is screen and window._setup_page is screen
-    assert screen.isVisible() and text_of(screen, "setupHeading") == "Set up Transcriber"
+    assert screen.isVisible() and text_of(screen, "setupHeading") == "Set up Transcript Shelf"
     # no "FIRST SETUP" label, no question page, no intro paragraph, no mode text beside the heading, no state words
     for gone in ("setupLabel", "modeTitle", "setupIntro", "setupMode", "setupModeText", "stepStateEngine"):
         assert screen.findChild(QWidget, gone) is None, gone
@@ -1150,10 +1150,10 @@ def test_folder_mode_folder_step_says_other_software_and_asks_no_identity(qtbot,
     settled(qtbot, screen)
     assert steps.called("prepare_folder")[-1][2:] == ("folder", None)
     # a refusal is shown in the panel, the other steps carry on
-    steps.folder_results = [StepResult(False, "That folder is inside Transcriber's own files. Pick another folder.")]
+    steps.folder_results = [StepResult(False, "That folder is inside Transcript Shelf's own files. Pick another folder.")]
     press(screen, "folderUse")
     settled(qtbot, screen)
-    assert text_of(screen, "folderResult") == "That folder is inside Transcriber's own files. Pick another folder."
+    assert text_of(screen, "folderResult") == "That folder is inside Transcript Shelf's own files. Pick another folder."
     assert state_word(screen, "folder") == "needs you"
     screen.select("shortcut")
     press(screen, "shortcutAdd")
@@ -1768,7 +1768,7 @@ def test_make_library_waits_for_the_folder_the_worker_uses(qtbot, make_settings,
     screen = make_settings(f"KEEP_AS=folder\nTRANSCRIPTS_PATH={saved_folder}\n", active_folder=active,
                            ask_convert=lambda parent, preview: True)
     press(screen, "makeLibrary")
-    assert text_of(screen, "statusLine") == "Restart Transcriber to use the new folder first."
+    assert text_of(screen, "statusLine") == "Restart Transcript Shelf to use the new folder first."
     assert steps.called("library_preview") == [] and steps.called("make_library") == []
     # a folder typed and not saved is not the folder to convert either
     same = make_settings(f"KEEP_AS=folder\nTRANSCRIPTS_PATH={saved_folder}\n", active_folder=saved_folder,
@@ -2058,7 +2058,7 @@ def test_the_needed_steps_come_first_in_engine_folder_programs_order(qtbot, make
     assert names == ["stepHeadEngine", "stepHeadFolder", "stepHeadPrograms", "setupLaterLabel", "stepHeadTest",
                      "stepHeadPhone", "stepHeadShortcut"]
     assert text_of(screen, "setupLaterLabel") == "WHEN YOU WANT THEM"
-    assert text_of(screen, "setupHeading") == "Set up Transcriber"
+    assert text_of(screen, "setupHeading") == "Set up Transcript Shelf"
 
 
 def test_only_one_step_is_open_at_a_time(qtbot, make, steps, world):
@@ -2863,7 +2863,7 @@ def test_a_failed_check_for_the_previous_mode_changes_nothing(qtbot, make, steps
 def test_the_rows_and_the_count_hold_still_until_the_new_check_and_the_old_messages_go(qtbot, make, steps, world):
     screen = folder_mode(qtbot, make, steps, world)
     screen.select("folder")
-    steps.folder_results = [StepResult(False, "That folder is inside Transcriber's own files. Pick another folder.")]
+    steps.folder_results = [StepResult(False, "That folder is inside Transcript Shelf's own files. Pick another folder.")]
     press(screen, "folderUse")
     settled(qtbot, screen)
     assert summary(screen, "folder") == "Needs you" and ring_kind(screen, "folder") == "problem"
@@ -3099,7 +3099,7 @@ def test_a_failed_folder_replacement_keeps_finish_held_until_a_folder_passes(qtb
     screen.select("folder")
     edit = child(screen, QLineEdit, "folderEdit")
     saved = edit.text()
-    refused = "That folder is inside Transcriber's own files. Pick another folder."
+    refused = "That folder is inside Transcript Shelf's own files. Pick another folder."
     env.picked = str(tmp_path / "another-one")  # a different path ...
     press(screen, "folderChoose")
     assert edit.text() != saved
@@ -3167,7 +3167,7 @@ def test_a_new_modes_folder_message_and_identity_fields_survive_the_follow_up_ch
     screen.refresh_checks()
     held.began(1)
     press(screen, "folderModeLibrary")  # the mode changes while a check is out: that one will be dropped, the new mode's asked
-    words = "That folder is inside Transcriber's own files. Pick another folder."
+    words = "That folder is inside Transcript Shelf's own files. Pick another folder."
     steps.folder_results = [StepResult(False, "Git needs your name and email.", needs_identity=True) if asked == "identity"
                             else StepResult(False, words)]
     press(screen, "folderUse")  # the new mode's folder job is queued behind that check ...
@@ -3318,7 +3318,7 @@ def test_a_folder_job_for_another_path_does_not_release_finish_for_the_path_show
     screen.select("folder")
     env.picked = str(refused)
     press(screen, "folderChoose")
-    real_refusals.append(StepResult(False, "That folder is inside Transcriber's own files. Pick another folder."))
+    real_refusals.append(StepResult(False, "That folder is inside Transcript Shelf's own files. Pick another folder."))
     press(screen, "folderUse")
     settled(qtbot, screen)
     press(screen, "setupFinish")

@@ -1,7 +1,7 @@
 """The working folder and the settings file.
 
-The working folder is ``%LOCALAPPDATA%\\study-transcriber`` unless the environment sets
-``STUDY_TRANSCRIBER_HOME`` (the tests do). ``settings.env`` in it holds ``NAME=value``
+The working folder is ``%LOCALAPPDATA%\\transcript-shelf`` unless the environment sets
+``TRANSCRIPT_SHELF_HOME`` (the tests do). ``settings.env`` in it holds ``NAME=value``
 lines; ``#`` starts a comment line, an empty value keeps the default, and an unknown name
 stops the tool with a message, so a typo never passes silently. Defaults match this laptop.
 
@@ -136,10 +136,10 @@ def _check_keep_as(keep_as: str) -> None:
 
 
 def home_dir(env: Mapping[str, str]) -> Path:
-    override = env.get("STUDY_TRANSCRIBER_HOME")
+    override = env.get("TRANSCRIPT_SHELF_HOME")
     if override:
         return Path(override)
-    return Path(env.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "study-transcriber"
+    return Path(env.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "transcript-shelf"
 
 
 def is_inbox_name(text: object) -> bool:

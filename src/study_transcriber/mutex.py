@@ -1,7 +1,7 @@
-"""The named mutex that tells the installer Transcriber is working.
+"""The named mutex that tells the installer Transcript Shelf is working.
 
 Inno Setup's ``AppMutex`` makes setup and uninstall refuse while a mutex of this name exists. The window holds it from its
-first moment (``app.hold_mutex``) and a running ``transcriber run`` holds it for as long as it works (``cli``), so an upgrade
+first moment (``app.hold_mutex``) and a running ``tshelf run`` holds it for as long as it works (``cli``), so an upgrade
 or an uninstall never replaces the program's files underneath either of them. Creating a mutex that already exists opens it
 (Windows still gives a handle), so neither the window nor a command is ever kept from starting by the other one holding it;
 what keeps them apart is the tool lock, as before. ``packaging/version_info.py mutex`` reads ``APP_MUTEX`` from this file's
@@ -13,7 +13,7 @@ import ctypes
 from ctypes import wintypes
 
 # Not the lock or the pipe: those answer a second copy, this only has to exist.
-APP_MUTEX = "study-transcriber-running"
+APP_MUTEX = "transcript-shelf-running"
 
 
 def create_mutex(name: str) -> int | None:

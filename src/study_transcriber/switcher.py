@@ -20,7 +20,7 @@ from study_transcriber.gate import ALREADY_CHANGING, WindowReservation, WorkerGa
 
 _DEVICE_NAMES = {"gpu": "the graphics card", "cpu": "the processor"}
 _NO_SETTINGS = "The settings could not be read, so the speech engine cannot be changed. Fix the problem in the notice first."
-_UNEXPECTED = ("The speech engine could not be changed because of an unexpected problem. Close Transcriber, open it again "
+_UNEXPECTED = ("The speech engine could not be changed because of an unexpected problem. Close Transcript Shelf, open it again "
                "and try again.")
 _MEBIBYTE = 1024 * 1024
 

@@ -74,18 +74,30 @@ def test_the_script_runs_every_stage_and_waits_for_the_uninstall_with_a_limit():
     for flag in ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"):
         assert flag in script
     assert "GITHUB_ACTIONS" in script and "RUNNER_ENVIRONMENT" in script and "exit 3" in script
-    assert "study-transcriber/inbox-key" in script  # the key is planted and must be gone after
+    assert "transcript-shelf/inbox-key" in script  # the key is planted and must be gone after
     assert "_internal" in script  # the stray file an upgrade must clear
     assert re.search(r"UninstallSeconds\s*=\s*300", script)  # a box nobody sees fails at this limit, not at the job's
     assert "MU-" in script
     # `check` refuses a full path: the note goes in as <platform>/<name>.md inside --root (the first CI run's failure).
-    check = [line for line in script.splitlines() if "'transcriber.exe') check" in line]
+    check = [line for line in script.splitlines() if "'tshelf.exe') check" in line]
     assert len(check) == 1 and "check --root $rootFull $relative" in check[0] and "FullName" not in check[0]
     assert ".Replace('\\', '/')" in script
 
 
+def test_the_script_refuses_to_start_when_the_key_target_is_taken_or_cannot_be_read():
+    """Review finding 2: the made-up key is stored under the real target and deleted by the uninstall, so a key already there
+    would be lost. Before any installer starts or any key is written, the listing must plainly say nothing is stored (the
+    states of ``Get-KeyState`` are proved by ``-SelfTest``: present, absent, and empty or odd listings as unreadable)."""
+    script = SMOKE.read_text(encoding="utf-8")
+    guard = script.index("$keyState = Get-KeyState $listing $KeyTarget")
+    assert guard < script.index("Invoke-Setup $Installer $Version") and guard < script.index("/generic:")
+    after = script[guard:guard + 600]
+    assert "-ne 'absent'" in after and "exit 3" in after and "Nothing was done" in after
+    assert "$LASTEXITCODE -ne 0) { $listing = '' }" in script  # a failed listing is an unreadable one
+
+
 def test_the_script_follows_the_clean_up_to_the_windowed_program():
-    """End-of-plan review (2026-12-02): the uninstaller's clean-up is ``TranscriberApp.exe --cleanup``, started in view. The
+    """End-of-plan review (2026-12-02): the uninstaller's clean-up is ``TranscriptShelf.exe --cleanup``, started in view. The
     script waits on that program, plants a run folder named as the clean-up deletes them (a plain stray name would now stay
     and fail "the working folder is gone"), and proves the windowed program's route on the real bundle by giving it a word
     after the flag, which it refuses with exit 1 before touching anything."""
@@ -94,11 +106,11 @@ def test_the_script_follows_the_clean_up_to_the_windowed_program():
     script = SMOKE.read_text(encoding="utf-8")
     assert "runhidden" not in script  # no hidden start any more, and no comment saying a box is hidden by it
     processes = next(line for line in script.splitlines() if "ProcessName -eq" in line)
-    assert "'TranscriberApp'" in processes and "'transcriber'" in processes
+    assert "'TranscriptShelf'" in processes and "'tshelf'" in processes
     planted = re.findall(r"runs\\([^\\'\s]+)", script)
     assert planted and all(is_run_folder_name(name) for name in planted), planted
     refusal = [line for line in script.splitlines() if "'--cleanup'" in line]
-    assert len(refusal) == 1 and "TranscriberApp.exe" in refusal[0] and "MU-" in refusal[0]
+    assert len(refusal) == 1 and "TranscriptShelf.exe" in refusal[0] and "MU-" in refusal[0]
     assert "ExitCode -eq 1" in script
 
 
@@ -108,12 +120,12 @@ def test_the_names_the_script_checks_are_the_apps_own():
     iss = (PACKAGING / "installer.iss").read_text(encoding="utf-8")
     app_id = re.search(r"\$AppId = '(\{[0-9A-F-]+\})_is1'", script).group(1)
     assert re.search(r"(?m)^AppId=\{" + re.escape(app_id) + r"\s*$", iss)  # Inno writes the key as <AppId>_is1
-    assert re.search(r'(?m)^Name: "\{autoprograms\}\\Transcriber";', iss) and "'Transcriber.lnk'" in script
+    assert re.search(r'(?m)^Name: "\{autoprograms\}\\Transcript Shelf";', iss) and "'Transcript Shelf.lnk'" in script
     assert f"$KeyTarget = '{credential.PRODUCTION_TARGET}'" in script
     assert f"\\{engine_setup.OWNED_MARKER}" in script and f"engine\\{engine_setup.MANIFEST}" in script
     assert f"'{uninstall.REPORT_NAME}'" in script
-    assert "'Programs\\Transcriber'" in script and "'study-transcriber'" in script
-    assert settings.home_dir({"LOCALAPPDATA": r"C:\MU"}) == Path(r"C:\MU") / "study-transcriber"
+    assert "'Programs\\Transcript Shelf'" in script and "'transcript-shelf'" in script
+    assert settings.home_dir({"LOCALAPPDATA": r"C:\MU"}) == Path(r"C:\MU") / "transcript-shelf"
 
 
 def test_the_build_can_compile_the_next_version_from_the_same_bundle():

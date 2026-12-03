@@ -185,15 +185,15 @@ def test_a_pinned_install_without_the_flag_is_caught():
 
 
 def test_the_guides_say_the_installer_also_refuses_while_a_run_is_working():
-    """End-of-plan review, F2: a running ``transcriber run`` holds the app's mutex like the window, so the installer refuses
+    """End-of-plan review, F2: a running ``tshelf run`` holds the app's mutex like the window, so the installer refuses
     underneath it too. SETUP.md and UPKEEP.md each say so where they say the installer refuses, and say a quick ``add``
     does not hold it."""
     for name in ("SETUP.md", "UPKEEP.md"):
         text = " ".join((ROOT / "docs" / name).read_text(encoding="utf-8").split())
         sentences = [s for s in re.split(r"(?<=\.)\s", text) if "installer refuses" in s]
         assert sentences, name
-        assert any("transcriber run" in s for s in sentences), (name, sentences)
-        assert any("transcriber add" in s for s in sentences), (name, sentences)
+        assert any("tshelf run" in s for s in sentences), (name, sentences)
+        assert any("tshelf add" in s for s in sentences), (name, sentences)
 
 
 def test_setup_describes_the_kept_captions_as_the_code_does():

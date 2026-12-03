@@ -1,5 +1,5 @@
-"""The uninstall's clean-up: what ``TranscriberApp.exe --cleanup`` does before the installer removes the program files. It runs
-from the windowed program (``__main__.py``), started in view, so the boxes below can be seen; the ``transcriber`` command does
+"""The uninstall's clean-up: what ``TranscriptShelf.exe --cleanup`` does before the installer removes the program files. It runs
+from the windowed program (``__main__.py``), started in view, so the boxes below can be seen; the ``tshelf`` command does
 not reach it.
 
 ``cleanup`` deletes by name, never by exclusion. It removes the laptop key from Credential Manager and, in the working folder,
@@ -22,7 +22,7 @@ when it is itself one of the named items, and is otherwise kept. A folder is nev
 working folder or the transcripts folder. The working folder itself is removed only once it is empty.
 
 Nothing raises out of ``cleanup``: a delete that fails is listed in ``failed``. ``main`` writes the report to
-``%TEMP%\\transcriber-uninstall.txt`` and shows one Windows message box only when something was kept or failed; while the
+``%TEMP%\\transcript-shelf-uninstall.txt`` and shows one Windows message box only when something was kept or failed; while the
 window or a command runs it asks Retry or Cancel instead. No Qt is loaded.
 """
 
@@ -59,8 +59,8 @@ TOOL_FILES = (SETTINGS_FILE, "line.db", "line.db-wal", "line.db-shm", LOCK_FILE,
 RUNS_DIR = "runs"
 ENGINE_DIR = "engine"
 STAGING_SUFFIXES = (".new", ".old")
-REPORT_NAME = "transcriber-uninstall.txt"
-BOX_TITLE = "Transcriber"
+REPORT_NAME = "transcript-shelf-uninstall.txt"
+BOX_TITLE = "Transcript Shelf"
 KEY_PLACE = "Windows Credential Manager"  # the folder-like label the key is listed under when it cannot be removed
 SHOWN_IN_BOX = 10  # paths a message box lists; the report file lists all of them
 
@@ -80,18 +80,18 @@ _MB_RETRYCANCEL, _MB_ICONWARNING, _IDRETRY = 0x5, 0x30, 4
 
 # While the window or a command holds the tool lock, the clean-up asks Retry or Cancel. The installer goes on removing the
 # program files whatever this program answers, so Cancel says how to finish later: install again, then uninstall.
-_FINISH_LATER = "To remove them later, install Transcriber again and uninstall it."
-STILL_RUNNING = ("Transcriber looks to be still running (its window, or a transcriber command), or that could not be "
+_FINISH_LATER = "To remove them later, install Transcript Shelf again and uninstall it."
+STILL_RUNNING = ("Transcript Shelf looks to be still running (its window, or a tshelf command), or that could not be "
                  "checked. Close it, or wait for the command to finish, then choose Retry.\n\nCancel stops the clean-up "
                  "before it changes anything: its working folder ({home}) stays as it is, and so does a laptop key in "
-                 "Windows Credential Manager (study-transcriber/inbox-key), if one was saved. " + _FINISH_LATER)
-STOPPED_RUNNING = ("Transcriber's clean-up stopped before changing anything: Transcriber looked to be still running (its "
-                   "window, or a transcriber command), or that could not be checked. Its working folder ({home}) is left "
-                   "as it was, and so is a laptop key in Windows Credential Manager (study-transcriber/inbox-key), if one "
+                 "Windows Credential Manager (transcript-shelf/inbox-key), if one was saved. " + _FINISH_LATER)
+STOPPED_RUNNING = ("Transcript Shelf's clean-up stopped before changing anything: Transcript Shelf looked to be still running (its "
+                   "window, or a tshelf command), or that could not be checked. Its working folder ({home}) is left "
+                   "as it was, and so is a laptop key in Windows Credential Manager (transcript-shelf/inbox-key), if one "
                    "was saved. " + _FINISH_LATER)
-COULD_NOT_RUN = ("Transcriber could not finish cleaning up its files. Some of them may still be on this laptop (the "
-                 "study-transcriber folder in your Local AppData folder), and so may the saved laptop key (the "
-                 "study-transcriber/inbox-key entry in Windows Credential Manager).")
+COULD_NOT_RUN = ("Transcript Shelf could not finish cleaning up its files. Some of them may still be on this laptop (the "
+                 "transcript-shelf folder in your Local AppData folder), and so may the saved laptop key (the "
+                 "transcript-shelf/inbox-key entry in Windows Credential Manager).")
 
 
 @dataclass(frozen=True)
@@ -430,7 +430,7 @@ def _clean_home(work: _Work, home: Path, settings: Settings | None, release: Cal
 
 
 def _take_lock(home: Path) -> tuple[bool, Lock | None]:
-    """(busy, lock): the tool lock taken for the clean-up, or busy when the window or a ``transcriber`` command holds it,
+    """(busy, lock): the tool lock taken for the clean-up, or busy when the window or a ``tshelf`` command holds it,
     or when the lock cannot be looked at (then nobody can say the tool is not running, so nothing is touched). No working
     folder is not busy: nothing runs from there; one that cannot be looked at is (it may be in use)."""
     kind = _kind(home)
@@ -448,7 +448,7 @@ def _take_lock(home: Path) -> tuple[bool, Lock | None]:
 def cleanup(home: Path, read_settings: Callable[[], Settings | None]) -> CleanupReport:
     """Remove the laptop key and what the tool made in ``home`` (see the module text), and report what went, what stayed and what
     would not go. ``read_settings`` gives the settings, or None when they are missing or unreadable (then only
-    ``<home>\\engine`` is looked at). While the window or a ``transcriber`` command runs (it holds the tool lock), nothing
+    ``<home>\\engine`` is looked at). While the window or a ``tshelf`` command runs (it holds the tool lock), nothing
     at all is touched and the report says so (``running``). Never raises."""
     home = Path(home)
     lock_was_there = os.path.lexists(home / LOCK_FILE)  # taking the lock makes the file; one made here is not reported
@@ -498,16 +498,16 @@ def _report_text(report: CleanupReport) -> str:
         key = "could not be removed (remove it in Windows Credential Manager)"
     else:
         key = "none was stored"
-    lines = ["Transcriber clean-up report", "", f"Laptop key: {key}", ""]
+    lines = ["Transcript Shelf clean-up report", "", f"Laptop key: {key}", ""]
     lines += _listing(f"Removed ({len(report.removed)}):", report.removed) or ["Removed: nothing"]
-    lines += ["", *(_listing(f"Kept ({len(report.kept)}), not made by Transcriber or not safe to remove:", report.kept)
+    lines += ["", *(_listing(f"Kept ({len(report.kept)}), not made by Transcript Shelf or not safe to remove:", report.kept)
                     or ["Kept: nothing"])]
     lines += ["", *(_listing(f"Could not remove ({len(report.failed)}):", report.failed) or ["Could not remove: nothing"])]
     return "\n".join(lines) + "\n"
 
 
 def _box_text(report: CleanupReport, report_path: Path) -> str:
-    lines = ["Transcriber was cleaned up, but some things were left in place.", ""]
+    lines = ["Transcript Shelf was cleaned up, but some things were left in place.", ""]
     for title, paths in (("Kept:", report.kept), ("Could not remove:", report.failed)):
         lines += [*_listing(title, paths, SHOWN_IN_BOX), ""] if paths else []
     lines.append(f"The full list is in {report_path}")
@@ -515,7 +515,7 @@ def _box_text(report: CleanupReport, report_path: Path) -> str:
 
 
 def _report_path() -> Path:
-    """``%TEMP%\\transcriber-uninstall.txt``, with the folder by its long name: %TEMP% often holds the account's short 8.3
+    """``%TEMP%\\transcript-shelf-uninstall.txt``, with the folder by its long name: %TEMP% often holds the account's short 8.3
     name (``C:\\Users\\TRANSC~1``), which the box would show (Ariel's walk, 2026-12-02). As given when it has none (a
     folder that is not there)."""
     folder = os.environ.get("TEMP") or tempfile.gettempdir()
@@ -566,8 +566,8 @@ def _read_settings(home: Path) -> Settings | None:
 
 
 def main(argv: list[str]) -> int:
-    """Clean up the working folder (``STUDY_TRANSCRIBER_HOME`` when set, else ``%LOCALAPPDATA%\\study-transcriber``), write the
-    report to ``%TEMP%\\transcriber-uninstall.txt`` and show one message box only when something was kept or failed. While
+    """Clean up the working folder (``TRANSCRIPT_SHELF_HOME`` when set, else ``%LOCALAPPDATA%\\transcript-shelf``), write the
+    report to ``%TEMP%\\transcript-shelf-uninstall.txt`` and show one message box only when something was kept or failed. While
     the window or a command holds the tool lock, a Retry/Cancel box asks until the lock is free or Cancel is chosen. 0 when
     the clean-up ran (kept items included), 1 when it could not run or was cancelled (a box says so)."""
     if argv:

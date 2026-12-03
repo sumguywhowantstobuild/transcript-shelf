@@ -211,7 +211,7 @@ def test_readme_quotes_the_local_claude_md_exactly():
 
 def test_how_to_names_the_check_command():
     how_to = text("how-to.md")
-    assert "transcriber check <rel>" in how_to
+    assert "tshelf check <rel>" in how_to
     assert "check_note.py" not in how_to  # the hub no longer holds the transcript rules
 
 
@@ -253,7 +253,7 @@ def test_how_to_tag_example_is_a_list_the_rules_accept():
 
 def test_how_to_after_any_change_checks_diffs_and_commits_without_pushing():
     after = section(text("how-to.md"), "## After any change")
-    assert "transcriber check <rel>" in after
+    assert "tshelf check <rel>" in after
     assert "git diff HEAD -- <rels>" in after
     assert 'git commit --only -m "transcripts: marks" -- <rels>' in after
     assert "Do not push" in after
@@ -413,7 +413,7 @@ def test_how_to_obsidian_settings_and_backlog_guide():
     for word in ("graph view", "Tags", "Bases", "Search box", ".obsidian", "Sort menu", "`duration_seconds`"):
         assert word in obsidian, word
     backlog = squeeze(section(how_to, "## Adding a backlog of links"))
-    assert "one link per line" in backlog and "transcriber add --file" in backlog
+    assert "one link per line" in backlog and "tshelf add --file" in backlog
     assert "Download your data" in backlog
 
 

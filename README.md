@@ -1,4 +1,4 @@
-# Study transcriber
+# Transcript Shelf
 A small Windows desktop app that turns video links (TikTok, Facebook, Instagram, YouTube and X), pasted or shared from your phone, into transcript notes filed in a folder you choose, for people who learn from short videos and want to keep what they teach.
 
 ## Problem
@@ -14,7 +14,7 @@ Useful short videos are easy to watch and hard to keep. To keep one, you have to
   GitHub backup and an Obsidian table.
 - Works without an NVIDIA graphics card: the speech engine can run on the processor, by your choice.
 - Read a transcript in the window, copy it, or save it as text or as subtitles.
-- A `transcriber` command (`add`, `run`, `check`) for automations and assistants.
+- A `tshelf` command (`add`, `run`, `check`) for automations and assistants.
 
 ## How it's built
 Python 3.14 with a PySide6 (Qt) window and PyYAML. yt-dlp downloads the audio and FFmpeg reads it. The speech engine is

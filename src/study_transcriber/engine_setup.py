@@ -36,7 +36,7 @@ from .proc import contain_self
 
 SETUP_VERSION = 2  # a version-2 manifest names its device; version 1 (no device, the cuBLAS files) is the graphics card's
 LEGACY_VERSION = 1
-OWNED_MARKER = ".study-transcriber-owned"
+OWNED_MARKER = ".study-transcriber-owned"  # a fixed format label, not the product's name: folders made before the rename carry it
 MANIFEST = "engine.json"
 SELF_CHECK_SECONDS = 300
 
@@ -148,7 +148,7 @@ class Reservation(Protocol):
 
 
 class LockReservation:
-    """The by-hand entry's reservation: the tool lock, so the setup cannot run while Transcriber is open, nor twice."""
+    """The by-hand entry's reservation: the tool lock, so the setup cannot run while Transcript Shelf is open, nor twice."""
 
     def __init__(self, home: Path) -> None:
         self._home = home
@@ -158,7 +158,7 @@ class LockReservation:
         self._home.mkdir(parents=True, exist_ok=True)
         taken = tool_lock.acquire(self._home)
         if taken is None:
-            return "Close Transcriber first; the engine setup can't run while it is open."
+            return "Close Transcript Shelf first; the engine setup can't run while it is open."
         self._lock = taken
         return None
 
@@ -188,7 +188,7 @@ _SETTING_NOT_SAVED = "The setting could not be saved, so the speech engine was p
 _KEEP_NOT_SAVED = "The setting could not be saved, so nothing was changed."
 _OLD_INCOMPLETE = "The old speech engine is incomplete, so it cannot be put back. Keep the new one."
 _NO_OLD_ENGINE = "There is no earlier speech engine to go back to."
-_HELD = " Waiting links stay waiting: close Transcriber and open it again to repair this."
+_HELD = " Waiting links stay waiting: close Transcript Shelf and open it again to repair this."
 
 
 class _Stop(Exception):
@@ -270,7 +270,7 @@ def _write_marker(folder: Path) -> None:
     marker = folder / OWNED_MARKER
     try:
         with open(marker, "x", encoding="utf-8") as out:
-            out.write("Made by the study-transcriber engine setup. Safe to delete.\n")
+            out.write("Made by the study-transcriber engine setup. Safe to delete.\n")  # the marker's fixed text, not the product's name
     except FileExistsError:
         if not _marker_ok(folder):
             raise OSError("the ownership marker is not a plain file") from None
@@ -398,7 +398,7 @@ def switch_device(home: Path, engine: Path, device: str, reservation: Reservatio
 
     A stop between steps 2 and 3 leaves the folders as they are: ``interrupted_switch`` finds it at the next start. A failure
     that leaves the engine in place not the one the worker needs (a rename Windows would not allow, after the old engine was
-    moved) keeps the reservation: the worker stays paused and waiting links wait, until Transcriber is opened again and the
+    moved) keeps the reservation: the worker stays paused and waiting links wait, until Transcript Shelf is opened again and the
     marked folders are recovered. ``write_setting(home, device)`` replaces the real write (tests)."""
     _require_device(device)
     if not _has_name(engine):
@@ -840,7 +840,7 @@ def _check_environment(folder: Path, device: str) -> dict[str, str]:
     environment["PATH"] = str(folder / "libs") + os.pathsep + environment.get("PATH", "")
     environment["HF_HUB_OFFLINE"] = "1"
     environment["ORT_DISABLE_TELEMETRY"] = "1"
-    environment["STUDY_TRANSCRIBER_DEVICE"] = device
+    environment["TRANSCRIPT_SHELF_DEVICE"] = device
     return environment
 
 

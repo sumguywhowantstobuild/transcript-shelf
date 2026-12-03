@@ -9,7 +9,7 @@ from study_transcriber.settings import (
     NAMES, DEFAULT_WORD_LIST, FileChanged, Settings, SettingsError, file_stamp, home_dir, load_settings, write_values,
 )
 
-LAPTOP = {"USERPROFILE": r"C:\Users\Ariel", "LOCALAPPDATA": r"C:\Users\Ariel\AppData\Local"}
+LAPTOP = {"USERPROFILE": r"C:\Users\MU-user", "LOCALAPPDATA": r"C:\Users\MU-user\AppData\Local"}
 
 
 def write_settings(home: Path, text: str, encoding: str = "utf-8") -> None:
@@ -17,16 +17,16 @@ def write_settings(home: Path, text: str, encoding: str = "utf-8") -> None:
 
 
 def test_home_dir_uses_the_override():
-    assert home_dir({**LAPTOP, "STUDY_TRANSCRIBER_HOME": r"D:\elsewhere"}) == Path(r"D:\elsewhere")
+    assert home_dir({**LAPTOP, "TRANSCRIPT_SHELF_HOME": r"D:\elsewhere"}) == Path(r"D:\elsewhere")
 
 
 def test_home_dir_defaults_to_local_app_data():
-    assert home_dir(LAPTOP) == Path(r"C:\Users\Ariel\AppData\Local\study-transcriber")
+    assert home_dir(LAPTOP) == Path(r"C:\Users\MU-user\AppData\Local\transcript-shelf")
 
 
 def test_defaults_match_laptop(tmp_path):
     assert load_settings(tmp_path, LAPTOP) == Settings(
-        transcripts=Path(r"C:\Users\Ariel\projects\transcripts"),
+        transcripts=Path(r"C:\Users\MU-user\projects\transcripts"),
         transcripts_remote="",
         engine=tmp_path / "engine",
         ytdlp=tmp_path / "yt-dlp.exe",
@@ -121,7 +121,7 @@ def test_transcripts_names_override_the_defaults(tmp_path):
 def test_empty_transcripts_values_keep_the_defaults(tmp_path):
     write_settings(tmp_path, "TRANSCRIPTS_PATH=\nTRANSCRIPTS_REMOTE=\n")
     s = load_settings(tmp_path, LAPTOP)
-    assert (s.transcripts, s.transcripts_remote) == (Path(r"C:\Users\Ariel\projects\transcripts"), "")
+    assert (s.transcripts, s.transcripts_remote) == (Path(r"C:\Users\MU-user\projects\transcripts"), "")
 
 
 def test_unknown_name_refused(tmp_path):
@@ -386,7 +386,7 @@ def test_partial_settings_reopened(tmp_path):
     write_settings(tmp_path, "KEEP_AS=folder\n")
     s = load_settings(tmp_path, LAPTOP)
     assert (s.keep_as, s.engine_device) == ("folder", "gpu")
-    assert s.transcripts == Path(r"C:\Users\Ariel\projects\transcripts")  # no TRANSCRIPTS_PATH line: the built-in default
+    assert s.transcripts == Path(r"C:\Users\MU-user\projects\transcripts")  # no TRANSCRIPTS_PATH line: the built-in default
     write_settings(tmp_path, "ENGINE_DEVICE=cpu\nTRANSCRIPTS_PATH=D:\\Documents\\Transcripts\n")
     s = load_settings(tmp_path, LAPTOP)
     assert (s.keep_as, s.engine_device, s.transcripts) == ("library", "cpu", Path(r"D:\Documents\Transcripts"))

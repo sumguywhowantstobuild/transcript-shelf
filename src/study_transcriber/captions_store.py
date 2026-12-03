@@ -89,7 +89,7 @@ def _make_folder(folder: Path) -> bool:
         return not _is_link(folder) and folder.is_dir() and _marker_ok(folder)
     try:
         with open(folder / OWNED_MARKER, "x", encoding="utf-8") as out:
-            out.write("Made by the study-transcriber captions store. Safe to delete.\n")
+            out.write("Made by the study-transcriber captions store. Safe to delete.\n")  # the marker's fixed text, not the product's name
     except OSError:
         try:
             folder.rmdir()  # this call made it and it holds nothing yet: leave no unmarked folder to block the next try

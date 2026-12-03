@@ -367,7 +367,7 @@ def test_get_json_reads_at_most_one_mebibyte(server, trusting):
 # ---- the User-Agent --------------------------------------------------------------------------------------------
 
 def test_user_agent_is_the_package_name_and_version():
-    assert net.USER_AGENT.startswith("study-transcriber/")
+    assert net.USER_AGENT.startswith("transcript-shelf/")
     assert len(net.USER_AGENT.split("/")) == 2 and net.USER_AGENT.split("/")[1]
 
 
@@ -376,9 +376,9 @@ def test_user_agent_carries_the_version_from_the_version_file(monkeypatch):
     out as "unknown". The one place the version lives is ``_version.py`` (what the installer and the window read too)."""
     from study_transcriber import _version
 
-    assert net.USER_AGENT == f"study-transcriber/{_version.__version__}"
+    assert net.USER_AGENT == f"transcript-shelf/{_version.__version__}"
     monkeypatch.setattr(_version, "__version__", "9.8.7")
-    assert net._user_agent() == "study-transcriber/9.8.7"
+    assert net._user_agent() == "transcript-shelf/9.8.7"
 
 
 def test_user_agent_does_not_depend_on_package_metadata(monkeypatch):
@@ -389,7 +389,7 @@ def test_user_agent_does_not_depend_on_package_metadata(monkeypatch):
         raise AssertionError("the package metadata was asked for the version")
 
     monkeypatch.setattr("importlib.metadata.version", never)
-    assert net._user_agent() == f"study-transcriber/{_version.__version__}"
+    assert net._user_agent() == f"transcript-shelf/{_version.__version__}"
     assert "importlib.metadata" not in (Path(net.__file__).read_text(encoding="utf-8"))
 
 

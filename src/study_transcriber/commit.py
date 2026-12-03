@@ -527,6 +527,7 @@ def _pending(reason: str) -> str:
 def pushed_ref(address: str) -> str:
     """The private ref that records the commit last pushed to this backup address (one per address: a replacement
     address has none until something is pushed to it or what it holds is read)."""
+    # A fixed format label, not the product's name: every library already backed up holds its record under this prefix.
     return "refs/study-transcriber/pushed/" + hashlib.sha256(address.encode("utf-8")).hexdigest()[:24]
 
 

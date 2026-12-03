@@ -9,7 +9,7 @@ All notable changes, newest first. The format follows [Keep a Changelog](https:/
   on each row and counts of what happened since you last opened it. It has a dark and a light look, a tray icon, a
   notification when everything is done or something needs you, and a question when you close it mid-work. It carries
   on after a close, a crash or a power cut.
-- The speech engine is a download set up by Transcriber (checked against pinned fingerprints, on a graphics card or
+- The speech engine is a download set up by Transcript Shelf (checked against pinned fingerprints, on a graphics card or
   on the processor) instead of Buzz. A download or a transcription that shows no progress for too long is stopped,
   with everything it started.
 - A video or sound file you drop on the window is transcribed like a link; a written X post is saved as its words.
@@ -23,7 +23,7 @@ All notable changes, newest first. The format follows [Keep a Changelog](https:/
 - Links shared from the phone are collected from the phone inbox exactly once and the inbox item is closed after; the
   window says when the inbox can't be reached or has an item with no link, counts what came from the phone, and
   reminds you 14 days before the phone and laptop keys expire.
-- A ready-made "Send to transcriber" button for HTTP Shortcuts on Android (no key inside): share a post, and its link
+- A ready-made "Send to Transcript Shelf" button for HTTP Shortcuts on Android (no key inside): share a post, and its link
   goes to the phone inbox, with a clear message when it can't be sent.
 - Phone setup and key renewal pages in Settings: the inbox name and laptop key checked and saved together, the six
   setup steps kept as you tick them, and a four-step renewal that checks one new share at the end.
@@ -42,15 +42,15 @@ All notable changes, newest first. The format follows [Keep a Changelog](https:/
 - First setup sees a program installed while it is open, when you press Check again or come back to its window, and
   says what it found; each install line says where to paste it. Trying one link is now recommended rather than needed,
   and a step put off for later counts as settled.
-- A `transcriber` command for automations and sessions: `transcriber add <link> [tags]` (or `add --file <list>`) puts
+- A `tshelf` command for automations and sessions: `tshelf add <link> [tags]` (or `add --file <list>`) puts
   links in the line and returns at once, with the window open or closed, and a window that is open draws them now; rows
-  added this way say "from a command". `transcriber run <link>` files links without the window and waits (it refuses
-  while the window is open); `transcriber check <note>` checks a note from inside the transcripts folder. Exit codes: 0
+  added this way say "from a command". `tshelf run <link>` files links without the window and waits (it refuses
+  while the window is open); `tshelf check <note>` checks a note from inside the transcripts folder. Exit codes: 0
   done, 1 a link failed, 2 something was not a link, 3 it cannot start now.
 - Run folders are removed once their link is filed, and at each start the ones older than 7 days that no listed link
   uses; a failed link's folder stays so it can be retried.
 - A per-user Windows installer (no administrator rights; unsigned for now) with a Start menu entry, an optional
-  desktop shortcut and the `transcriber` command on your `PATH`. Uninstalling removes the program, the laptop key and
+  desktop shortcut and the `tshelf` command on your `PATH`. Uninstalling removes the program, the laptop key and
   the tool's own files by name, and keeps your transcripts. Upgrading installs over the old version. The installer is
   built and installed, upgraded and uninstalled on a clean Windows runner in CI.
 - Guides: `docs/SETUP.md` (install, first setup, the two ways to keep transcripts, the processor, captions),
@@ -73,7 +73,7 @@ All notable changes, newest first. The format follows [Keep a Changelog](https:/
   come back, so an older check can no longer let Finish through early or offer a second large download. A failed
   switch to another folder keeps Finish held, a link removed from the line is no longer reported as filed, and a mode
   change keeps the new mode's messages.
-- A new backup address saved in Settings while the saved folder is not the folder Transcriber is working in (another
+- A new backup address saved in Settings while the saved folder is not the folder Transcript Shelf is working in (another
   folder saved for the next start, or the folder and the address changed in the same Save) is written to the settings
   file but no longer handed to the running worker, so the folder in use does not push its history to an address meant
   for another folder; the Save message says it waits for the next start. Changing only the folder and keeping the

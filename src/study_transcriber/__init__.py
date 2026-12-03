@@ -1,1 +1,1 @@
-"""Study transcriber: turns pasted video links into transcript notes."""
+"""Transcript Shelf: turns pasted video links into transcript notes."""

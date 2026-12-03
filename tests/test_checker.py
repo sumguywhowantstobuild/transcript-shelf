@@ -592,7 +592,7 @@ def run_checker(*args, home: Path | None = None, **env):
     environment = {key: value for key, value in os.environ.items() if key not in ("PYTHONIOENCODING", "PYTHONUTF8")}
     environment["PYTHONPATH"] = SRC
     if home is not None:
-        environment["STUDY_TRANSCRIBER_HOME"] = str(home)
+        environment["TRANSCRIPT_SHELF_HOME"] = str(home)
         environment["USERPROFILE"] = str(home)  # so no run ever reads the real transcripts folder
     environment.update(env)
     done = subprocess.run([sys.executable, "-m", "study_transcriber.checker", *args], capture_output=True,

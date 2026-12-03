@@ -50,9 +50,9 @@ class NetError(Exception):
 
 
 def _user_agent() -> str:
-    """``study-transcriber/<version>``, the version from ``_version.py`` (the one place it lives: the installer and the window
+    """``transcript-shelf/<version>``, the version from ``_version.py`` (the one place it lives: the installer and the window
     read it there too). Not from the package's metadata, which the installed app's bundle does not carry."""
-    return f"study-transcriber/{_version.__version__}"
+    return f"transcript-shelf/{_version.__version__}"
 
 
 USER_AGENT = _user_agent()

@@ -215,11 +215,11 @@ def backup_notice(state: BackupState, repo: Path | None) -> Notice | None:
         if state.reason == "public":
             text = f"{waiting}The backup repository is public, so nothing is sent to it."
             steps = ("Make the repository private on GitHub (its Settings, Danger Zone, Change visibility), or put "
-                     "the address of a private repository in Settings.", "Close Transcriber and open it again.")
+                     "the address of a private repository in Settings.", "Close Transcript Shelf and open it again.")
         else:
             text = f"{waiting}The backup address is not a GitHub repository, so nothing is sent."
             steps = ("Open Settings and enter it as https://github.com/owner/name or git@github.com:owner/name.git, "
-                     "or leave it empty to turn the backup off.", "Close Transcriber and open it again.")
+                     "or leave it empty to turn the backup off.", "Close Transcript Shelf and open it again.")
         return Notice("WARN", "backup", text, title="Backup off", steps=steps)
     if state.state == "needs_you":
         if state.reason == "no_origin":
@@ -258,12 +258,12 @@ def stuck_notice() -> Notice:
                   "still fail, restart the laptop.", "Dismiss", "dismiss", title="Stuck run")
 
 
-_RESTART = "Close Transcriber and open it again, so it finds the new program."
+_RESTART = "Close Transcript Shelf and open it again, so it finds the new program."
 _YTDLP = re.compile(r"yt-dlp was not found at (.+)\.", re.DOTALL)
 _FOLDER_NOT_FOUND = re.compile(r"The transcripts folder was not found at (.+)\.", re.DOTALL)
-_ENGINE_STEPS = ("Close Transcriber (the setup cannot run while it is open).",
+_ENGINE_STEPS = ("Close Transcript Shelf (the setup cannot run while it is open).",
                  "In a terminal, run the engine setup: python -m study_transcriber.engine_setup",
-                 "Open Transcriber again.")
+                 "Open Transcript Shelf again.")
 
 
 PROTECTION_NOTE = ("Or keep your notes somewhere it does not guard: move the folder out of Documents, Pictures, Music and "
@@ -271,15 +271,15 @@ PROTECTION_NOTE = ("Or keep your notes somewhere it does not guard: move the fol
 
 
 def protection_steps() -> tuple[str, ...]:
-    """How to let Transcriber write while Windows' ransomware protection is on (Windows Security's own path; each change
+    """How to let Transcript Shelf write while Windows' ransomware protection is on (Windows Security's own path; each change
     asks for a Windows yes, and an allowed program counts only from its next start). Windows lists a program it just
     blocked under Recently blocked apps, so nobody needs the long install path (Task 19 live re-run); Browse all apps with
     the copied location is the fallback. The two buttons are ``PROTECTION_BUTTONS``."""
     return (f"Open {ALLOW_PATH} (Open Windows Security below starts there; Windows asks you to say yes).",
-            "Choose Add an allowed app, then Recently blocked apps, and pick TranscriberApp.exe (and transcriber.exe too "
-            "if the transcriber command was blocked). Not in that list? Choose Browse all apps, then press Copy program "
+            "Choose Add an allowed app, then Recently blocked apps, and pick TranscriptShelf.exe (and tshelf.exe too "
+            "if the tshelf command was blocked). Not in that list? Choose Browse all apps, then press Copy program "
             "location below and paste it into the File name box.",
-            "Quit Transcriber from its tray icon and open it again: Windows applies the change when it starts.")
+            "Quit Transcript Shelf from its tray icon and open it again: Windows applies the change when it starts.")
 
 
 PROTECTION_BUTTONS = (("Open Windows Security", "open_windows_security"),

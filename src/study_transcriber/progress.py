@@ -532,7 +532,7 @@ def row_sub(item) -> str:
     if source == "phone":  # shared from the phone's inbox; a pasted link has no word of its own
         return site_for(item) + " · from your phone" + after
     again = " · filed again on purpose" if getattr(item, "again", 0) else ""
-    if source == "command":  # added by ``transcriber add``
+    if source == "command":  # added by ``tshelf add``
         return site_for(item) + " · from a command" + again + after
     return site_for(item) + again + after
 

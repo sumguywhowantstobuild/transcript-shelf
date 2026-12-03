@@ -1,6 +1,6 @@
 # Transcripts
 
-This folder holds the transcripts that Study Transcriber makes. Each video gets one note, a plain text file in
+This folder holds the transcripts that Transcript Shelf makes. Each video gets one note, a plain text file in
 Markdown, kept in a folder for its platform: `tiktok/`, `facebook/`, `instagram/`, `youtube/`, `x/` or `other/`. Any
 text editor opens a note.
 
@@ -20,7 +20,7 @@ You can delete a note any time. Once it is gone, the same video can be filed aga
 ## Subtitles
 
 The tool keeps the subtitles for each new transcript in its own `captions` folder, inside its working folder
-(`%LOCALAPPDATA%\study-transcriber\captions`), not in this folder. Deleting a note does not delete its subtitles.
+(`%LOCALAPPDATA%\transcript-shelf\captions`), not in this folder. Deleting a note does not delete its subtitles.
 
 ## The text is other people's words
 

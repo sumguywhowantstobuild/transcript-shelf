@@ -32,9 +32,9 @@ LINK = "https://www.tiktok.com/@someone/video/7001"
 OTHER = "https://www.youtube.com/watch?v=abc123"
 THIRD = "https://www.facebook.com/watch/?v=33"
 IDLE_WORDS = "Idle. Nothing waiting."
-STILL_WORKING_BODY ="Transcriber keeps going in the tray and tells you when all is done."
+STILL_WORKING_BODY ="Transcript Shelf keeps going in the tray and tells you when all is done."
 STALL = "No new text for 10 minutes, so the run was stopped. The audio is kept."
-SHOTS = os.environ.get("STUDY_TRANSCRIBER_SHOTS")  # set by the builder to take the screenshots; unset in the suite
+SHOTS = os.environ.get("TRANSCRIPT_SHELF_SHOTS")  # set by the builder to take the screenshots; unset in the suite
 
 
 def item(id, url=LINK, title="", message="", step="", interrupted=0, attempts=1):
@@ -417,13 +417,13 @@ def test_icon_dot_is_nine_pixels_at_thirty_two():
 
 def test_tray_icon_menu_tooltip_and_clicks(qtbot):
     icon = TrayIcon()
-    assert icon.state == "idle" and icon.toolTip() == "Transcriber: Idle. Nothing waiting."
+    assert icon.state == "idle" and icon.toolTip() == "Transcript Shelf: Idle. Nothing waiting."
     texts = [a.text() for a in icon.contextMenu().actions()]
-    assert texts == ["Idle. Nothing waiting.", "Open Transcriber", "Quit"]
+    assert texts == ["Idle. Nothing waiting.", "Open Transcript Shelf", "Quit"]
     assert icon.statusAction.isEnabled() is False  # the status line is not clickable
     before = icon.icon().cacheKey()
     icon.set_state("working", "Transcribing 9:23 of 14:46 · 2 waiting")
-    assert icon.state == "working" and icon.toolTip() == "Transcriber: Transcribing 9:23 of 14:46 · 2 waiting"
+    assert icon.state == "working" and icon.toolTip() == "Transcript Shelf: Transcribing 9:23 of 14:46 · 2 waiting"
     assert icon.statusAction.text() == "Transcribing 9:23 of 14:46 · 2 waiting"
     assert icon.icon().cacheKey() != before
     icon.set_state("needs", "1 needs you · nothing running")
@@ -456,7 +456,7 @@ def test_tray_icon_menu_tooltip_and_clicks(qtbot):
 def test_close_question_words_and_buttons(qtbot):
     box = CloseQuestion(1, 2)
     qtbot.addWidget(box)
-    assert box.windowTitle() == "Transcriber" and box.isModal()
+    assert box.windowTitle() == "Transcript Shelf" and box.isModal()
     assert box.titleLabel.text() == "Still working: 1 running, 2 waiting"
     assert box.bodyLabel.text() == ("Keep going in the tray and you'll get a notification when all is done. Or quit "
                                     "now: the line is kept, and it carries on next time you open it.")
@@ -879,18 +879,18 @@ def test_a_notification_opens_the_part_that_needs_you(qtbot, rig):
 
 def test_the_window_tells_the_tray_what_is_going_on(rig):
     rig.window._tray_poll()
-    assert rig.tray.state == "idle" and rig.tray.toolTip() == "Transcriber: Idle. Nothing waiting."
+    assert rig.tray.state == "idle" and rig.tray.toolTip() == "Transcript Shelf: Idle. Nothing waiting."
     entry = run_one(rig.line)
     rig.line.add(OTHER, "")
     rig.box.set(Progress("transcribe", 0.0, 886, at=563.0, of=886.0))
     rig.window._tray_poll()
     assert rig.tray.state == "working"
-    assert rig.tray.toolTip() == "Transcriber: Transcribing 9:23 of 14:46 · 1 waiting"
+    assert rig.tray.toolTip() == "Transcript Shelf: Transcribing 9:23 of 14:46 · 1 waiting"
     rig.line.fail(entry.id, "download", "x")
     rig.box.set(None)
     rig.line.remove(rig.line.snapshot().waiting[0].id)
     rig.window._tray_poll()
-    assert rig.tray.state == "needs" and rig.tray.toolTip() == "Transcriber: 1 needs you · nothing running"
+    assert rig.tray.state == "needs" and rig.tray.toolTip() == "Transcript Shelf: 1 needs you · nothing running"
 
 
 def test_all_done_is_told_once_when_the_window_is_behind(rig):
@@ -1194,7 +1194,7 @@ def test_a_deliberate_quit_never_counts_as_a_stop(tmp_path):
 def test_carrying_on_words():
     running = item(1, title="How I automate client onboarding")
     assert tray.carrying_words(running) == (
-        'Carrying on: "How I automate client onboarding" was running when Transcriber stopped, so it starts again. '
+        'Carrying on: "How I automate client onboarding" was running when Transcript Shelf stopped, so it starts again. '
         "If it stops again, it goes to Needs you.")
     assert tray.carrying_words(item(2, url="https://www.tiktok.com/@a/video/1")).startswith(
         'Carrying on: "tiktok.com/@a/video/1" was running')
@@ -1265,7 +1265,7 @@ def test_the_tag_sits_right_of_now_and_in_its_own_row_when_narrow(qtbot, tmp_pat
     store.close()
 
 
-# ---- screenshots (only when STUDY_TRANSCRIBER_SHOTS names a folder) -------------------------------------------------
+# ---- screenshots (only when TRANSCRIPT_SHELF_SHOTS names a folder) -------------------------------------------------
 
 @pytest.mark.skipif(not SHOTS, reason="screenshots are taken by the builder, not by the suite")
 @pytest.mark.parametrize("mode", ["dark", "light"])

@@ -4,11 +4,11 @@
   "categories": [
     {
       "id": "23d28a68-062f-42ce-a5f9-8fa15e1156e0",
-      "name": "Transcriber",
+      "name": "Transcript Shelf",
       "shortcuts": [
         {
           "id": "636b5f64-59c6-4e84-93d0-80f96f244b17",
-          "name": "Send to transcriber",
+          "name": "Send to Transcript Shelf",
           "method": "POST",
           "url": "https://api.github.com/repos/{{inbox}}/issues",
           "bodyContent": "{\"title\": \"{{link}}\", \"body\": \"{{shared_text}}\"}",
