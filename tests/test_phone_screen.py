@@ -39,7 +39,7 @@ INBOX = "someone/inbox"
 INBOX_PATH = "/repos/someone/inbox"
 ISSUES_PATH = "/repos/someone/inbox/issues?per_page=1"
 LINK_A = "https://vm.tiktok.com/ZMmadeup1/"
-GUIDE = "https://github.com/sumguywhowantstobuild/study-transcriber/blob/main/docs/PHONE.md"
+GUIDE = "https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/docs/PHONE.md"
 WIDTHS = (400, 480, 900)
 
 

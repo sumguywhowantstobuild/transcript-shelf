@@ -104,10 +104,10 @@ Where things live:
 ### Installing from the installer
 
 1. Download `TranscriptShelf-Setup-<version>.exe` from the project's releases page
-   (`https://github.com/<owner>/study-transcriber/releases`). The build writes the installer's SHA-256 in a
-   `.sha256` file beside it. Publishing that hash with a release, and signing the installer, come with the first
-   release; until then, treat an installer as trusted only if you built it yourself or got it from the project's own
-   CI run.
+   (`https://github.com/sumguywhowantstobuild/transcript-shelf/releases`). The build writes the installer's SHA-256 in a
+   `.sha256` file beside it. The preview installer is unsigned (Windows may warn about an unknown publisher), and its
+   SHA-256 is published with each release on the releases page. Until the first preview is published there, there is
+   no installer to download: wait for it, or install from source (the "Installing from source" section below).
 2. Check the download against that file. In PowerShell: `Get-FileHash .\TranscriptShelf-Setup-<version>.exe -Algorithm
    SHA256`. The hash it prints must be the one in the `.sha256` file.
 3. Run it. The installer is **not signed yet**, so Windows SmartScreen may show "Windows protected your PC". Choose

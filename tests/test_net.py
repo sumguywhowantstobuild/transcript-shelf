@@ -772,7 +772,7 @@ def _release(tag):
 def test_version_check_newer_same_none():
     from fake_github import FakeGitHub, response, NOT_FOUND
 
-    assert net.RELEASES_PATH == "/repos/sumguywhowantstobuild/study-transcriber/releases/latest"
+    assert net.RELEASES_PATH == "/repos/sumguywhowantstobuild/transcript-shelf/releases/latest"
     assert net.check_release("0.2.0", _release("v0.3.0")) == net.ReleaseCheck("update", "v0.3.0")
     assert net.check_release("0.2.0", _release("0.10.0")).state == "update"  # numbers, not text: 10 is more than 9
     assert net.check_release("0.9.0", _release("v0.10.0")).state == "update"

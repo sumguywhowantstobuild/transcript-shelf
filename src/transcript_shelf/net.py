@@ -36,7 +36,7 @@ _METHODS = frozenset({"GET", "POST", "PATCH", "PUT", "DELETE"})
 _PATH = re.compile(r"/[A-Za-z0-9._~\-/]*(?:\?[A-Za-z0-9._~=&%,\-]*)?", re.ASCII)
 _KEY = re.compile(r"[A-Za-z0-9_.\-]{1,255}", re.ASCII)
 _PATH_LIMIT = 2048
-RELEASES_PATH = "/repos/sumguywhowantstobuild/study-transcriber/releases/latest"
+RELEASES_PATH = "/repos/sumguywhowantstobuild/transcript-shelf/releases/latest"
 _VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)", re.ASCII)
 
 

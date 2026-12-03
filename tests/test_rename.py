@@ -2,9 +2,10 @@
 library carries was renamed with it.
 
 The library a 0.2.0 build made lives in ``tests/data/library_0_2_0`` (made by that code, with its labels in ``labels.json``);
-the renamed code has to read it, file into it and back it up, and has to write the same labels byte for byte. The GitHub
-address is not part of this task (Task 0f), so it is allowed below by its exact text. Task 0e renamed the code itself
-(``transcript_shelf``, the project ``transcript-shelf``): ``test_no_old_package_name_is_left``."""
+the renamed code has to read it, file into it and back it up, and has to write the same labels byte for byte. Task 0e
+renamed the code itself (``transcript_shelf``, the project ``transcript-shelf``): ``test_no_old_package_name_is_left``.
+Task 0f renamed the GitHub repository to ``transcript-shelf``, so its old address is no longer allowed anywhere (the old-name
+check below catches it, and ``test_the_releases_path_and_guide_address_name_the_renamed_repository`` names the new one)."""
 
 import ast
 import hashlib
@@ -23,8 +24,8 @@ from PySide6.QtWidgets import QAbstractButton, QLabel, QLineEdit
 
 import fake_credential
 from transcript_shelf import (
-    captions_store, commit, credential, engine_setup, instance, lock, mutex, net, repo, resources, settings, theme,
-    uninstall,
+    captions_store, commit, credential, engine_setup, instance, lock, mutex, net, phone_screen, repo, resources, settings,
+    theme, uninstall,
 )
 from transcript_shelf import setup_steps as steps
 from transcript_shelf import cli
@@ -51,10 +52,11 @@ NEW_APP_ID = "{{77071219-F937-4B32-8466-11D08C3726E5}"
 OLD_KEY_TARGET = "study-transcriber/inbox-key"
 
 # What stays, each by its exact text: the labels an existing library or working folder carries (from the 0.2.0 fixture), the
-# stored name of the marker's file inside the package, the GitHub address (Task 0f) and the dated design file's name.
+# stored name of the marker's file inside the package and the dated design file's name. (The GitHub address was allowed
+# until Task 0f renamed the repository; the old one is now caught like any other old name.)
 ALLOWED = sorted({
     *(value for value in LABELS.values() if isinstance(value, str) and re.search(r"(?i)transcriber", value)),
-    "study-transcriber-repo.txt", "sumguywhowantstobuild/study-transcriber", "<owner>/study-transcriber",
+    "study-transcriber-repo.txt",
     "study-transcriber-design.md", "transcriber.spec",
 }, key=len, reverse=True)
 
@@ -104,7 +106,7 @@ def test_the_old_name_check_fires_on_every_old_spelling(text):
 @pytest.mark.parametrize("text", [
     "Open Transcript Shelf again", "The transcriber did not finish", "the names the transcriber should spell",
     "python -m transcript_shelf", "src/transcript_shelf/engine", ".study-transcriber-repo", "refs/study-transcriber/pushed/ab",
-    "https://github.com/sumguywhowantstobuild/study-transcriber/releases", "tshelf add", "TranscriptShelf-Setup-0.2.0.exe",
+    "https://github.com/sumguywhowantstobuild/transcript-shelf/releases", "tshelf add", "TranscriptShelf-Setup-0.2.0.exe",
     "TRANSCRIPT SHELF", "THE SPEECH ENGINE", "The transcriber wrote the captions", "Names the transcriber should spell correctly.",
     "transcribe", "transcribers",
 ])
@@ -533,6 +535,95 @@ def test_no_old_package_name_is_left(git_isolated):
     assert (ROOT / "src" / "transcript_shelf" / "__init__.py").is_file()
     assert OLD_PACKAGE.search("python -m study_transcriber") and OLD_PACKAGE.search('name = "study-transcriber"')
     assert not OLD_PACKAGE.search("python -m transcript_shelf") and not OLD_PACKAGE.search(".study-transcriber-repo")
+
+
+# The old repository's exact name: not followed by a letter, digit, "-" or "_" (so ".../study-transcriber-inbox", a different
+# repository, passes; ".../study-transcriber/releases", ".../study-transcriber.git" and one at a line's end or before a quote fail).
+OLD_REPOSITORY = re.compile(r"(?:sumguywhowantstobuild|<owner>)/study-transcriber(?![A-Za-z0-9_-])")
+
+
+def test_the_releases_path_and_guide_address_name_the_renamed_repository(git_isolated):
+    """Task 0f: the repository is ``sumguywhowantstobuild/transcript-shelf``; the app's version check and the phone guide's
+    link name it, and no tracked file but this one (and the dated notes and the 0.2.0 fixture) still holds the old address."""
+    assert net.RELEASES_PATH == "/repos/sumguywhowantstobuild/transcript-shelf/releases/latest"
+    assert phone_screen.GUIDE_ADDRESS == "https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/docs/PHONE.md"
+    found = {}
+    read = []
+    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout.decode("utf-8")
+    names = [name for name in listed.split("\0") if name and not name.startswith(("docs/design/", "tests/data/"))]
+    for name in names:
+        data = (ROOT / name).read_bytes()
+        if b"\0" in data:
+            continue
+        read.append(name)
+        if name != "tests/test_rename.py":
+            hits = OLD_REPOSITORY.findall(data.decode("utf-8", errors="replace"))
+            if hits:
+                found[name] = len(hits)
+    assert found == {}
+    for must in ("src/transcript_shelf/net.py", "src/transcript_shelf/phone_screen.py", "docs/SETUP.md", "tests/test_net.py",
+                 "tests/test_phone_screen.py"):
+        assert must in read, must  # the walk did read the files that name the repository
+    assert len(read) > 50  # a walk that read nothing must not pass
+    assert OLD_REPOSITORY.search("https://github.com/sumguywhowantstobuild/study-transcriber/releases")
+    assert OLD_REPOSITORY.search("https://github.com/<owner>/study-transcriber/releases")
+    assert not OLD_REPOSITORY.search("https://github.com/sumguywhowantstobuild/transcript-shelf/releases")
+    assert not OLD_REPOSITORY.search("refs/study-transcriber/pushed/ab")
+    for old in ("sumguywhowantstobuild/study-transcriber.git", "https://github.com/sumguywhowantstobuild/study-transcriber",
+                "`<owner>/study-transcriber`", '"sumguywhowantstobuild/study-transcriber"', "<owner>/study-transcriber\nnext",
+                "/repos/sumguywhowantstobuild/study-transcriber/releases/latest"):
+        assert OLD_REPOSITORY.search(old), old  # the exact old name fails whatever follows it but a name character
+    for other in ("sumguywhowantstobuild/study-transcriber-inbox", "<owner>/study-transcriber_x",
+                  "sumguywhowantstobuild/study-transcriber2"):
+        assert not OLD_REPOSITORY.search(other), other  # a different repository is not the old one
+
+
+RELEASES_PAGE = re.compile(r"https://github\.com/sumguywhowantstobuild/transcript-shelf/releases(?![A-Za-z0-9/_.-])")
+CI_TRUST = re.compile(r"\bCI\b|built it yourself|continuous integration|workflow run|build artifact", re.IGNORECASE)
+
+
+def installer_section_problems(section: str) -> list[str]:
+    """What is wrong with the guide's "Installing from the installer" text (a list, empty when it is right). The address is
+    found whatever the Markdown around it (plain text, backticks, a link)."""
+    flat = " ".join(section.split())
+    wrong = []
+    if not RELEASES_PAGE.search(flat):
+        wrong.append("the releases page address is missing")
+    if "<owner>" in flat:
+        wrong.append("a placeholder address")
+    if re.search(r"(?i)signing the installer, come with the first release", flat):
+        wrong.append("promises a signature")
+    if "unsigned" not in flat or "unknown publisher" not in flat:
+        wrong.append("the unsigned disclosure is missing")
+    if "Get-FileHash" not in flat or "must be the one in the `.sha256` file" not in flat:
+        wrong.append("no instruction to compare the Get-FileHash result with the .sha256 value")
+    if CI_TRUST.search(flat):
+        wrong.append("advice to trust a build from the project's CI")
+    if "no installer to download" not in flat or "Installing from source" not in flat:
+        wrong.append("no word that there is nothing to download before the first preview, or where to go instead")
+    return wrong
+
+
+def test_the_setup_guide_names_the_real_releases_page_and_does_not_promise_a_signature():
+    """Task 0f review findings 2, 3 and (second review) 1, 2: the installer steps give the address a reader can open, say the
+    preview is unsigned, tell the reader to compare the hash, and never advise running an installer from a CI run (a pull
+    request's build is code nobody approved); before the first preview there is nothing to download."""
+    text = (ROOT / "docs" / "SETUP.md").read_text(encoding="utf-8")
+    start = text.index("### Installing from the installer")
+    section = text[start:text.index("### Installing from source", start)]
+    assert installer_section_problems(section) == []
+    # The check fires: on the sentence this task replaced, on a formatting change that must still pass, and on lost steps.
+    old_sentence = ("1. Download it from `https://github.com/sumguywhowantstobuild/transcript-shelf/releases`. Publishing that hash "
+                    "with a release, and signing the installer, come with the first release; until then, treat an installer as "
+                    "trusted only if you built it yourself or got it from the project's own CI run.")
+    assert "advice to trust a build from the project's CI" in installer_section_problems(old_sentence)
+    assert "promises a signature" in installer_section_problems(old_sentence)
+    assert len(installer_section_problems("")) == 4  # an empty text is wrong in the four ways that need something present
+    as_link = section.replace("(`https://github.com/sumguywhowantstobuild/transcript-shelf/releases`)",
+                              "([releases](https://github.com/sumguywhowantstobuild/transcript-shelf/releases))")
+    assert as_link != section and installer_section_problems(as_link) == []
+    no_compare = section.replace("must be the one in the `.sha256` file", "is fine")
+    assert no_compare != section and installer_section_problems(no_compare) != []
 
 
 def test_no_tracked_file_names_a_real_windows_profile(git_isolated):

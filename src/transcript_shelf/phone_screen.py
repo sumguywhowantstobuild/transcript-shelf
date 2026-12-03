@@ -43,7 +43,7 @@ from transcript_shelf.window import NARROW_BELOW, _draw_tick, _FlowLayout, _labe
 # The phone guide on GitHub (``docs/PHONE.md``, written by Task 21), at the anchor of each section the buttons name (a test
 # keeps the four anchors and the file's headings together). The repository is the one the release check reads
 # (``net.RELEASES_PATH``; a test keeps the two together).
-GUIDE_ADDRESS = "https://github.com/sumguywhowantstobuild/study-transcriber/blob/main/docs/PHONE.md"
+GUIDE_ADDRESS = "https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/docs/PHONE.md"
 GUIDE_SECTIONS = ("making-the-phone-key", "installing-http-shortcuts", "importing-the-shortcut", "renewing-keys")
 SHORTCUT_FILE = "phone/send-to-transcript-shelf.json"
 # The import link for the shortcut is published only once the repository is public; until then the file is sent to the phone
