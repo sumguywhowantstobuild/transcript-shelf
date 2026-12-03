@@ -86,12 +86,15 @@ it), asks GitHub that the inbox is private right now, then adds one item with th
 shared text as its body. "Saved to inbox" shows briefly. If anything is wrong, a dialog you must dismiss says why and
 nothing is sent:
 
-- "Not sent: there's no link in this share."
+- "Not sent: there's no link in this share." (for shared text with no link in it)
 - "Not sent: no connection. Share it again when you're online." (There is no offline queue.)
 - "Not sent: GitHub didn't answer. Share it again in a minute."
 - "Not sent: the phone key was refused. Make a new key (phone guide, renewing keys)."
 - "Not sent: the inbox wasn't found, or the key can't see it. Check the inbox name and the key's permission."
 - "Not sent: the inbox is public. Make it private on GitHub, then share again."
+
+A photo (or any file) shared from a post is not shared as text: the shortcut takes text only, so HTTP Shortcuts itself
+refuses it ("No suitable shortcuts found") and nothing is sent. Share the post's link instead.
 
 ## Sharing a post
 

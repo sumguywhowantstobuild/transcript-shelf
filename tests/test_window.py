@@ -7,6 +7,7 @@ window reads. The tests that use the ``line`` fixture (the real in-memory line a
 need the logic half's code as well."""
 
 import html
+import json
 import os
 import re
 import threading
@@ -1110,6 +1111,98 @@ def test_obsidian_that_cannot_open_says_so(make_fake, qtbot, error):
     qtbot.mouseClick(window.obsidianButton, Qt.MouseButton.LeftButton)
     assert window.replyLine.text() == "› Obsidian could not be opened."
     assert window.replyLine.property("kind") == "bad"
+
+
+# ---- Open in Obsidian when Obsidian does not know the folder (Task 21f, live check L7) -------------------------------
+
+OBSIDIAN_WORDS = ("Obsidian doesn't know this folder yet. In Obsidian, use Open folder as vault on {folder}, then press "
+                  "Open in Obsidian again.")
+
+
+@pytest.fixture
+def obsidian_list(tmp_path, monkeypatch):
+    """Obsidian's vault list in a temporary APPDATA; called with a value it writes the file as that JSON text."""
+    appdata = tmp_path / "appdata"
+    (appdata / "obsidian").mkdir(parents=True)
+    monkeypatch.setenv("APPDATA", str(appdata))
+
+    def write(value) -> None:
+        text = value if isinstance(value, str) else json.dumps(value)
+        (appdata / "obsidian" / "obsidian.json").write_text(text, encoding="utf-8")
+
+    return write
+
+
+def other_vaults(*paths):
+    return {"vaults": {f"id{n}": {"path": str(path), "ts": 1} for n, path in enumerate(paths)}}
+
+
+@pytest.mark.parametrize("keep_as", ["library", "folder"])
+def test_open_in_obsidian_opens_nothing_for_a_folder_missing_from_a_readable_list(make_fake, qtbot, opened, repo, obsidian_list,
+                                                                                  keep_as):
+    obsidian_list(other_vaults(repo.parent / "somewhere-else"))
+    window = make_fake(keep_as=keep_as)
+    qtbot.mouseClick(window.obsidianButton, Qt.MouseButton.LeftButton)
+    assert opened == []
+    assert window.replyLine.text() == "› " + OBSIDIAN_WORDS.format(folder=repo)
+    assert window.replyLine.property("kind") == "plain"
+    assert window.replyLine.textFormat() == Qt.TextFormat.PlainText
+
+
+@pytest.mark.parametrize("keep_as", ["library", "folder"])
+def test_open_in_obsidian_opens_a_folder_the_list_has(make_fake, qtbot, opened, repo, obsidian_list, keep_as):
+    obsidian_list(other_vaults(repo.parent / "somewhere-else", str(repo).upper() + "\\"))  # written another way
+    window = make_fake(keep_as=keep_as)
+    qtbot.mouseClick(window.obsidianButton, Qt.MouseButton.LeftButton)
+    assert opened == [progress.obsidian_url(repo)]
+    assert not window.replyRow.isVisible() or "Obsidian" not in window.replyLine.text()
+
+
+@pytest.mark.parametrize("content", [None, "", "{", "[]", '{"vaults": 5}', '{"vaults": {"a": 5}}'])
+def test_open_in_obsidian_opens_as_before_when_the_list_cannot_be_read(make_fake, qtbot, opened, repo, obsidian_list, content):
+    if content is not None:
+        obsidian_list(content)  # None: no file at all
+    window = make_fake()
+    qtbot.mouseClick(window.obsidianButton, Qt.MouseButton.LeftButton)
+    assert opened == [progress.obsidian_url(repo)]
+
+
+def test_the_reply_for_an_unknown_folder_offers_to_copy_it_and_copies_only_when_asked(make_fake, qtbot, opened, repo,
+                                                                                       obsidian_list):
+    obsidian_list(other_vaults(repo.parent / "somewhere-else"))
+    window = make_fake()
+    QApplication.clipboard().setText("before")
+    qtbot.mouseClick(window.obsidianButton, Qt.MouseButton.LeftButton)
+    assert QApplication.clipboard().text() == "before"  # nothing is copied by itself
+    assert window.replyButton.isVisible() and window.replyButton.text() == "Copy folder"
+    assert not window.readButton.isVisible()
+    qtbot.mouseClick(window.replyButton, Qt.MouseButton.LeftButton)
+    assert QApplication.clipboard().text() == str(repo)
+    assert opened == [] and window.replyLine.text().startswith("› Copied the folder.")
+    assert window.replyButton.text() == "Copy folder"  # it can be copied again
+    obsidian_list(other_vaults(repo))  # the person did it in Obsidian: the same button now opens
+    qtbot.mouseClick(window.obsidianButton, Qt.MouseButton.LeftButton)
+    assert opened == [progress.obsidian_url(repo)]
+
+
+def test_a_folder_named_like_markup_is_shown_as_the_characters_it_has(make_fake, qtbot, opened, tmp_path, obsidian_list):
+    odd = tmp_path / "<b>bold</b>&amp;<img src=x>"
+    obsidian_list(other_vaults(tmp_path / "somewhere-else"))
+    window = make_fake(repo=odd)
+    qtbot.mouseClick(window.obsidianButton, Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› " + OBSIDIAN_WORDS.format(folder=odd)
+    assert window.replyLine.textFormat() == Qt.TextFormat.PlainText and opened == []
+
+
+def test_the_vault_list_is_read_only_when_the_button_is_pressed(make_fake, qtbot, monkeypatch, opened, obsidian_list):
+    reads = []
+    real = progress.obsidian_knows
+    monkeypatch.setattr(progress, "obsidian_knows", lambda folder, *a, **k: reads.append(folder) or real(folder, *a, **k))
+    window = make_fake()
+    qtbot.wait(60)
+    assert reads == []  # nothing at start, nothing while the window runs
+    qtbot.mouseClick(window.obsidianButton, Qt.MouseButton.LeftButton)
+    assert len(reads) == 1
 
 
 # ---- the typed commands ------------------------------------------------------------------------------------------

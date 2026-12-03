@@ -820,3 +820,130 @@ def test_a_backup_cleared_while_the_remote_is_being_read_is_not_sent(store, push
     assert git(remote, "rev-parse", "--verify", "--quiet", "main", check=False).returncode != 0
     wanted["yes"] = True
     assert push_backup(pushing, still_wanted=lambda: wanted["yes"]).state == "pushed"  # a wanted attempt still goes
+
+
+# ---- Task 21f (live check L4): the one rule that makes ``origin`` the backup address ---------------------------------------
+
+ADDRESS = "https://github.com/someone/transcripts.invalid.git"
+OTHER_ADDRESS = "https://github.com/someone/other.invalid.git"
+
+
+def push_urls(repo) -> list[str]:
+    return git(repo, "remote", "get-url", "--push", "--all", "origin", check=False).stdout.split()
+
+
+def test_connect_origin_adds_origin_when_there_is_none(repo):
+    assert commit.connect_origin(repo, ADDRESS) == "added"
+    assert push_urls(repo) == [ADDRESS]
+    assert git(repo, "remote").stdout.split() == ["origin"]
+
+
+def test_connect_origin_leaves_an_origin_that_already_sends_to_the_address(repo):
+    git(repo, "remote", "add", "origin", ADDRESS)
+    spy = Spy()
+    assert commit.connect_origin(repo, ADDRESS, spy) == "present"
+    assert spy.commands("add") == [] and spy.commands("set-url") == [] and push_urls(repo) == [ADDRESS]
+
+
+def test_connect_origin_never_changes_a_different_origin(repo):
+    git(repo, "remote", "add", "origin", OTHER_ADDRESS)
+    spy = Spy()
+    assert commit.connect_origin(repo, ADDRESS, spy) == "different"
+    assert spy.commands("add") == [] and spy.commands("set-url") == [] and push_urls(repo) == [OTHER_ADDRESS]
+
+
+def test_connect_origin_sees_a_second_push_address_that_differs(repo):
+    git(repo, "remote", "add", "origin", ADDRESS)
+    git(repo, "remote", "set-url", "--add", "--push", "origin", ADDRESS)
+    git(repo, "remote", "set-url", "--add", "--push", "origin", OTHER_ADDRESS)
+    assert ADDRESS in push_urls(repo) and OTHER_ADDRESS in push_urls(repo)  # a push by name goes to every one
+    assert commit.connect_origin(repo, ADDRESS) == "different"
+    assert push_urls(repo).count(OTHER_ADDRESS) == 1
+
+
+def test_connect_origin_sees_a_push_address_that_differs_from_an_equal_fetch_address(repo):
+    git(repo, "remote", "add", "origin", ADDRESS)
+    git(repo, "remote", "set-url", "--push", "origin", OTHER_ADDRESS)
+    assert commit.connect_origin(repo, ADDRESS) == "different"
+    assert push_urls(repo) == [OTHER_ADDRESS]
+
+
+def test_connect_origin_with_a_listing_that_has_no_address_is_a_different_origin(repo):
+    spy = Spy(lambda cmd, kw: Result(0, "\n", "") if "get-url" in cmd else None)
+    assert commit.connect_origin(repo, ADDRESS, spy) == "different"
+    assert spy.commands("add") == []
+
+
+def test_connect_origin_says_failed_when_git_cannot_add_it(repo):
+    spy = Spy(lambda cmd, kw: Result(128, "", "fatal: no") if "add" in cmd else None)
+    assert commit.connect_origin(repo, ADDRESS, spy) == "failed"
+    assert push_urls(repo) == []
+
+
+def test_connect_origin_runs_git_with_an_argument_list_a_limit_and_no_prompt(repo):
+    spy = Spy()
+    commit.connect_origin(repo, ADDRESS, spy)
+    assert len(spy.calls) == 2  # the listing, then the add
+    for command, kwargs in spy.calls:
+        assert command[:3] == ["git", "-C", str(repo)] and kwargs["timeout"] and kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+        assert kwargs["env"]["GIT_CEILING_DIRECTORIES"] == str(repo.parent)  # git never looks above the library
+    assert spy.calls[1][0][3:] == ["remote", "add", "origin", ADDRESS]
+
+
+def library_inside(parent_repo, name="library"):
+    """A repository of its own inside another one, with the marker committed."""
+    inner = parent_repo / name
+    inner.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(inner)], check=True, capture_output=True)
+    local_identity(inner)
+    (inner / ".study-transcriber-repo").write_text("x\n", encoding="utf-8")
+    git(inner, "add", "--", ".study-transcriber-repo")
+    git(inner, "commit", "-q", "-m", "start")
+    return inner
+
+
+def test_the_origin_calls_never_search_the_folders_above_for_a_repository(repo):
+    """Review finding 4: if the library's own ``.git`` is gone when git is asked, git would otherwise find the repository
+    above and add ``origin`` there."""
+    inner = library_inside(repo)
+    (inner / ".git").rename(inner / ".git-away")
+    assert commit.connect_origin(inner, ADDRESS) == "failed"
+    assert commit.origin_state(inner, ADDRESS) == "none"
+    assert commit.marker_committed(inner) is False
+    assert git(repo, "remote").stdout == "" and push_urls(repo) == []
+    (inner / ".git-away").rename(inner / ".git")  # and with it back, the same calls work in the library itself
+    assert commit.connect_origin(inner, ADDRESS) == "added" and push_urls(inner) == [ADDRESS] and push_urls(repo) == []
+    assert commit.marker_committed(inner) is True
+
+
+def test_origin_state_says_none_present_or_different(repo):
+    assert commit.origin_state(repo, ADDRESS) == "none"
+    git(repo, "remote", "add", "origin", ADDRESS)
+    assert commit.origin_state(repo, ADDRESS) == "present"
+    assert commit.origin_state(repo, OTHER_ADDRESS) == "different"
+
+
+def test_the_marker_counts_only_when_it_is_committed(repo):
+    (repo / ".study-transcriber-repo").write_text("x\n", encoding="utf-8")
+    assert commit.marker_committed(repo) is False  # a file that is there, never added
+    git(repo, "add", "--", ".study-transcriber-repo")
+    assert commit.marker_committed(repo) is False  # staged, not committed
+    git(repo, "commit", "-q", "-m", "marker")
+    assert commit.marker_committed(repo) is True
+
+
+def test_withdraw_origin_removes_only_the_origin_it_made_for_that_address(repo):
+    git(repo, "remote", "add", "origin", OTHER_ADDRESS)
+    commit.withdraw_origin(repo, ADDRESS)  # somebody else's: left
+    assert push_urls(repo) == [OTHER_ADDRESS]
+    git(repo, "remote", "set-url", "origin", ADDRESS)
+    commit.withdraw_origin(repo, ADDRESS)
+    assert push_urls(repo) == [] and git(repo, "remote").stdout == ""
+
+
+def test_connect_origin_lets_a_git_that_cannot_run_raise(repo):
+    def broken(cmd, **kwargs):
+        raise OSError("no git")
+
+    with pytest.raises(OSError):
+        commit.connect_origin(repo, ADDRESS, broken)

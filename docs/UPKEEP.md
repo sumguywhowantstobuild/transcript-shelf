@@ -47,10 +47,17 @@ you stop wanting Git, you can stop using it by hand; the notes stay plain files.
 In Settings, **Backup**, enter the address of a **private** GitHub repository (`https://github.com/<owner>/<name>`) and
 press **Test**. Transcriber shows "Private repository. Backups go here." only after GitHub shows it is private; it
 checks again before pushing, and a public repository or one it cannot reach is never pushed to. A new address applies
-at once when the saved folder is the one Transcriber is working in. If you change the address while the saved folder
-is not the folder Transcriber is working in (you saved another folder and have not restarted, or you change both in
-one Save), the address is saved but the running app is not told, so the folder in use does not push its history to an
-address meant for another library; it takes effect at the next start. A cleared address stops the backup at once.
+at once when the saved folder is the one Transcriber is working in, and Settings connects the library to it itself: once
+GitHub shows the address private, a library with no `origin` (one made from a folder with **Make it a study library…**)
+gets `origin` set to the address, and no terminal step is needed. Nothing is sent to the old address from the moment you
+press Save, and the new one is used once it is connected. If GitHub could not be reached then, press **Save** again later
+(nothing needs to be changed first): a saved address whose library has no `origin` is connected again at any Save. An
+`origin` that already sends to the same address is left as it is. An `origin` that sends anywhere else is never changed: the backup keeps saying it needs you, and its help
+says what to do. If you change the address while the saved folder is not the folder Transcriber is working in (you
+saved another folder and have not restarted, or you change both in one Save), the address is saved but the running app is
+not told and nothing is connected, so the folder in use does not push its history to an address meant for another
+library; it takes effect at the next start, and if the library has no `origin` by then, the backup says so and its help
+gives the one command that adds it. A cleared address stops the backup at once and removes nothing: `origin` stays.
 The reverse is not guarded: if you change only the folder and keep the address, the next start pushes the new folder to
 that address, which is right when you moved the same library, so set the address for the new folder yourself when it
 is a different one (both repositories must be private).

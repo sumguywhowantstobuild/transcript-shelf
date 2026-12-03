@@ -7,6 +7,7 @@ The screen is built with its dialogs and its folder picker replaced by recorders
 
 import gc
 import logging
+import subprocess
 import threading
 import time
 import weakref
@@ -27,7 +28,7 @@ from study_transcriber.engine_setup import SetupResult
 from study_transcriber.gate import WorkerGate
 from study_transcriber.notices import Notice
 from study_transcriber.progress import ProgressBox
-from study_transcriber.proc import Result
+from study_transcriber.proc import Result, run
 from study_transcriber.settings import DEFAULT_WORD_LIST, file_stamp, load_settings, write_values
 from study_transcriber.settings_screen import SettingsScreen, join_words, split_words
 from study_transcriber.switcher import DeviceSwitcher
@@ -928,7 +929,7 @@ def test_the_backup_test_looks_at_the_folder_off_the_window_thread(make, qtbot, 
 
 # ---- what Save tells the running worker ----------------------------------------------------------------------------
 
-def test_save_tells_the_worker_what_it_wrote(make, home):
+def test_save_tells_the_worker_what_it_wrote(make, home, bg):
     told = []
     screen = make("# mine\n", on_saved=told.append)
     screen.backupEdit.setText(HTTPS)
@@ -936,8 +937,12 @@ def test_save_tells_the_worker_what_it_wrote(make, home):
     screen.wordAdd.click()
     screen.themeChoice.setCurrentText("Light")
     screen.saveButton.click()
-    assert told == [{"TRANSCRIPTS_REMOTE": HTTPS, "WORD_LIST": join_words(split_words(DEFAULT_WORD_LIST) + ["Obsidian"]),
-                     "THEME": "Light"}]
+    # the words and the theme at once; a GitHub address once it has been connected as the library's origin (Task 21f), which
+    # is a job on the background thread
+    assert told[0] == {"TRANSCRIPTS_REMOTE": "", "THEME": "Light",
+                       "WORD_LIST": join_words(split_words(DEFAULT_WORD_LIST) + ["Obsidian"])}  # the old address goes at once
+    assert bg.submit(lambda: None).wait(10)
+    assert told == [told[0], {"TRANSCRIPTS_REMOTE": HTTPS}]
     assert "Saved." in screen.left[0] and "next time" not in screen.left[0]  # words and the address apply at once
 
 
@@ -949,7 +954,7 @@ def test_a_cleared_backup_address_is_told_as_an_empty_address(make):
     assert told == [{"TRANSCRIPTS_REMOTE": ""}]
 
 
-def test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the_saved_one(make, home, tmp_path):
+def test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the_saved_one(make, home, tmp_path, bg):
     """Review finding 11 (Task 16c): while the saved folder and the folder the running worker files into are not the same
     (a folder saved for the next start, or changed in this very Save), the address belongs to the saved folder's library.
     Telling it to the worker would send the active library's history to a destination approved for another. The address is
@@ -986,10 +991,11 @@ def test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the
     screen = make(f"TRANSCRIPTS_PATH={active}\n", active_folder=active, on_saved=told.append)
     screen.backupEdit.setText(HTTPS)
     screen.saveButton.click()
-    assert told == [{"TRANSCRIPTS_REMOTE": HTTPS}]
+    assert bg.submit(lambda: None).wait(10)  # (the address is told after its connection, a job on the background thread)
+    assert told == [{"TRANSCRIPTS_REMOTE": ""}, {"TRANSCRIPTS_REMOTE": HTTPS}]
 
 
-def test_the_saved_folder_is_worked_out_the_way_the_settings_loader_does_it(make, home, tmp_path, monkeypatch):
+def test_the_saved_folder_is_worked_out_the_way_the_settings_loader_does_it(make, home, tmp_path, monkeypatch, bg):
     """Review L1: a relative TRANSCRIPTS_PATH is read from the working folder (the loader's own rule), so the same folder
     typed relative is the worker's folder and the address is told; a %VARIABLE% is not expanded by the loader, so it is a
     folder of its own under the working folder, never the worker's, and the address is held back. (An expanding rule here
@@ -1001,7 +1007,9 @@ def test_the_saved_folder_is_worked_out_the_way_the_settings_loader_does_it(make
     screen.transcriptsEdit.setText(r"notes\mine")
     screen.backupEdit.setText(HTTPS)
     screen.saveButton.click()
-    assert told == [{"TRANSCRIPTS_PATH": r"notes\mine", "TRANSCRIPTS_REMOTE": HTTPS}]  # one folder, written two ways
+    assert bg.submit(lambda: None).wait(10)
+    assert told == [{"TRANSCRIPTS_PATH": r"notes\mine", "TRANSCRIPTS_REMOTE": ""},
+                    {"TRANSCRIPTS_REMOTE": HTTPS}]  # one folder, written two ways
 
     monkeypatch.setenv("TESTROOT", str(tmp_path))
     (tmp_path / "x").mkdir()
@@ -1778,3 +1786,437 @@ def test_the_device_row_texts_are_the_tools_own_words(make, switching):
     texts = every_text(screen)
     for words in ("Speech engine:", "Graphics card", "Processor", "Switch"):
         assert words in texts
+
+
+# ---- Task 21f (live check L4): a saved backup address becomes the library's origin --------------------------------------
+
+OTHER = "https://github.com/someone/other.invalid.git"
+CLEAR = {"TRANSCRIPTS_REMOTE": ""}  # what Save tells the worker at once when the address changes: the old one is taken away
+
+
+@pytest.fixture
+def git_env(tmp_path, monkeypatch):
+    """Real git with a global config of the test's own and no system config, so the person's setup never decides a result."""
+    config = tmp_path / "gitconfig"
+    config.write_text("[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n\thooksPath = " + (tmp_path / "no-hooks").as_posix()
+                      + "\n[commit]\n\tgpgsign = false\n[user]\n\tname = MU-Test\n\temail = mu-test@example.invalid\n",
+                      encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+def plain_git(folder, *args) -> str:
+    done = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True)
+    return done.stdout
+
+
+def push_addresses(folder) -> list[str]:
+    return plain_git(folder, "remote", "get-url", "--push", "--all", "origin").split()
+
+
+def library_at(folder: Path, *, commit_marker: bool = True) -> Path:
+    """A library as Make it a study library… leaves it: a repository of its own with the marker (committed unless told not
+    to), and no origin."""
+    folder.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
+    (folder / ".study-transcriber-repo").write_text("study-transcriber library\n", encoding="utf-8")
+    if commit_marker:
+        plain_git(folder, "add", "--", ".study-transcriber-repo")
+        plain_git(folder, "commit", "-q", "-m", "transcripts: start")
+        assert subprocess.run(["git", "-C", str(folder), "cat-file", "-e", "HEAD:.study-transcriber-repo"]).returncode == 0
+    return folder
+
+
+@pytest.fixture
+def converted(tmp_path, git_env):
+    return library_at(tmp_path / "library")
+
+
+class WatchedGit:
+    """Real git, except that ``ls-remote`` (the second half of the privacy check, a network call) answers "nothing there".
+    Records each command with the thread it ran on."""
+
+    def __init__(self):
+        self.calls: list[tuple[list[str], int]] = []
+
+    def __call__(self, cmd, **kwargs):
+        self.calls.append((list(cmd), threading.get_ident()))
+        if "ls-remote" in cmd:
+            return Result(0, "", "")
+        return run(cmd, **kwargs)
+
+    def words(self, word) -> list[list[str]]:
+        return [cmd for cmd, _ in self.calls if word in cmd]
+
+
+class Told:
+    """The worker's side of Save: what it was told and where ``origin`` pointed at that moment."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.log: list[tuple[dict, list[str], int]] = []
+
+    def __call__(self, changes):
+        self.log.append((dict(changes), push_addresses(self.folder), threading.get_ident()))
+
+    @property
+    def changes(self) -> list[dict]:
+        return [changes for changes, _, _ in self.log]
+
+    @property
+    def published(self) -> list[dict]:
+        """What the worker was told about the address other than taking the old one away."""
+        return [changes for changes in self.changes if changes != CLEAR]
+
+
+def save_address(make, bg, folder, address, *, text=None, git=None, told=None, **options):
+    git = git if git is not None else WatchedGit()
+    told = told if told is not None else Told(folder)
+    screen = make(f"TRANSCRIPTS_PATH={folder}\n" if text is None else text, active_folder=folder, git=git, on_saved=told,
+                  **options)
+    screen.backupEdit.setText(address)
+    screen.saveButton.click()
+    assert bg.submit(lambda: None).wait(10)  # one job at a time, in order: this one ends after the connection's
+    return screen, git, told
+
+
+def test_a_private_address_saved_for_a_converted_library_becomes_origin_before_the_worker_is_told(make, bg, converted):
+    screen, git, told = save_address(make, bg, converted, HTTPS)
+    assert push_addresses(converted) == [HTTPS]
+    assert told.changes == [CLEAR, {"TRANSCRIPTS_REMOTE": HTTPS}]  # the old address goes at once, the new one after the job
+    assert told.log[0][1] == [] and told.log[1][1] == [HTTPS]  # origin was in place when the address was told: no "no origin"
+    assert len(screen.left) == 1 and screen.left[0].startswith("Saved.") and "next time" not in screen.left[0]
+    assert f"TRANSCRIPTS_REMOTE={HTTPS}" in read_file(screen._home)
+
+
+def test_an_origin_that_already_sends_to_the_saved_address_is_left(make, bg, converted):
+    plain_git(converted, "remote", "add", "origin", HTTPS)
+    _, git, told = save_address(make, bg, converted, HTTPS, text=f"TRANSCRIPTS_PATH={converted}\nTRANSCRIPTS_REMOTE={OTHER}\n")
+    assert git.words("add") == [] and git.words("set-url") == [] and push_addresses(converted) == [HTTPS]
+    assert told.published == [{"TRANSCRIPTS_REMOTE": HTTPS}]
+
+
+def test_a_different_origin_is_never_changed_and_the_worker_is_still_told_so_its_notice_stays(make, bg, converted):
+    plain_git(converted, "remote", "add", "origin", OTHER)
+    _, git, told = save_address(make, bg, converted, HTTPS)
+    assert git.words("add") == [] and git.words("set-url") == [] and push_addresses(converted) == [OTHER]
+    assert told.published == [{"TRANSCRIPTS_REMOTE": HTTPS}]  # push_backup then says "address", as it did before
+
+
+def test_an_origin_with_a_second_push_address_that_differs_is_not_changed(make, bg, converted):
+    plain_git(converted, "remote", "add", "origin", HTTPS)
+    plain_git(converted, "remote", "set-url", "--add", "--push", "origin", HTTPS)
+    plain_git(converted, "remote", "set-url", "--add", "--push", "origin", OTHER)
+    before = push_addresses(converted)
+    _, git, _ = save_address(make, bg, converted, HTTPS)
+    assert git.words("add") == [] and git.words("set-url") == [] and push_addresses(converted) == before
+
+
+@pytest.mark.parametrize("answer", [response(200, {"private": False}), net.NetError("The connection failed."),
+                                    response(500, {"message": "busy"})])
+def test_an_address_not_shown_private_adds_no_origin_and_the_worker_is_still_told(make, bg, github, converted, answer):
+    github.routes[("GET", BACKUP_PATH)] = answer
+    _, git, told = save_address(make, bg, converted, HTTPS)
+    assert git.words("add") == [] and git.words("set-url") == [] and push_addresses(converted) == []  # origin was only looked at
+    assert told.published == [{"TRANSCRIPTS_REMOTE": HTTPS}]
+
+
+def test_an_address_that_is_not_github_makes_no_git_or_github_call_and_tells_at_once(make, bg, github, converted):
+    told = Told(converted)
+    git = WatchedGit()
+    screen = make(f"TRANSCRIPTS_PATH={converted}\n", active_folder=converted, git=git, on_saved=told)
+    screen.backupEdit.setText(r"C:\somewhere\remote.git")
+    screen.saveButton.click()
+    assert told.changes == [{"TRANSCRIPTS_REMOTE": r"C:\somewhere\remote.git"}]  # told in the Save itself, nothing deferred
+    assert bg.submit(lambda: None).wait(10)
+    assert git.calls == [] and github.calls == [] and push_addresses(converted) == []
+
+
+def test_a_cleared_address_removes_nothing_and_is_told_at_once(make, bg, github, converted):
+    plain_git(converted, "remote", "add", "origin", HTTPS)
+    told = Told(converted)
+    git = WatchedGit()
+    screen = make(f"TRANSCRIPTS_PATH={converted}\nTRANSCRIPTS_REMOTE={HTTPS}\n", active_folder=converted, git=git, on_saved=told)
+    screen.backupEdit.setText("")
+    screen.saveButton.click()
+    assert told.changes == [{"TRANSCRIPTS_REMOTE": ""}]  # at once, not behind a connection
+    assert bg.submit(lambda: None).wait(10)
+    assert git.calls == [] and github.calls == [] and push_addresses(converted) == [HTTPS]
+
+
+def test_folder_mode_makes_no_git_call_when_the_address_is_saved(make, bg, github, converted):
+    told = Told(converted)
+    git = WatchedGit()
+    screen = make(f"KEEP_AS=folder\nTRANSCRIPTS_PATH={converted}\n", active_folder=converted, git=git, on_saved=told)
+    screen.backupEdit.setText(HTTPS)
+    screen.saveButton.click()
+    assert bg.submit(lambda: None).wait(10)
+    assert git.calls == [] and github.calls == [] and push_addresses(converted) == []
+    assert f"TRANSCRIPTS_REMOTE={HTTPS}" in read_file(screen._home)
+    assert told.published == [{"TRANSCRIPTS_REMOTE": HTTPS}]
+
+
+def test_an_address_held_back_for_the_next_start_connects_nothing_now(make, bg, github, converted, tmp_path):
+    active = tmp_path / "active"
+    active.mkdir()
+    told = Told(converted)
+    git = WatchedGit()
+    screen = make(f"TRANSCRIPTS_PATH={converted}\n", active_folder=active, git=git, on_saved=told)  # worker files elsewhere
+    screen.backupEdit.setText(HTTPS)
+    screen.saveButton.click()
+    assert bg.submit(lambda: None).wait(10)
+    assert git.calls == [] and github.calls == [] and push_addresses(converted) == [] and told.changes == []
+    assert "next time Transcriber opens" in screen.left[0]
+
+
+def test_the_connection_runs_off_the_window_thread(make, bg, github, converted):
+    main = threading.get_ident()
+    _, git, told = save_address(make, bg, converted, HTTPS)
+    assert git.calls and all(thread != main for _, thread in git.calls)
+    assert github.thread_ids and main not in github.thread_ids
+    assert told.log[0][2] == main and told.log[-1][2] != main  # the old address goes in the Save, the new one from the job
+
+
+def test_a_folder_that_is_not_a_repository_of_its_own_never_gets_an_origin_in_the_one_above(make, bg, github, tmp_path, git_env):
+    parent = tmp_path / "parent"
+    inner = parent / "notes"
+    inner.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(parent)], check=True, capture_output=True)
+    (inner / ".study-transcriber-repo").write_text("x\n", encoding="utf-8")
+    _, git, told = save_address(make, bg, inner, HTTPS)
+    assert git.words("add") == [] and plain_git(parent, "remote") == "" and plain_git(inner, "remote") == ""
+    assert github.calls == [] and told.published == [{"TRANSCRIPTS_REMOTE": HTTPS}]
+
+
+def test_a_missing_folder_connects_nothing_and_the_worker_is_still_told(make, bg, github, tmp_path):
+    missing = tmp_path / "gone"
+    git = WatchedGit()
+    _, _, told = save_address(make, bg, missing, HTTPS, git=git, told=Told(missing))
+    assert git.calls == [] and github.calls == [] and told.published == [{"TRANSCRIPTS_REMOTE": HTTPS}]
+
+
+def test_git_that_cannot_be_run_still_tells_the_worker(make, bg, github, converted):
+    def broken(cmd, **kwargs):
+        raise OSError("no git")
+
+    _, _, told = save_address(make, bg, converted, HTTPS, git=broken)
+    assert told.published == [{"TRANSCRIPTS_REMOTE": HTTPS}]
+
+
+def test_an_address_cleared_while_its_connection_is_out_is_neither_connected_nor_told_afterwards(make, bg, github, converted):
+    """The connection waits on GitHub; Save is pressed again with the address cleared. The clear is told at once and the first
+    connection, when it ends, adds no origin and does not bring the old address back to the worker."""
+    github.routes[("GET", BACKUP_PATH)] = response(404, NOT_FOUND)
+    github.block = threading.Event()
+    told = Told(converted)
+    git = WatchedGit()
+    first = make(f"TRANSCRIPTS_PATH={converted}\n", active_folder=converted, git=git, on_saved=told)
+    first.backupEdit.setText(HTTPS)
+    first.saveButton.click()
+    assert github.entered.wait(10)
+    second = make(None, active_folder=converted, git=git, on_saved=told)  # the file now holds the address
+    second.backupEdit.setText("")
+    second.saveButton.click()
+    assert told.changes == [CLEAR, CLEAR]  # (the first Save took nothing away from an empty worker address, the second clears)
+    github.block.set()
+    assert bg.submit(lambda: None).wait(10)
+    assert told.changes == [CLEAR, CLEAR] and push_addresses(converted) == [] and git.words("add") == []
+
+
+def test_a_newer_address_is_the_one_connected_when_two_saves_overlap(make, bg, github, converted):
+    github.routes[("GET", BACKUP_PATH)] = response(404, NOT_FOUND)
+    github.routes[("GET", "/repos/someone/other.invalid")] = response(404, NOT_FOUND)
+    github.block = threading.Event()
+    told = Told(converted)
+    git = WatchedGit()
+    first = make(f"TRANSCRIPTS_PATH={converted}\n", active_folder=converted, git=git, on_saved=told)
+    first.backupEdit.setText(HTTPS)
+    first.saveButton.click()
+    assert github.entered.wait(10)
+    second = make(None, active_folder=converted, git=git, on_saved=told)
+    second.backupEdit.setText(OTHER)
+    second.saveButton.click()
+    github.block.set()
+    assert bg.submit(lambda: None).wait(10)
+    assert push_addresses(converted) == [OTHER] and told.published == [{"TRANSCRIPTS_REMOTE": OTHER}]
+
+
+# ---- Task 21f, review round: the same change, held to what the review found ------------------------------------------------
+
+def test_a_marker_that_was_never_committed_is_not_a_library(make, bg, github, tmp_path, git_env):
+    copied = library_at(tmp_path / "copied", commit_marker=False)  # a repository with a copied marker file, never committed
+    _, git, told = save_address(make, bg, copied, HTTPS)
+    assert git.words("add") == [] and push_addresses(copied) == [] and github.calls == []
+    assert told.published == [{"TRANSCRIPTS_REMOTE": HTTPS}]  # the worker is still told, and meets its own notice
+
+
+def test_saving_a_replacement_takes_the_old_address_from_the_worker_at_once_and_keeps_it_away_while_the_check_is_out(
+        make, bg, github, converted):
+    github.routes[("GET", BACKUP_PATH)] = response(404, NOT_FOUND)
+    github.block = threading.Event()
+    told = Told(converted)
+    screen = make(f"TRANSCRIPTS_PATH={converted}\nTRANSCRIPTS_REMOTE={OTHER}\n", active_folder=converted, git=WatchedGit(),
+                  on_saved=told)
+    screen.backupEdit.setText(HTTPS)
+    screen.saveButton.click()
+    assert github.entered.wait(10)
+    assert told.changes == [CLEAR]  # the check is held: the worker has no destination, so no batch can go to the old one
+    github.block.set()
+    assert bg.submit(lambda: None).wait(10)
+    assert told.changes == [CLEAR, {"TRANSCRIPTS_REMOTE": HTTPS}] and push_addresses(converted) == [HTTPS]
+
+
+def test_the_folder_and_mode_come_from_the_settings_actually_written(make, bg, github, converted, tmp_path, home, asks):
+    """A hand edit of the folder, accepted at the replace prompt, stays: the address-only Save belongs to that other folder, so
+    nothing is connected here and the worker is not given it."""
+    other = tmp_path / "hand-edited"
+    other.mkdir()
+    told = Told(converted)
+    git = WatchedGit()
+    screen = make(f"TRANSCRIPTS_PATH={converted}\n", active_folder=converted, git=git, on_saved=told)
+    write_file(home, f"TRANSCRIPTS_PATH={other}\n")  # edited by hand while Settings is open
+    asks.replace_answers = [True]
+    screen.backupEdit.setText(HTTPS)
+    screen.saveButton.click()
+    assert asks.replace_asked == 1 and f"TRANSCRIPTS_PATH={other}" in read_file(home)
+    assert bg.submit(lambda: None).wait(10)
+    assert git.calls == [] and github.calls == [] and push_addresses(converted) == [] and told.changes == []
+    assert "next time Transcriber opens" in screen.left[0]
+
+
+def test_a_hand_edited_mode_decides_too(make, bg, github, converted, home, asks):
+    told = Told(converted)
+    git = WatchedGit()
+    screen = make(f"TRANSCRIPTS_PATH={converted}\n", active_folder=converted, git=git, on_saved=told)
+    write_file(home, f"KEEP_AS=folder\nTRANSCRIPTS_PATH={converted}\n")  # made a plain folder by hand
+    asks.replace_answers = [True]
+    screen.backupEdit.setText(HTTPS)
+    screen.saveButton.click()
+    assert bg.submit(lambda: None).wait(10)
+    assert git.calls == [] and github.calls == [] and push_addresses(converted) == []
+
+
+def test_a_repository_moved_away_during_the_check_gets_nothing_and_the_one_above_is_not_touched(
+        make, bg, github, tmp_path, git_env):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    subprocess.run(["git", "init", "-q", str(parent)], check=True, capture_output=True)
+    library = library_at(parent / "library")  # its own repository inside another one
+    github.routes[("GET", BACKUP_PATH)] = response(404, NOT_FOUND)
+    github.block = threading.Event()
+    told = Told(library)
+    git = WatchedGit()
+    screen = make(f"TRANSCRIPTS_PATH={library}\n", active_folder=library, git=git, on_saved=told)
+    screen.backupEdit.setText(HTTPS)
+    screen.saveButton.click()
+    assert github.entered.wait(10)
+    (library / ".git").rename(library / ".git-away")  # while GitHub is being asked
+    github.block.set()
+    assert bg.submit(lambda: None).wait(10)
+    assert plain_git(parent, "remote") == "" and git.words("add") == []
+    assert told.published == [{"TRANSCRIPTS_REMOTE": HTTPS}]
+
+
+def test_the_marker_taken_out_during_the_check_gets_nothing(make, bg, github, converted):
+    github.routes[("GET", BACKUP_PATH)] = response(404, NOT_FOUND)
+    github.block = threading.Event()
+    screen = make(f"TRANSCRIPTS_PATH={converted}\n", active_folder=converted, git=WatchedGit(), on_saved=Told(converted))
+    screen.backupEdit.setText(HTTPS)
+    screen.saveButton.click()
+    assert github.entered.wait(10)
+    plain_git(converted, "rm", "-q", "--", ".study-transcriber-repo")
+    plain_git(converted, "commit", "-q", "-m", "marker gone")  # the committed marker is gone from HEAD
+    github.block.set()
+    assert bg.submit(lambda: None).wait(10)
+    assert push_addresses(converted) == []
+
+
+def test_a_publication_and_a_newer_save_cannot_interleave(make, bg, github, converted):
+    """The job's check of the Save number and its telling the worker are one step, as the Save's own number and telling are:
+    a clear pressed while the address is being published comes after it, never before (where the old address would then win)."""
+    inside = threading.Event()
+    log = []
+
+    def tell(changes):
+        if changes == {"TRANSCRIPTS_REMOTE": HTTPS}:
+            inside.set()
+            time.sleep(0.4)  # the worker's update takes a while
+        log.append(dict(changes))
+
+    first = make(f"TRANSCRIPTS_PATH={converted}\n", active_folder=converted, git=WatchedGit(), on_saved=tell)
+    first.backupEdit.setText(HTTPS)
+    first.saveButton.click()
+    assert inside.wait(10)
+    second = make(None, active_folder=converted, git=WatchedGit(), on_saved=tell)
+    second.backupEdit.setText("")
+    second.saveButton.click()  # waits for the publication to end, then clears
+    assert bg.submit(lambda: None).wait(10)
+    assert log[-1] == CLEAR and {"TRANSCRIPTS_REMOTE": HTTPS} in log
+
+
+def test_an_origin_added_for_an_address_that_a_newer_save_replaced_meanwhile_is_taken_back(make, bg, github, converted):
+    class Superseded(WatchedGit):
+        done = False
+
+        def __call__(self, cmd, **kwargs):
+            if "add" in cmd and "remote" in cmd and not self.done:
+                self.done = True
+                settings_screen._remote_saved()  # another Save of the address lands between the lookup and the add
+            return super().__call__(cmd, **kwargs)
+
+    git = Superseded()
+    _, _, told = save_address(make, bg, converted, HTTPS, git=git)
+    assert git.done and push_addresses(converted) == []  # not left behind for the newer address to meet
+    assert told.published == []  # and the stale job did not bring its address back to the worker
+
+
+def test_an_unknown_answer_is_retried_by_the_next_save_without_editing_the_address(make, bg, github, converted):
+    github.routes[("GET", BACKUP_PATH)] = net.NetError("The connection failed.")
+    told = Told(converted)
+    git = WatchedGit()
+    save_address(make, bg, converted, HTTPS, git=git, told=told)
+    assert push_addresses(converted) == [] and told.published == [{"TRANSCRIPTS_REMOTE": HTTPS}]
+    github.routes[("GET", BACKUP_PATH)] = response(404, NOT_FOUND)  # the connection is back
+    second = make(None, active_folder=converted, git=git, on_saved=told)  # the address is saved already: nothing to edit
+    second.saveButton.click()
+    assert bg.submit(lambda: None).wait(10)
+    assert second.left == ["Nothing changed, so nothing was saved."]
+    assert push_addresses(converted) == [HTTPS]
+    assert told.published == [{"TRANSCRIPTS_REMOTE": HTTPS}, {"TRANSCRIPTS_REMOTE": HTTPS}]  # told again, so the worker looks
+    calls = len(github.calls)
+    third = make(None, active_folder=converted, git=git, on_saved=told)  # connected now: a Save asks GitHub and the worker nothing
+    third.themeChoice.setCurrentText("Light")
+    third.saveButton.click()
+    assert bg.submit(lambda: None).wait(10)
+    assert len(github.calls) == calls  # origin is there already: no question to GitHub
+    assert told.published[2:] == [{"THEME": "Light"}]  # and the worker hears only about the theme
+
+
+def test_an_address_saved_before_this_fix_with_no_origin_is_connected_by_the_next_save(make, bg, github, converted):
+    told = Told(converted)
+    screen = make(f"TRANSCRIPTS_PATH={converted}\nTRANSCRIPTS_REMOTE={HTTPS}\n", active_folder=converted, git=WatchedGit(),
+                  on_saved=told)
+    screen.themeChoice.setCurrentText("Light")  # any Save
+    screen.saveButton.click()
+    assert bg.submit(lambda: None).wait(10)
+    assert push_addresses(converted) == [HTTPS] and told.published == [{"THEME": "Light"}, {"TRANSCRIPTS_REMOTE": HTTPS}]
+
+
+def test_a_retry_never_touches_a_folder_a_held_back_address_or_a_different_origin(make, bg, github, converted, tmp_path):
+    git = WatchedGit()
+    folder_mode = make(f"KEEP_AS=folder\nTRANSCRIPTS_PATH={converted}\nTRANSCRIPTS_REMOTE={HTTPS}\n", active_folder=converted,
+                       git=git, on_saved=Told(converted))
+    folder_mode.saveButton.click()
+    active = tmp_path / "active"
+    active.mkdir()
+    held = make(f"TRANSCRIPTS_PATH={converted}\nTRANSCRIPTS_REMOTE={HTTPS}\n", active_folder=active, git=git,
+                on_saved=Told(converted))
+    held.saveButton.click()
+    assert bg.submit(lambda: None).wait(10)
+    assert git.calls == [] and github.calls == []
+    plain_git(converted, "remote", "add", "origin", OTHER)
+    different = make(f"TRANSCRIPTS_PATH={converted}\nTRANSCRIPTS_REMOTE={HTTPS}\n", active_folder=converted, git=git,
+                     on_saved=Told(converted))
+    different.saveButton.click()
+    assert bg.submit(lambda: None).wait(10)
+    assert github.calls == [] and push_addresses(converted) == [OTHER]  # looked at, not asked about, not changed

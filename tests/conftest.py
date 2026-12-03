@@ -86,6 +86,13 @@ def credential_target(request, monkeypatch):
             lock.release()
 
 
+@pytest.fixture(autouse=True)
+def no_real_obsidian_list(tmp_path, monkeypatch):
+    """No test reads the person's own Obsidian vault list (``%APPDATA%\\obsidian\\obsidian.json``): APPDATA is an empty
+    folder of the test's own, so Open in Obsidian finds no list unless the test writes one."""
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata-none"))
+
+
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item):
     """Around pytest-qt's own teardown (its wrapper is trylast, so this one is outside it), for a test that uses Qt, on

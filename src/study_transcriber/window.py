@@ -810,6 +810,7 @@ class MainWindow(QMainWindow):
         self._read_first: bool | None = None  # which of the reply line's two buttons is first (see ``_order_reply_buttons``)
         self._reply_again: tuple[str, str] | None = None
         self._reply_again_file: str | None = None  # a refused dropped file: File it anyway adds the file again
+        self._reply_copy: str | None = None  # the text the reply's Copy folder button puts on the clipboard
         self._now_tip = ""
         self._filed_key: list | None = None
 
@@ -1464,13 +1465,14 @@ class MainWindow(QMainWindow):
         self._reply_again_file = reply.again_file
         self._reply_filing_id = reply.filing_id
         self._reply_captions = reply.captions
+        self._reply_copy = reply.copy
         ui.plain(self.replyLine, "› " + reply.text)
         ui.tip(self.replyLine, reply.text)
         _set_property(self.replyLine, "kind", reply.kind)
-        label = "File it anyway" if reply.again is not None else "Open note"
+        label = ("File it anyway" if reply.again is not None else "Copy folder" if reply.copy is not None else "Open note")
         if self.replyButton.text() != label:
             ui.plain(self.replyButton, label)
-        self.replyButton.setVisible(reply.note is not None or reply.again is not None)
+        self.replyButton.setVisible(reply.note is not None or reply.again is not None or reply.copy is not None)
         # Read sits beside Open note, and is the line's main button in a plain folder (first, in the accent colour).
         has_read = reply.note is not None and reply.again is None and self._repo is not None
         read_main = self._folder_mode and has_read
@@ -1650,9 +1652,15 @@ class MainWindow(QMainWindow):
         page.deleteLater()
 
     def _reply_action(self) -> None:
-        """The reply line's button: File it anyway on a deleted video's refusal, else Open note."""
+        """The reply line's button: File it anyway on a deleted video's refusal, Copy folder on Obsidian's not knowing the
+        folder, else Open note."""
         if self._reply_again is not None:
             self._file_anyway(*self._reply_again)
+        elif self._reply_copy is not None:
+            folder = self._reply_copy
+            QApplication.clipboard().setText(folder)
+            self.show_reply(Reply("plain", "Copied the folder. In Obsidian, use Open folder as vault, paste it, then press "
+                                  "Open in Obsidian again.", copy=folder))
         else:
             self._open_note()
 
@@ -1752,8 +1760,16 @@ class MainWindow(QMainWindow):
         self._open(path, "That note could not be opened.")
 
     def _open_obsidian(self) -> None:
-        if self._repo is not None:
-            self._open(progress.obsidian_url(self._repo), "Obsidian could not be opened.")
+        """Open the transcripts folder in Obsidian, which resolves ``obsidian://open?path=`` only for a folder it already has as
+        a vault. When its own vault list is readable and does not hold the folder, nothing is opened and the reply says what to
+        do in Obsidian; when the list cannot be read the button opens as it always did. (The list is one small local file, read
+        here on the window's thread as the button is pressed: no wait worth a background job.)"""
+        if self._repo is None:
+            return
+        if progress.obsidian_knows(self._repo) is False:
+            self.show_reply(progress.obsidian_unknown_reply(self._repo))
+            return
+        self._open(progress.obsidian_url(self._repo), "Obsidian could not be opened.")
 
     def _open_hand_note(self, rel: str) -> None:
         """Open a note a "Left for you" notice names. Only a note's own path shape is opened (a platform folder, then the
