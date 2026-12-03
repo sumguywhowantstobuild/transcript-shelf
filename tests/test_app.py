@@ -15,9 +15,10 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QMessageBox
 
-from study_transcriber import app
+from study_transcriber import app, mark
 from study_transcriber.commit import BackupState
 from study_transcriber.linestore import open_line
 from study_transcriber.notices import LastOpen, Recheck
@@ -261,9 +262,12 @@ def test_second_launch_sends_show_and_exits(start, qapp, monkeypatch, tmp_path):
     name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     monkeypatch.setattr(app, "server_name", lambda: name)
     first = spawn(FAKE_FIRST_COPY, tmp_path, name)
+    qapp.setWindowIcon(QIcon())  # what main_window sets, from nothing
     try:
         assert read_line(first).strip() == "ready"
         assert app.main_window([]) == 0  # no event loop was started: it returned by itself
+        # The mark's tile is every window's icon (title bar, taskbar button), set before anything is shown.
+        assert sorted(s.width() for s in qapp.windowIcon().availableSizes()) == list(mark.ICON_SIZES)
         assert read_line(first).strip() == "show"  # the first copy was told once
     finally:
         printed = stop(first)

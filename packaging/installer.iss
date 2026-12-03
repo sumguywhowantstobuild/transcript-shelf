@@ -57,7 +57,12 @@ SolidCompression=yes
 #ifndef ArtDir
   #error "ArtDir is not defined: compile with packaging\build.ps1 (it draws the background pictures)."
 #endif
+; The installer's own program icon is the app mark, the same file both programs carry (app_icon.py).
+#ifndef IconFile
+  #error "IconFile is not defined: compile with packaging\build.ps1 (it draws the program's icon file)."
+#endif
 [Setup]
+SetupIconFile={#IconFile}
 WizardStyle=modern dynamic
 WizardBackImageFile={#ArtDir}\back-light-*.png
 WizardBackImageFileDynamicDark={#ArtDir}\back-dark-*.png

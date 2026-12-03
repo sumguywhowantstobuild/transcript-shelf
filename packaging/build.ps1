@@ -6,7 +6,8 @@ Builds the Transcript Shelf installer from a clean environment and writes its SH
     1. a fresh virtual environment in build\venv (never the development .venv), with the three requirements files
        installed with hashes and wheels only, and the package installed from this folder
     2. the tests (unless -SkipTests: CI runs them in their own job)
-    3. PyInstaller: build\dist\TranscriptShelf holds TranscriptShelf.exe, tshelf.exe and _internal\
+    3. the program's icon file drawn into build\icon (app_icon.py), then PyInstaller: build\dist\TranscriptShelf holds
+       TranscriptShelf.exe and tshelf.exe (both carrying that icon) and _internal\
     4. a smoke test: the built tshelf.exe checks a made-up note (proves the bundle starts and finds its data)
     5. the installer's background pictures drawn, ISCC.exe found from Inno Setup's install, then the installer compiled
        into build\installer with its .sha256 beside it (not with -BundleOnly); installer.iss itself refuses any Inno
@@ -150,9 +151,15 @@ $Version = Capture $VenvPython @((Join-Path $PSScriptRoot 'version_info.py'), 'v
 $MutexName = Capture $VenvPython @((Join-Path $PSScriptRoot 'version_info.py'), 'mutex')
 Write-Host "version $Version, mutex $MutexName"
 
+Step 'Draw the program''s icon file (the app mark, 16 to 256 px)'
+$Icon = Join-Path $Build 'icon\TranscriptShelf.ico'
+if (Test-Path -LiteralPath $Icon) { Remove-Item -LiteralPath $Icon -Force }
+$env:QT_QPA_PLATFORM = 'offscreen'
+Run $VenvPython @((Join-Path $PSScriptRoot 'app_icon.py'), $Icon)
+
 Step 'Build the bundle with PyInstaller'
 Run $VenvPython @('-m', 'PyInstaller', '--noconfirm', '--clean', '--distpath', $Dist, '--workpath', $Work,
-    (Join-Path $PSScriptRoot 'transcriber.spec'))
+    (Join-Path $PSScriptRoot 'transcriber.spec'), '--', '--icon', $Icon)
 foreach ($name in 'TranscriptShelf.exe', 'tshelf.exe', '_internal\study_transcriber\engine_helper.py') {
     if (-not (Test-Path -LiteralPath (Join-Path $Bundle $name))) { throw "The bundle is missing $name" }
 }
@@ -184,7 +191,7 @@ function Compile-Installer([string]$AppVersion, [string]$OutputDir) {
     New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
     # To the screen, not the pipeline: what ISCC prints must not become part of the path this returns.
     Run $Iscc @('/Qp', "/DAppVersion=$AppVersion", "/DAppMutexName=$MutexName", "/DBundleDir=$Bundle",
-        "/DOutputDir=$OutputDir", "/DArtDir=$Art", (Join-Path $PSScriptRoot 'installer.iss')) | Out-Host
+        "/DOutputDir=$OutputDir", "/DArtDir=$Art", "/DIconFile=$Icon", (Join-Path $PSScriptRoot 'installer.iss')) | Out-Host
     $written = Join-Path $OutputDir "TranscriptShelf-Setup-$AppVersion.exe"
     if (-not (Test-Path -LiteralPath $written)) { throw "The installer was not written: $written" }
     return $written

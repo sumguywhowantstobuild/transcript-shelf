@@ -2,9 +2,10 @@
 ``back-light-<w>x<h>.png`` and ``back-dark-<w>x<h>.png`` at each size Inno Setup 7.1 lists for its background area
 (100% to 250% display scaling), so Windows never stretches a picture.
 
-The picture: the app's light or graphite background, a soft amber glow from the bottom-right corner, and a large faint
-waveform in that corner, kept clear of where the installer writes its words. The waveform is the tray icon's five bars
-and the colours are the app's own (``theme.TOKENS``), so the installer and the app can't drift apart.
+The picture: the app's light or graphite background, a soft amber glow from the bottom-right corner, and the app mark's
+shelf, large and faint, in that corner, kept clear of where the installer writes its words; the mark's tile and the
+name sit bottom left. The drawings are the mark's own (``study_transcriber.mark``) and the colours the app's
+(``theme.TOKENS``), so the installer and the app can't drift apart.
 
 Run by ``build.ps1`` from the build environment: ``python installer_art.py <folder>``. Prints the folder."""
 
@@ -16,17 +17,14 @@ from pathlib import Path
 SIZES = ((596, 432), (796, 576), (994, 720), (1193, 864), (1272, 922), (1471, 1066), (1630, 1148))
 MODES = ("light", "dark")
 
-# Per mode: the background's two ends (top-left, bottom-right), the glow's colour and strength, the waveform's colour
+# Per mode: the background's two ends (top-left, bottom-right), the glow's colour and strength, the faint shelf's colour
 # and strength. Taken from the approved drawing (designs/2026-11-27-installer-look/look-c.html).
 LOOK = {
     "light": {"from": "#FFFFFF", "to": "#F4F5F7", "glow": "#E8A23A", "glow_alpha": 0.16,
-              "wave": "#C77D12", "wave_alpha": 0.20},
+              "shelf": "#C77D12", "shelf_alpha": 0.20},
     "dark": {"from": "#1A1D22", "to": "#121418", "glow": "#F2A93B", "glow_alpha": 0.12,
-             "wave": "#F2A93B", "wave_alpha": 0.16},
+             "shelf": "#F2A93B", "shelf_alpha": 0.16},
 }
-
-# The tray icon's waveform: x, from y, to y in a 24-unit square (tray._BARS).
-BARS = ((5, 10, 14), (9, 7, 17), (13, 4, 20), (17, 8, 16), (21, 11, 13))
 
 
 def file_name(mode: str, size: tuple[int, int]) -> str:
@@ -35,8 +33,8 @@ def file_name(mode: str, size: tuple[int, int]) -> str:
 
 def draw(mode: str, size: tuple[int, int]):
     """One background picture as a QImage."""
-    from PySide6.QtCore import QPointF, Qt
-    from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPen, QRadialGradient
+    from PySide6.QtCore import QPointF, QRectF
+    from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QRadialGradient
 
     look = LOOK[mode]
     width, height = size
@@ -60,17 +58,19 @@ def draw(mode: str, size: tuple[int, int]):
     glow.setColorAt(1.0, clear)
     painter.fillRect(image.rect(), glow)
 
-    # The waveform in the bottom-right corner, its tallest bar from 46% to 84% of the height: below the page's words
-    # and above the row of buttons, so no word or button ever sits on a bar.
-    unit = height * 0.38 / 16
-    centre_y = height * 0.65
+    # The mark's shelf, large and faint, in the bottom-right corner: from the tallest spine's top at 46% of the height
+    # to the shelf's foot at 84%, below the page's words and above the row of buttons, so no word or button ever sits
+    # on it. The 24 px tray drawing (spines from y 4, shelf to y 21, right edge x 22), one colour.
+    from study_transcriber import mark
+
+    shelf, spines = mark.tray_rects(24)
+    unit = height * 0.38 / 17
+    top = height * 0.46
     right = width * 0.93
-    wave = QColor(look["wave"])
-    wave.setAlphaF(look["wave_alpha"])
-    painter.setPen(QPen(wave, 1.5 * unit, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    for x, y1, y2 in BARS:
-        x_px = right - (21 - x) * unit
-        painter.drawLine(QPointF(x_px, centre_y + (y1 - 12) * unit), QPointF(x_px, centre_y + (y2 - 12) * unit))
+    faint = QColor(look["shelf"])
+    faint.setAlphaF(look["shelf_alpha"])
+    for x, y, w, h in (shelf, *spines):
+        painter.fillRect(QRectF(right - (22 - x) * unit, top + (y - 4) * unit, w * unit, h * unit), faint)
 
     draw_brand(painter, mode, width, height)
     painter.end()
@@ -78,29 +78,23 @@ def draw(mode: str, size: tuple[int, int]):
 
 
 def draw_brand(painter, mode: str, width: int, height: int) -> None:
-    """The app's mark (the five bars and the amber dot) and its name, bottom-left on the row of buttons: Windows writes
-    every page's title top-left, so the drawing's top-left place would sit under it on all but the first page."""
+    """The app's mark (its tile, ``mark.tile_image``, drawn at the picture's own pixels) and its name, bottom-left on the
+    row of buttons: Windows writes every page's title top-left, so the drawing's top-left place would sit under it on
+    all but the first page."""
     from PySide6.QtCore import QPointF, QRectF, Qt
-    from PySide6.QtGui import QColor, QFont, QFontDatabase, QPen
+    from PySide6.QtGui import QColor, QFont, QFontDatabase
 
+    from study_transcriber import mark as app_mark
     from study_transcriber import resources
     from study_transcriber.theme import TOKENS
 
     tokens = TOKENS[mode]
     scale = width / 596  # 1.0 at 100% display scaling
     row_centre = height * 0.949  # the buttons' row, measured on the built installer (light and dark, 2026-11-27)
-    mark = 22 * scale
+    mark = round(24 * scale)  # 24 px at 100%: the hand-drawn small tile
     left = 16 * scale
-    top = row_centre - mark / 2
-    unit = mark / 24
-    painter.setPen(QPen(QColor(tokens["text"]), 2 * unit, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    for x, y1, y2 in BARS:
-        painter.drawLine(QPointF(left + x * unit, top + y1 * unit), QPointF(left + x * unit, top + y2 * unit))
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(LOOK[mode]["to"]))  # the clear ring that sets the dot off from the bars
-    painter.drawEllipse(QPointF(left + 19.6 * unit, top + 18.6 * unit), 4.4 * unit, 4.4 * unit)
-    painter.setBrush(QColor(tokens["accent"]))
-    painter.drawEllipse(QPointF(left + 19.6 * unit, top + 18.6 * unit), 3.3 * unit, 3.3 * unit)
+    top = round(row_centre - mark / 2)
+    painter.drawImage(QPointF(round(left), top), app_mark.tile_image(mark))
 
     font_id = QFontDatabase.addApplicationFont(str(resources.path("fonts/IBMPlexSans-Medium.ttf")))
     families = QFontDatabase.applicationFontFamilies(font_id) if font_id >= 0 else []

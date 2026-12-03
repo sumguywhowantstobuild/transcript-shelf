@@ -92,8 +92,9 @@ The security plan (kept with the project's notes) names the tests that prove eac
 - **The phone.** The shortcut file is checked as data (no key inside, the exact failure words, the secret variable),
   and its scripts run under Node where Node is installed (those tests are skipped without it). Whether HTTP Shortcuts
   imports it and shares reach the inbox is checked by a person with a phone.
-- **Windows notifications and the tray icon** as Windows really draws them, and Windows' own boxes (SmartScreen,
-  the ransomware-protection prompt, the uninstall's boxes).
+- **Windows notifications, the tray icon and the program's icon** as Windows really draws them (the icon in Explorer,
+  the Start menu and the taskbar; the tray on a light and a dark taskbar and in high contrast; the tests check every
+  picture's pixels), and Windows' own boxes (SmartScreen, the ransomware-protection prompt, the uninstall's boxes).
 - **The installer on a real PC.** CI installs, upgrades and uninstalls it on a clean runner, but no one sees the boxes
   there. The tests show the uninstaller starts the clean-up from the windowed program, in view (no hidden start); that
   its box really appears in front of other windows is step 6 below.

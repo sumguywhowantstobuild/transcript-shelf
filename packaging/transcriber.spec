@@ -4,7 +4,9 @@
 #                       command words, --open-outside (proc.open_outside starts the running program with it) and the
 #                       uninstaller's --cleanup (no console to hide, so its message boxes are seen)
 #   tshelf.exe          the command (console), for automations and sessions; it deletes nothing of the tool's data
-# Run from build.ps1:  pyinstaller --noconfirm --distpath <dist> --workpath <work> packaging\transcriber.spec
+# Run from build.ps1:  pyinstaller --noconfirm --distpath <dist> --workpath <work> packaging\transcriber.spec -- --icon <ico>
+# (the icon file build.ps1 drew with app_icon.py; the installer takes the same file)
+import argparse
 import sys
 from pathlib import Path
 
@@ -18,6 +20,12 @@ import version_info  # the version resource, written from _version.py
 
 VERSION_RESOURCE = Path(workpath) / "version_info.txt"
 version_info.write(VERSION_RESOURCE)
+
+_args = argparse.ArgumentParser(prog="transcriber.spec")
+_args.add_argument("--icon", required=True, help="the program's icon file, drawn by app_icon.py")
+ICON = Path(_args.parse_args().icon).resolve()
+if not ICON.is_file():
+    raise SystemExit(f"the icon file is missing: {ICON}")
 
 APP_ENTRY = "__main__"  # the script names PyInstaller gives the two entry files
 CLI_ENTRY = "cli_entry"
@@ -52,6 +60,7 @@ app_exe = EXE(
     console=False,
     contents_directory='_internal',
     version=str(VERSION_RESOURCE),
+    icon=str(ICON),
 )
 cli_exe = EXE(
     pyz,
@@ -66,6 +75,7 @@ cli_exe = EXE(
     console=True,
     contents_directory='_internal',
     version=str(VERSION_RESOURCE),
+    icon=str(ICON),
 )
 collected = COLLECT(
     app_exe,

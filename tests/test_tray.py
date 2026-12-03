@@ -16,7 +16,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
-from study_transcriber import theme, tray, worker
+from study_transcriber import mark, theme, tray, worker
 from study_transcriber.commit import BackupState
 from study_transcriber.download import StepFailed
 from study_transcriber.line import FiledNote, MemoryLine
@@ -356,20 +356,7 @@ def _count(image, colour: str, tolerance=6) -> int:
     return found
 
 
-@pytest.mark.parametrize("size", [16, 20, 32])
-@pytest.mark.parametrize("light_taskbar", [False, True])
-def test_tray_icon_states(size, light_taskbar):
-    t = theme.TOKENS["light" if light_taskbar else "dark"]
-    shown = {}
-    for state in ("idle", "working", "needs"):
-        image = icon_pixmap(state, size, light_taskbar).toImage()
-        assert (image.width(), image.height()) == (size, size)
-        glyph = _count(image, t["text"], 40)
-        assert glyph > 0, f"{state}: the waveform was not drawn"  # an empty picture must not pass as 'no dot'
-        shown[state] = (_count(image, t["accent"], 4), _count(image, t["danger"], 4))
-    assert shown["idle"] == (0, 0)  # plain when idle
-    assert shown["working"][0] > 0 and shown["working"][1] == 0  # amber dot
-    assert shown["needs"][1] > 0 and shown["needs"][0] == 0  # red dot
+# The tray's drawings, its state dot and high contrast are tested in test_mark.py, beside the rest of the mark.
 
 
 @pytest.mark.parametrize("stored, light", [(1, True), (0, False)])
@@ -410,9 +397,10 @@ def test_the_taskbar_shade_falls_back_to_qt_when_windows_cannot_say(qapp, monkey
     assert tray._taskbar_is_light() is True
 
 
-def test_icon_dot_is_nine_pixels_at_thirty_two():
-    assert tray.dot_diameter(32) == 9
-    assert tray.dot_diameter(16) < tray.dot_diameter(20) < tray.dot_diameter(32)
+def test_icon_dot_grows_with_the_icon_and_doubles_with_it():
+    """The tray's own drawings and the dot's placing are in test_mark.py."""
+    assert mark.dot_box(16)[2] < mark.dot_box(20)[2] < mark.dot_box(24)[2] < mark.dot_box(32)[2]
+    assert all(mark.dot_box(2 * size) == tuple(2 * v for v in mark.dot_box(size)) for size in (16, 20, 24))
 
 
 def test_tray_icon_menu_tooltip_and_clicks(qtbot):
@@ -1274,12 +1262,13 @@ def test_take_screenshots(qtbot, tmp_path, qapp, mode):
     folder.mkdir(parents=True, exist_ok=True)
     theme.apply(qapp, mode)
     for state in ("idle", "working", "needs"):
-        for size in (16, 20, 32):
-            for taskbar in ("dark", "light"):
+        for size in (16, 20, 24, 32):
+            for taskbar in ("dark", "light", "contrast"):  # high contrast: Windows' "Night sky" text on black
                 flat = QPixmap(size, size)  # on a taskbar's own colour, then enlarged without smoothing
-                flat.fill(QColor("#F3F3F3" if taskbar == "light" else "#202020"))
+                flat.fill(QColor({"light": "#F3F3F3", "dark": "#202020", "contrast": "#000000"}[taskbar]))
                 painter = QPainter(flat)
-                painter.drawPixmap(0, 0, icon_pixmap(state, size, taskbar == "light"))
+                painter.drawPixmap(0, 0, icon_pixmap(state, size, taskbar == "light",
+                                                     high_contrast="#FFFFFF" if taskbar == "contrast" else None))
                 painter.end()
                 flat.scaled(size * 8, size * 8, Qt.AspectRatioMode.KeepAspectRatio,
                             Qt.TransformationMode.FastTransformation).save(

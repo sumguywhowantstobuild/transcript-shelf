@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from study_transcriber import background, credential, engine_setup, motion, search_path, theme, tray, ui
+from study_transcriber import background, credential, engine_setup, mark, motion, search_path, theme, ui
 from study_transcriber.engine_setup import engine_problem
 from study_transcriber.line import folder_key
 from study_transcriber.progress import site_name
@@ -202,7 +202,7 @@ class _Ring(QWidget):
 
 
 class _Logo(QWidget):
-    """The waveform mark, 34 px (the tray icon's drawing, with its amber dot), in the window's own theme."""
+    """The app mark's tile, 34 px, drawn at the screen's own pixels (the tile is graphite in either theme)."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -211,7 +211,7 @@ class _Logo(QWidget):
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt's name)
         painter = QPainter(self)
-        painter.drawPixmap(0, 0, tray.icon_pixmap("working", 34, _mode_name() == "light"))
+        painter.drawPixmap(0, 0, mark.tile_pixmap(34, self.devicePixelRatioF()))
         painter.end()
 
 

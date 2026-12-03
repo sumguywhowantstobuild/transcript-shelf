@@ -444,7 +444,7 @@ def test_the_art_script_draws_every_picture_at_its_size(installer_art, tmp_path,
     assert dark.pixelColor(300, 40).lightness() < 50  # and the dark one dark
 
 
-def test_the_wave_stays_clear_of_the_words_and_the_buttons(installer_art, qapp):
+def test_the_faint_shelf_stays_clear_of_the_words_and_the_buttons(installer_art, qapp):
     """The top half (page titles and words) and the buttons' corner are plain background: no bar is drawn there."""
     image = installer_art.draw("dark", (596, 432))
     plain = installer_art.draw("dark", (596, 432))
@@ -531,6 +531,20 @@ def test_the_spec_builds_two_programs_sharing_one_folder():
     assert "contents_directory='_internal'" in spec
     assert "bundle_files" in spec and "version_info" in spec
     assert "upx=False" in spec.replace(" ", "") or "upx=False" in spec
+
+
+def test_both_programs_and_the_installer_carry_the_drawn_icon():
+    """build.ps1 draws the icon file once (app_icon.py) before PyInstaller and hands that one file to the spec (after
+    PyInstaller's ``--``) and to Inno Setup, so the programs and the installer can never show different marks."""
+    build = BUILD_PS1.read_text(encoding="utf-8")
+    assert "app_icon.py" in build and build.index("app_icon.py") < build.index("'-m', 'PyInstaller'")
+    assert re.search(r"transcriber\.spec'\), '--', '--icon', \$Icon\)", build)
+    assert '"/DIconFile=$Icon"' in build
+    spec = SPEC.read_text(encoding="utf-8")
+    assert len(re.findall(r"(?m)^\s+icon=str\(ICON\),$", spec)) == 2  # both programs
+    assert "required=True" in spec and "--icon" in spec  # a spec run without the icon stops
+    assert directives("Setup")["SetupIconFile"] == "{#IconFile}"
+    assert re.search(r"(?im)^#ifndef IconFile\s*\n\s*#error", ISS.read_text(encoding="utf-8"))
 
 
 def test_the_smoke_check_reads_the_bundle_and_stops_on_a_file_left_out(bundle_files, tmp_path):

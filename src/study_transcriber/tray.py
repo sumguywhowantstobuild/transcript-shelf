@@ -11,19 +11,20 @@ The words are the approved canvases' (``Notify`` and ``Carry``); the places they
 named in the builder's report.
 """
 
+import ctypes
 import re
 import urllib.parse
 import winreg
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QAction, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QDialog, QHBoxLayout, QLabel, QMenu, QPushButton, QSystemTrayIcon, QVBoxLayout,
 )
 
-from study_transcriber import captions, theme, ui
+from study_transcriber import captions, mark, theme, ui
 from study_transcriber.progress import Progress, clock_text, is_unstoppable, row_title
 
 IDLE_STATUS = "Idle. Nothing waiting."
@@ -316,42 +317,51 @@ class _Empty:
 
 # ---- the icon ---------------------------------------------------------------------------------------------------
 
-_BARS = ((5, 10, 14), (9, 7, 17), (13, 4, 20), (17, 8, 16), (21, 11, 13))  # the waveform's x, from y, to y (24 units)
-_ICON_SIZES = (16, 20, 24, 32, 48)
-
-
-def dot_diameter(size: int) -> int:
-    """The state dot: 9 px in a 32 px icon, in proportion below that."""
-    return max(4, round(size * 9 / 32))
-
-
-def icon_pixmap(state: TrayState, size: int, light_taskbar: bool = False) -> QPixmap:
-    """The tray icon for ``state`` at ``size`` px: five waveform bars (plain when idle), and an amber dot while
-    working or a red one when something needs you, the dot set off from the bars by a clear ring. The colours are
-    the design's for the taskbar's own light or dark scheme (a taskbar is not the window's theme)."""
+def icon_pixmap(state: TrayState, size: int, light_taskbar: bool = False, high_contrast: str | None = None) -> QPixmap:
+    """The tray icon for ``state`` at ``size`` px: the mark's shelf and spines (``mark.tray_image``), plain when idle,
+    with an amber dot top right while working or a red one when something needs you. The colours are the design's for
+    the taskbar's own light or dark scheme (a taskbar is not the window's theme); on a light taskbar the amber is the
+    darker ``fill``, since ``accent`` is about 2:1 there. In high contrast (``high_contrast`` is the system's text
+    colour) everything is that one colour and the states differ by shape: a ring while working, a filled dot when
+    something needs you."""
+    if high_contrast is not None:
+        dot = {"working": ("ring", high_contrast), "needs": ("fill", high_contrast)}.get(state)
+        return QPixmap.fromImage(mark.tray_image(size, high_contrast, high_contrast, dot))
     t = theme.TOKENS["light" if light_taskbar else "dark"]
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    scale = size / 24
-    pen = QPen(QColor(t["text"]), max(1.6, 2 * scale), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-    painter.setPen(pen)
-    for x, top, bottom in _BARS:
-        painter.drawLine(QPointF(x * scale, top * scale), QPointF(x * scale, bottom * scale))
-    if state != "idle":
-        d = dot_diameter(size)
-        ring = max(1.0, size * 2 / 32)
-        left = size - size * 2 / 32 - d
-        top = size - size * 3 / 32 - d
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
-        painter.drawEllipse(QRectF(left - ring, top - ring, d + 2 * ring, d + 2 * ring))
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        painter.setBrush(QColor(t["accent" if state == "working" else "danger"]))
-        painter.drawEllipse(QRectF(left, top, d, d))
-    painter.end()
-    return pixmap
+    amber = t["fill" if light_taskbar else "accent"]
+    dot = {"working": ("fill", amber), "needs": ("fill", t["danger"])}.get(state)
+    return QPixmap.fromImage(mark.tray_image(size, t["text"], amber, dot))
+
+
+_COLOR_WINDOWTEXT = 8  # GetSysColor's index for the text colour high contrast themes set
+
+
+def _system_text_colour() -> str:
+    """Windows' own text colour (``GetSysColor``), as ``#rrggbb``: the colour a high contrast theme gives text."""
+    value = ctypes.windll.user32.GetSysColor(_COLOR_WINDOWTEXT)  # 0x00BBGGRR
+    return f"#{value & 0xFF:02x}{(value >> 8) & 0xFF:02x}{(value >> 16) & 0xFF:02x}"
+
+
+class _HighContrast(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint), ("dwFlags", ctypes.c_uint), ("lpszDefaultScheme", ctypes.c_wchar_p)]
+
+
+_SPI_GETHIGHCONTRAST = 0x0042
+_HCF_HIGHCONTRASTON = 0x0001
+
+
+def _high_contrast_on() -> bool:
+    """Windows' high contrast setting (``SystemParametersInfo``), read directly: the taskbar's ``SystemUsesLightTheme``
+    says nothing about it. False when it cannot be read."""
+    state = _HighContrast(cbSize=ctypes.sizeof(_HighContrast))
+    if not ctypes.windll.user32.SystemParametersInfoW(_SPI_GETHIGHCONTRAST, state.cbSize, ctypes.byref(state), 0):
+        return False
+    return bool(state.dwFlags & _HCF_HIGHCONTRASTON)
+
+
+def _high_contrast_ink() -> str | None:
+    """The colour to draw the tray in when Windows' high contrast is on (its text colour), else None."""
+    return _system_text_colour() if _high_contrast_on() else None
 
 
 _PERSONALIZE = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
@@ -367,11 +377,17 @@ def _taskbar_is_light() -> bool:
         return QApplication.styleHints().colorScheme() == Qt.ColorScheme.Light
 
 
-def tray_icon(state: TrayState, light_taskbar: bool | None = None) -> QIcon:
+_ASK_WINDOWS = object()  # tray_icon's default: read high contrast from Windows
+
+
+def tray_icon(state: TrayState, light_taskbar: bool | None = None, high_contrast=_ASK_WINDOWS) -> QIcon:
+    """Every tray size Windows may ask for (16 to 48 px, 100% to 300% display scaling). ``light_taskbar`` and
+    ``high_contrast`` are read from Windows unless given."""
     light = _taskbar_is_light() if light_taskbar is None else light_taskbar
+    ink = _high_contrast_ink() if high_contrast is _ASK_WINDOWS else high_contrast
     icon = QIcon()
-    for size in _ICON_SIZES:
-        icon.addPixmap(icon_pixmap(state, size, light))
+    for size in mark.TRAY_SIZES:
+        icon.addPixmap(icon_pixmap(state, size, light, ink))
     return icon
 
 
@@ -404,16 +420,24 @@ class TrayIcon(QSystemTrayIcon):
         self.quitAction.triggered.connect(self.quitRequested)
         self.activated.connect(self._activated)
         self.messageClicked.connect(self._clicked)
+        # High contrast turned on or off while the app runs: drawn again at once, since the colours cannot carry it. The
+        # style hints are held: PySide drops the accessibility hints' handle when its parent's handle is let go.
+        self._style_hints = QApplication.styleHints()
+        self._style_hints.accessibility().contrastPreferenceChanged.connect(self._redraw)
         self.set_state("idle", IDLE_STATUS)
 
     def set_state(self, state: TrayState, status: str) -> None:
         if state != self.state:
             self.state = state
-            self.setIcon(tray_icon(state))
+            self._redraw()
         if status != self._status:
             self._status = status
             self.setToolTip(f"{_NAME}: {status}")
             self.statusAction.setText(status)
+
+    def _redraw(self, *_changed) -> None:
+        """The icon for the current state, in the taskbar's colours (or high contrast's) as Windows says now."""
+        self.setIcon(tray_icon(self.state))
 
     def popup(self, title: str, body: str, target: str) -> None:
         """A Windows notification; clicking it reports ``target``. The one place a notification is raised."""

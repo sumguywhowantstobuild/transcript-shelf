@@ -23,7 +23,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
-from study_transcriber import engine_setup, theme
+from study_transcriber import engine_setup, mark, theme
 from study_transcriber.cleanup import sweep
 from study_transcriber.gate import WindowReservation, WorkerGate
 from study_transcriber.inbox import InboxChecks
@@ -329,6 +329,7 @@ def main_window(argv: list[str] | None = None) -> int:
     hold_mutex()  # first of all: the installer must see the app as soon as it starts
     application = QApplication.instance() or QApplication([_TITLE, *(argv or [])])
     theme.apply(application, "dark")
+    application.setWindowIcon(mark.app_icon())  # every window's title bar and taskbar button
     try:
         contain_self()  # first: every program started later is then inside the job from its first instant
     except OSError:
