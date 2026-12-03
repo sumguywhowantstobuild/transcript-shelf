@@ -160,7 +160,7 @@ Run $VenvPython @((Join-Path $PSScriptRoot 'app_icon.py'), $Icon)
 Step 'Build the bundle with PyInstaller'
 Run $VenvPython @('-m', 'PyInstaller', '--noconfirm', '--clean', '--distpath', $Dist, '--workpath', $Work,
     (Join-Path $PSScriptRoot 'transcriber.spec'), '--', '--icon', $Icon)
-foreach ($name in 'TranscriptShelf.exe', 'tshelf.exe', '_internal\study_transcriber\engine_helper.py') {
+foreach ($name in 'TranscriptShelf.exe', 'tshelf.exe', '_internal\transcript_shelf\engine_helper.py') {
     if (-not (Test-Path -LiteralPath (Join-Path $Bundle $name))) { throw "The bundle is missing $name" }
 }
 

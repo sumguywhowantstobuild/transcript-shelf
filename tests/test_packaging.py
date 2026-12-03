@@ -18,11 +18,11 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import _version, app, resources
+from transcript_shelf import _version, app, resources
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGING = ROOT / "packaging"
-PACKAGE = ROOT / "src" / "study_transcriber"
+PACKAGE = ROOT / "src" / "transcript_shelf"
 ISS = PACKAGING / "installer.iss"
 BUILD_PS1 = PACKAGING / "build.ps1"
 SPEC = PACKAGING / "transcriber.spec"
@@ -197,7 +197,7 @@ def test_a_mutex_that_cannot_be_created_never_stops_the_app(monkeypatch):
         def WinDLL(*args, **kwargs):
             raise OSError("no kernel32")
 
-    from study_transcriber import mutex
+    from transcript_shelf import mutex
 
     monkeypatch.setattr(mutex, "ctypes", NoKernel)
     assert mutex.create_mutex("transcript-shelf-test-never") is None
@@ -213,7 +213,7 @@ def test_the_one_mutex_name_and_its_functions_live_in_a_module_without_qt(tmp_pa
     app_source = (PACKAGE / "app.py").read_text(encoding="utf-8")
     assert not re.search(r"(?m)^APP_MUTEX\s*=", app_source) and "def create_mutex" not in app_source
     code = ("import sys\n"
-            "from study_transcriber import cli, mutex\n"
+            "from transcript_shelf import cli, mutex\n"
             "print(mutex.APP_MUTEX, any(name.startswith('PySide6') for name in sys.modules))\n")
     ran = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
     assert ran.returncode == 0, ran.stderr
@@ -248,7 +248,7 @@ def literal_resource_names() -> set[str]:
 
 
 def names_the_code_asks_for() -> set[str]:
-    from study_transcriber import phone_screen, theme
+    from transcript_shelf import phone_screen, theme
 
     names = literal_resource_names()
     names |= set(theme.FONT_FILES)
@@ -278,14 +278,14 @@ def test_resources_found_in_bundle_layout(bundle_files, tmp_path, monkeypatch):
     assert missing == []
     for name in sorted(needed):  # the bundled copy is the source file, byte for byte
         assert resources.path(name).read_bytes() == (PACKAGE / name).read_bytes()
-    assert resources.path("engine_helper.py") == internal / "study_transcriber" / "engine_helper.py"
+    assert resources.path("engine_helper.py") == internal / "transcript_shelf" / "engine_helper.py"
 
 
 def test_a_file_left_out_of_the_bundle_is_reported_missing(bundle_files, tmp_path, monkeypatch):
     """The check above can fail: with one file not copied, it names it."""
     internal = tmp_path / "_internal"
     fake_bundle(bundle_files, internal)
-    (internal / "study_transcriber" / "data" / "test-clip.wav").unlink()
+    (internal / "transcript_shelf" / "data" / "test-clip.wav").unlink()
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(internal), raising=False)
     missing = sorted(name for name in names_the_code_asks_for() if not resources.path(name).is_file())
@@ -297,11 +297,11 @@ def test_the_bundle_holds_every_package_data_file_the_package_declares(bundle_fi
     import tomllib
 
     declared = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    patterns = declared["tool"]["setuptools"]["package-data"]["study_transcriber"]
+    patterns = declared["tool"]["setuptools"]["package-data"]["transcript_shelf"]
     expected = {path.relative_to(PACKAGE).as_posix() for pattern in patterns for path in PACKAGE.glob(pattern)}
     assert len(expected) >= 12
     expected |= {"engine/requirements-engine.txt", "engine_helper.py"}
-    bundled = {(Path(destination) / Path(source).name).as_posix().removeprefix("study_transcriber").lstrip("/")
+    bundled = {(Path(destination) / Path(source).name).as_posix().removeprefix("transcript_shelf").lstrip("/")
                for source, destination in bundle_files.datas(PACKAGE)}
     assert bundled == expected
 
@@ -466,7 +466,7 @@ def sealed_entry_run(tmp_path, entry: Path, program: str, *arguments: str) -> su
     is replaced by a recorder, so the real clean-up never runs. It prints the exit code, what ``uninstall.main`` was given,
     and whether Qt or the window's module was loaded."""
     code = ("import runpy, sys\n"
-            "from study_transcriber import credential, uninstall\n"
+            "from transcript_shelf import credential, uninstall\n"
             "def refuse(*args, **kwargs):\n"
             "    raise SystemExit('the real clean-up or key was reached')\n"
             "uninstall.cleanup = refuse\n"
@@ -478,7 +478,7 @@ def sealed_entry_run(tmp_path, entry: Path, program: str, *arguments: str) -> su
             f"    runpy.run_path({str(entry)!r}, run_name='__main__')\n"
             "except SystemExit as ended:\n"
             "    print(ended.code, seen, any(name.startswith('PySide6') for name in sys.modules), "
-            "'study_transcriber.app' in sys.modules)\n")
+            "'transcript_shelf.app' in sys.modules)\n")
     sealed = {**os.environ, "TRANSCRIPT_SHELF_HOME": str(tmp_path / "home"), "TEMP": str(tmp_path),
               "TMP": str(tmp_path), "LOCALAPPDATA": str(tmp_path / "appdata"), "USERPROFILE": str(tmp_path / "profile")}
     sealed.pop("STUDY_TRANSCRIBER_HOME", None)  # an override an older build read means nothing here
@@ -553,7 +553,7 @@ def test_the_smoke_check_reads_the_bundle_and_stops_on_a_file_left_out(bundle_fi
     bundle = tmp_path / "TranscriptShelf"
     fake_bundle(bundle_files, bundle / "_internal")
     assert smoke.missing_from_bundle(bundle) == []
-    marker = bundle / "_internal" / "study_transcriber" / "scaffold" / "study-transcriber-repo.txt"
+    marker = bundle / "_internal" / "transcript_shelf" / "scaffold" / "study-transcriber-repo.txt"
     # Bytes only the bundle's copy has, so a smoke note that read the package's own marker instead would show it.
     marker.write_bytes(marker.read_bytes() + b"bundled copy\n")
     assert resources.path("scaffold/study-transcriber-repo.txt").read_bytes() != marker.read_bytes()
@@ -561,7 +561,7 @@ def test_the_smoke_check_reads_the_bundle_and_stops_on_a_file_left_out(bundle_fi
     assert (tmp_path / "smoke" / rel).is_file()
     assert (tmp_path / "smoke" / ".study-transcriber-repo").read_bytes() == marker.read_bytes()
     marker.unlink()
-    assert smoke.missing_from_bundle(bundle) == ["study_transcriber/scaffold/study-transcriber-repo.txt"]
+    assert smoke.missing_from_bundle(bundle) == ["transcript_shelf/scaffold/study-transcriber-repo.txt"]
     with pytest.raises(SystemExit, match="missing package files"):
         smoke.make(tmp_path / "smoke2", bundle)
     assert "$Smoke, $Bundle)" in BUILD_PS1.read_text(encoding="utf-8")

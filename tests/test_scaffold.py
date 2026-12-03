@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from study_transcriber import commit, deleted, notices, resources, rules
+from transcript_shelf import commit, deleted, notices, resources, rules
 
 SCAFFOLD = Path(resources.__file__).parent / "scaffold"
 REPO = Path(resources.__file__).parents[2]
@@ -98,11 +98,11 @@ def test_every_scaffold_name_resolves_through_resources_path():
 
 def test_scaffold_is_shipped_as_package_data():
     config = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
-    shipped = config["tool"]["setuptools"]["package-data"]["study_transcriber"]
+    shipped = config["tool"]["setuptools"]["package-data"]["transcript_shelf"]
     assert "scaffold/*" in shipped
     # the check fires: a pyproject that only mentions it in a comment does not ship it
-    only_a_comment = tomllib.loads('# scaffold/*\n[tool.setuptools.package-data]\nstudy_transcriber = ["fonts/*"]\n')
-    assert "scaffold/*" not in only_a_comment["tool"]["setuptools"]["package-data"]["study_transcriber"]
+    only_a_comment = tomllib.loads('# scaffold/*\n[tool.setuptools.package-data]\ntranscript_shelf = ["fonts/*"]\n')
+    assert "scaffold/*" not in only_a_comment["tool"]["setuptools"]["package-data"]["transcript_shelf"]
 
 
 # --- the Obsidian table ---------------------------------------------------------------------------------------------

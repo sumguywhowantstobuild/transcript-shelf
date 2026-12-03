@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import opener, proc
+from transcript_shelf import opener, proc
 
 
 @pytest.fixture
@@ -120,12 +120,12 @@ def started(monkeypatch):
 
 def test_open_outside_starts_the_helper_outside_the_job_and_does_not_wait(started, note):
     proc.open_outside(note)
-    assert started == [[sys.executable, "-m", "study_transcriber.opener", "--", str(note)]]
+    assert started == [[sys.executable, "-m", "transcript_shelf.opener", "--", str(note)]]
 
 
 def test_open_outside_passes_an_address_after_the_double_dash(started):
     proc.open_outside("obsidian://open?vault=t&file=a")
-    assert started == [[sys.executable, "-m", "study_transcriber.opener", "--", "obsidian://open?vault=t&file=a"]]
+    assert started == [[sys.executable, "-m", "transcript_shelf.opener", "--", "obsidian://open?vault=t&file=a"]]
 
 
 def test_open_outside_frozen_uses_the_exe_and_its_flag(started, monkeypatch, tmp_path):
@@ -220,15 +220,15 @@ def test_shell_open_lets_windows_speak_and_waits_for_the_answer(monkeypatch, ans
 
 
 def test_the_helper_runs_as_a_module_and_refuses_a_bad_target_without_output():
-    result = subprocess.run([sys.executable, "-m", "study_transcriber.opener", "--", "file:///C:/Windows/notepad.exe"],
+    result = subprocess.run([sys.executable, "-m", "transcript_shelf.opener", "--", "file:///C:/Windows/notepad.exe"],
                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
     assert (result.returncode, result.stdout, result.stderr) == (1, "", "")
 
 
 def test_the_helper_imports_no_qt_and_no_package_modules():
-    code = ("import sys; import study_transcriber.opener as o; "
-            "print(sorted(m for m in sys.modules if m.startswith(('PySide6', 'study_transcriber'))))")
+    code = ("import sys; import transcript_shelf.opener as o; "
+            "print(sorted(m for m in sys.modules if m.startswith(('PySide6', 'transcript_shelf'))))")
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                             timeout=60)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "['study_transcriber', 'study_transcriber.opener']"
+    assert result.stdout.strip() == "['transcript_shelf', 'transcript_shelf.opener']"

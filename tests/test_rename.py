@@ -2,9 +2,9 @@
 library carries was renamed with it.
 
 The library a 0.2.0 build made lives in ``tests/data/library_0_2_0`` (made by that code, with its labels in ``labels.json``);
-the renamed code has to read it, file into it and back it up, and has to write the same labels byte for byte. The Python
-package name ``study_transcriber`` and the GitHub address are not part of this task (Tasks 0e and 0f), so they are allowed
-below, each by its exact text."""
+the renamed code has to read it, file into it and back it up, and has to write the same labels byte for byte. The GitHub
+address is not part of this task (Task 0f), so it is allowed below by its exact text. Task 0e renamed the code itself
+(``transcript_shelf``, the project ``transcript-shelf``): ``test_no_old_package_name_is_left``."""
 
 import ast
 import hashlib
@@ -22,27 +22,27 @@ import pytest
 from PySide6.QtWidgets import QAbstractButton, QLabel, QLineEdit
 
 import fake_credential
-from study_transcriber import (
+from transcript_shelf import (
     captions_store, commit, credential, engine_setup, instance, lock, mutex, net, repo, resources, settings, theme,
     uninstall,
 )
-from study_transcriber import setup_steps as steps
-from study_transcriber import cli
-from study_transcriber.checker import check_file
-from study_transcriber.commit import push_backup
-from study_transcriber.line import MemoryLine
-from study_transcriber.linestore import LineStore
-from study_transcriber.proc import run as real_run
-from study_transcriber.progress import ProgressBox
-from study_transcriber.settings import Settings
-from study_transcriber.tray import TrayIcon
-from study_transcriber.window import MainWindow
+from transcript_shelf import setup_steps as steps
+from transcript_shelf import cli
+from transcript_shelf.checker import check_file
+from transcript_shelf.commit import push_backup
+from transcript_shelf.line import MemoryLine
+from transcript_shelf.linestore import LineStore
+from transcript_shelf.proc import run as real_run
+from transcript_shelf.progress import ProgressBox
+from transcript_shelf.settings import Settings
+from transcript_shelf.tray import TrayIcon
+from transcript_shelf.window import MainWindow
 from test_cli import told, tools, ytdlp_calls  # noqa: F401  (fixtures: the fake yt-dlp, engine and FFprobe, and no real window)
 from test_commit import git, local_identity, make_bare
 from test_packaging import ISS, PACKAGING, directives, iss_lines, section_entries
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGE = ROOT / "src" / "study_transcriber"
+PACKAGE = ROOT / "src" / "transcript_shelf"
 FIXTURE = Path(__file__).parent / "data" / "library_0_2_0"
 LABELS = json.loads((FIXTURE / "labels.json").read_text(encoding="utf-8"))
 
@@ -103,7 +103,7 @@ def test_the_old_name_check_fires_on_every_old_spelling(text):
 
 @pytest.mark.parametrize("text", [
     "Open Transcript Shelf again", "The transcriber did not finish", "the names the transcriber should spell",
-    "python -m study_transcriber", "src/study_transcriber/engine", ".study-transcriber-repo", "refs/study-transcriber/pushed/ab",
+    "python -m transcript_shelf", "src/transcript_shelf/engine", ".study-transcriber-repo", "refs/study-transcriber/pushed/ab",
     "https://github.com/sumguywhowantstobuild/study-transcriber/releases", "tshelf add", "TranscriptShelf-Setup-0.2.0.exe",
     "TRANSCRIPT SHELF", "THE SPEECH ENGINE", "The transcriber wrote the captions", "Names the transcriber should spell correctly.",
     "transcribe", "transcribers",
@@ -374,9 +374,6 @@ def test_no_old_name_is_shown(tmp_path, qtbot, qapp):
     in_files = {}
     for path in read:
         text = path.read_text(encoding="utf-8")
-        text = text.replace("study_transcriber", "")  # the package's name stays (Task 0e)
-        if path.name == "pyproject.toml":
-            text = text.replace('name = "study-transcriber"', "")  # the project's own name stays (Task 0e)
         hits = old_names_in(text)
         if hits:
             in_files[path.name] = sorted(set(hits))
@@ -430,7 +427,7 @@ def test_the_installer_identity_is_new():
     import tomllib
 
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["scripts"]
-    assert scripts == {"tshelf": "study_transcriber.cli:main"}
+    assert scripts == {"tshelf": "transcript_shelf.cli:main"}
     info = (PACKAGING / "version_info.py").read_text(encoding="utf-8")
     assert 'NAME = "Transcript Shelf"' in info and 'DESCRIPTION = "Transcript Shelf: ' in info
     assert net.USER_AGENT.startswith("transcript-shelf/")
@@ -505,6 +502,37 @@ def test_the_command_word_is_never_glued_to_the_next_word(git_isolated):
         assert glued.search(glued_form), glued_form
     for fine in ("tshelf add", "`tshelf`", "tshelf.exe", "'tshelf'", "tshelf -h", "TranscriptShelf.exe", "tshelf run"):
         assert not glued.search(fine), fine
+
+
+OLD_PACKAGE = re.compile(r"study_transcriber|name = \"study-transcriber\"")
+
+
+def test_no_old_package_name_is_left(git_isolated):
+    """Task 0e: the code's own name is ``transcript_shelf`` (the project ``transcript-shelf``) in every tracked file but the
+    dated design notes, the 0.2.0 library fixture and this file, which spells the old name to prove the checks fire."""
+    found = {}
+    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout.decode("utf-8")
+    names = [name for name in listed.split("\0") if name and not name.startswith(("docs/design/", "tests/data/"))]
+    read = []
+    for name in names:  # every tracked file whatever its type (a site's _headers, .gitignore), binaries left out
+        data = (ROOT / name).read_bytes()
+        if b"\0" in data:
+            continue
+        read.append(name)
+        if name != "tests/test_rename.py":
+            hits = OLD_PACKAGE.findall(data.decode("utf-8", errors="replace"))
+            if hits:
+                found[name] = len(hits)
+    assert found == {}
+    for must in ("pyproject.toml", ".github/workflows/ci.yml", "packaging/transcriber.spec", ".gitattributes", ".gitignore",
+                 "src/transcript_shelf/resources.py"):
+        assert must in read, must  # the walk did read the files that name the package
+    old = ROOT / "src" / "study_transcriber"
+    # Only a leftover Python cache may remain there (git leaves untracked folders when a branch switch removes files).
+    assert not [p for p in old.rglob("*") if p.is_file() and p.suffix != ".pyc"] if old.exists() else True
+    assert (ROOT / "src" / "transcript_shelf" / "__init__.py").is_file()
+    assert OLD_PACKAGE.search("python -m study_transcriber") and OLD_PACKAGE.search('name = "study-transcriber"')
+    assert not OLD_PACKAGE.search("python -m transcript_shelf") and not OLD_PACKAGE.search(".study-transcriber-repo")
 
 
 def test_no_tracked_file_names_a_real_windows_profile(git_isolated):

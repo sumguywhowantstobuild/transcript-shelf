@@ -27,7 +27,7 @@ in CI. A per-user Windows installer (PyInstaller and Inno Setup) is built and te
 ## How to run it
 Install it with the installer, or from source: Python 3.14, a `.venv`, `pip install --require-hashes
 --only-binary=:all: -r requirements.txt`, `pip install -e . --no-deps`, then `.venv\Scripts\python.exe -m
-study_transcriber`. The first open walks through first setup. Details, the phone route and the detours that cost time
+transcript_shelf`. The first open walks through first setup. Details, the phone route and the detours that cost time
 are in [docs/SETUP.md](docs/SETUP.md) and [docs/PHONE.md](docs/PHONE.md).
 
 ## How it's tested

@@ -7,9 +7,9 @@ import time
 
 import pytest
 
-from study_transcriber.engine_setup import SetupResult, SetupStep
-from study_transcriber.gate import ALREADY_CHANGING, LINK_RUNNING, WindowReservation, WorkerGate
-from study_transcriber.switcher import DeviceSwitcher, SwitchRun, step_words
+from transcript_shelf.engine_setup import SetupResult, SetupStep
+from transcript_shelf.gate import ALREADY_CHANGING, LINK_RUNNING, WindowReservation, WorkerGate
+from transcript_shelf.switcher import DeviceSwitcher, SwitchRun, step_words
 
 
 def wait_until(condition, seconds=10.0):

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber.settings import (
+from transcript_shelf.settings import (
     NAMES, DEFAULT_WORD_LIST, FileChanged, Settings, SettingsError, file_stamp, home_dir, load_settings, write_values,
 )
 
@@ -44,7 +44,7 @@ def test_file_overrides_default(tmp_path):
 
 def test_folder_in_force_is_the_transcripts_folder_the_settings_name_or_none_when_they_cannot_be_read(tmp_path):
     """The line's upgrade stamps the notes it holds with it; the window's start and the command (which loads no Qt) share it."""
-    from study_transcriber.settings import folder_in_force
+    from transcript_shelf.settings import folder_in_force
 
     made_up = {"USERPROFILE": str(tmp_path / "made-up-profile")}  # the default folder is made from the profile it is given
     assert folder_in_force(tmp_path, made_up) == tmp_path / "made-up-profile" / "projects" / "transcripts"
@@ -70,7 +70,7 @@ def test_env_example_lists_exactly_the_names_the_tool_reads_and_names_the_engine
     listed = [line.partition("=")[0] for line in text.splitlines() if line and not line.startswith("#")]
     assert sorted(listed) == sorted(NAMES)
     assert ("# The speech engine folder the engine setup builds (default engine in the working folder). "
-            "Set up with: python -m study_transcriber.engine_setup\nENGINE_PATH=\n") in text
+            "Set up with: python -m transcript_shelf.engine_setup\nENGINE_PATH=\n") in text
     assert "Buzz" not in text and "HUB_" not in text and "notes hub" not in text.lower()
 
 
@@ -315,7 +315,7 @@ def test_a_failed_write_leaves_the_old_file_and_no_temporary_one(tmp_path, monke
     def broken(source, target):
         raise PermissionError(13, "denied")
 
-    monkeypatch.setattr("study_transcriber.settings.os.replace", broken)
+    monkeypatch.setattr("transcript_shelf.settings.os.replace", broken)
     with pytest.raises(SettingsError, match="could not be saved"):
         write_values(tmp_path, {"THEME": "Light"}, stamp)
     assert (tmp_path / "settings.env").read_text(encoding="utf-8") == "WORD_LIST=a.\n"
@@ -340,7 +340,7 @@ def test_the_stamp_changes_with_the_bytes_and_not_with_a_touch(tmp_path):
 # ---- KEEP_AS and ENGINE_DEVICE (Task 22, half 1: folder mode) ---------------------------------------------------------
 
 def test_missing_or_empty_mode_and_device_read_as_library_gpu(tmp_path):
-    from study_transcriber.settings import DEVICES, KEEP_AS_VALUES
+    from transcript_shelf.settings import DEVICES, KEEP_AS_VALUES
 
     assert KEEP_AS_VALUES == ("folder", "library") and DEVICES == ("gpu", "cpu")
     assert {"KEEP_AS", "ENGINE_DEVICE"} <= set(NAMES)
@@ -432,7 +432,7 @@ def test_overlapping_writes_never_lose_an_edit_when_each_reads_the_file_as_it_is
     one step: the second writer reads what the first wrote, so both edits are in the file."""
     import threading
 
-    from study_transcriber import settings as settings_module
+    from transcript_shelf import settings as settings_module
 
     write_settings(tmp_path, "THEME=Dark\nWORD_LIST=a.\n")
     inside, release = threading.Event(), threading.Event()
@@ -465,7 +465,7 @@ def test_overlapping_writes_never_lose_an_edit_when_each_reads_the_file_as_it_is
 def test_two_writers_with_the_same_stamp_cannot_both_win(tmp_path, monkeypatch):
     import threading
 
-    from study_transcriber import settings as settings_module
+    from transcript_shelf import settings as settings_module
 
     write_settings(tmp_path, "THEME=Dark\n")
     stamp = file_stamp(tmp_path)
@@ -504,7 +504,7 @@ def test_two_writers_with_the_same_stamp_cannot_both_win(tmp_path, monkeypatch):
 
 def test_every_write_has_a_temporary_name_of_its_own(tmp_path, monkeypatch):
     """Not one per process: two writes in one process must never share a temporary file."""
-    from study_transcriber import settings as settings_module
+    from transcript_shelf import settings as settings_module
 
     write_settings(tmp_path, "THEME=Dark\n")
     names = []
@@ -520,7 +520,7 @@ def test_every_write_has_a_temporary_name_of_its_own(tmp_path, monkeypatch):
 # ---- the device a running worker follows (Task 22, half 2) -----------------------------------------------------------
 
 def test_live_settings_hold_the_device_and_keep_the_two_value_get():
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     live = LiveSettings("Claude Code.", "https://github.com/o/n.git")
     assert live.device() == "gpu"  # the first install's, and the default of the two-argument form
@@ -536,7 +536,7 @@ def test_live_settings_hold_the_device_and_keep_the_two_value_get():
 
 @pytest.mark.parametrize("device", ["tpu", "GPU", "", "cuda"])
 def test_live_settings_refuse_an_unknown_device(device):
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     live = LiveSettings("x.", "", "cpu")
     with pytest.raises(ValueError):
@@ -549,7 +549,7 @@ def test_live_settings_refuse_an_unknown_device(device):
 def test_live_settings_device_is_safe_to_read_while_it_changes():
     import threading
 
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     live = LiveSettings("x.", "")
     seen, stop = set(), threading.Event()
@@ -571,7 +571,7 @@ def test_live_settings_device_is_safe_to_read_while_it_changes():
 
 def test_the_backup_address_has_a_change_counter_that_counts_every_transition():
     """Task 22 fix round (findings 9 and 10): a worker can tell that the address changed, and changed back, since it looked."""
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     live = LiveSettings("A.", "https://github.com/o/n.git")
     start = live.address_changes()

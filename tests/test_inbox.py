@@ -12,10 +12,10 @@ import pytest
 from fake_github import response
 from fake_inbox import ORIGIN, FakeInbox, issue, make_settings, rate_limited, secondary_limited
 
-from study_transcriber import credential, inbox, net
-from study_transcriber.background import Background
-from study_transcriber.inbox import Collected, InboxChecks, collect, find_link
-from study_transcriber.linestore import LineStore
+from transcript_shelf import credential, inbox, net
+from transcript_shelf.background import Background
+from transcript_shelf.inbox import Collected, InboxChecks, collect, find_link
+from transcript_shelf.linestore import LineStore
 
 REPO = "owner/inbox"
 LINK = "https://vm.tiktok.com/ZMmadeup1/"
@@ -595,7 +595,7 @@ def test_find_link_and_the_link_header_stay_fast_and_only_ever_give_a_valid_link
     import random
     from urllib.parse import urlsplit
 
-    from study_transcriber.linkline import valid_link
+    from transcript_shelf.linkline import valid_link
 
     rng = random.Random(14)
     pieces = ["http://", "https://", "HTTPS://", "https:/", "http:", "-", "--", " ", "\t", "\n", " ", " ", ")", "]", "<",

@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from study_transcriber.lock import acquire
+from transcript_shelf.lock import acquire
 
 
 def main(home: str) -> None:

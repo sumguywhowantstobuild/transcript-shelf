@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "study-transcriber"
+name = "transcript-shelf"
 dynamic = ["version"]
 description = "Turns pasted video links into transcript notes filed in their own git repository."
 requires-python = ">=3.14"
@@ -13,17 +13,17 @@ dependencies = ["PySide6-Essentials==6.12.0", "PyYAML==6.0.3"]
 
 # The command for automations and sessions (a source install has it too; the installer's own is Task 18's).
 [project.scripts]
-tshelf = "study_transcriber.cli:main"
+tshelf = "transcript_shelf.cli:main"
 
 # The one place the version number lives; the Settings screen and the package both read it from there.
 [tool.setuptools.dynamic]
-version = { attr = "study_transcriber._version.__version__" }
+version = { attr = "transcript_shelf._version.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-study_transcriber = ["fonts/*", "phone/*.json", "scaffold/*", "data/*.wav"]
+transcript_shelf = ["fonts/*", "phone/*.json", "scaffold/*", "data/*.wav"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

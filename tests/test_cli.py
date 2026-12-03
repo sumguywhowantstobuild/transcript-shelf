@@ -23,22 +23,22 @@ from typing import NamedTuple
 
 import pytest
 
-from study_transcriber import cli, credential
-from study_transcriber import setup_steps as steps
-from study_transcriber.checker import check_file
-from study_transcriber.download import VideoInfo
-from study_transcriber.instance import InstanceServer
-from study_transcriber.linestore import LineStore
-from study_transcriber import lock as tool_lock
-from study_transcriber.lock import acquire
-from study_transcriber.note import note_rel, render_note
-from study_transcriber.paragraphs import Paragraph
-from study_transcriber.progress import ProgressBox, row_sub
-from study_transcriber.proc import run as real_run
-from study_transcriber.repo import MARKER
-from study_transcriber.startup import StartupReport, Tools
-from study_transcriber.startup import check_tools as real_check_tools
-from study_transcriber.window import MainWindow
+from transcript_shelf import cli, credential
+from transcript_shelf import setup_steps as steps
+from transcript_shelf.checker import check_file
+from transcript_shelf.download import VideoInfo
+from transcript_shelf.instance import InstanceServer
+from transcript_shelf.linestore import LineStore
+from transcript_shelf import lock as tool_lock
+from transcript_shelf.lock import acquire
+from transcript_shelf.note import note_rel, render_note
+from transcript_shelf.paragraphs import Paragraph
+from transcript_shelf.progress import ProgressBox, row_sub
+from transcript_shelf.proc import run as real_run
+from transcript_shelf.repo import MARKER
+from transcript_shelf.startup import StartupReport, Tools
+from transcript_shelf.startup import check_tools as real_check_tools
+from transcript_shelf.window import MainWindow
 from test_startup import make_engine
 from test_window import waiting_rows, waiting_texts
 
@@ -443,7 +443,7 @@ def test_add_on_an_unmarked_install_whose_checks_fail_is_exit_3(cmd, install, mo
 def test_add_on_an_unmarked_install_with_filing_history_adds_without_the_checks(cmd, install, monkeypatch):
     store = install.line()
     store.meta_set(steps.SETUP_DONE_KEY, "")
-    from study_transcriber.line import FiledNote
+    from transcript_shelf.line import FiledNote
 
     store.add("https://old.example/v", "")
     store.done(store.next().id, FiledNote("youtube/2026-11-20-a-talk-abc123.md", "A talk", "youtube", (), time.time()))
@@ -877,7 +877,7 @@ def test_run_of_a_link_on_the_deleted_list_is_not_filed_and_exits_1(cmd, install
 
 
 def test_run_exit_30_returns_1_no_switch(cmd, install, engine_calls, monkeypatch):
-    from study_transcriber import engine_setup, switcher
+    from transcript_shelf import engine_setup, switcher
 
     def never(*args, **kwargs):
         raise AssertionError("the command must not switch the device or set the engine up")
@@ -975,7 +975,7 @@ def test_run_updates_ytdlp_once_like_the_window_does(cmd, install, ytdlp_calls):
 
 def test_run_keeps_standard_output_to_one_answer_for_each_entry_and_sends_notices_to_error(cmd, install, monkeypatch):
     """Review finding 12: a worker notice (a backup's, say) between outcomes is never an answer for a link."""
-    from study_transcriber import worker
+    from transcript_shelf import worker
 
     real = worker.process
     seen: list[str] = []
@@ -1045,7 +1045,7 @@ def test_run_holds_the_apps_mutex_while_it_works_so_the_installer_refuses_an_upg
     """End-of-plan review, F2: Inno's ``AppMutex`` saw only the window. A running ``tshelf run`` holds the same mutex
     for as long as it works (a made-up name stands in for the real one, so a test run never stops an install here), and lets
     it go when it ends, however it ends."""
-    from study_transcriber import mutex
+    from transcript_shelf import mutex
 
     name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     monkeypatch.setattr(mutex, "APP_MUTEX", name)
@@ -1066,7 +1066,7 @@ def test_run_holds_the_apps_mutex_while_it_works_so_the_installer_refuses_an_upg
 
 
 def test_run_refused_for_a_window_never_holds_the_mutex(cmd, install, monkeypatch):
-    from study_transcriber import mutex
+    from transcript_shelf import mutex
 
     name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     monkeypatch.setattr(mutex, "APP_MUTEX", name)
@@ -1081,7 +1081,7 @@ def test_run_refused_for_a_window_never_holds_the_mutex(cmd, install, monkeypatc
 
 def test_the_commands_mutex_is_the_one_the_window_holds_and_the_installer_looks_for(monkeypatch):
     """One name, not two: the command's hold reads the same constant the window and the build do (``mutex.APP_MUTEX``)."""
-    from study_transcriber import app, mutex
+    from transcript_shelf import app, mutex
 
     assert app.APP_MUTEX == mutex.APP_MUTEX and app.create_mutex is mutex.create_mutex
     made: list[str] = []
@@ -1092,7 +1092,7 @@ def test_the_commands_mutex_is_the_one_the_window_holds_and_the_installer_looks_
 def test_the_windows_own_hold_and_the_commands_do_not_block_each_other(monkeypatch):
     """Creating a mutex that exists opens it (Windows answers "already exists", and still gives a handle), so a window that
     starts while a command holds the name, or a command that does after the window, still gets its own handle."""
-    from study_transcriber import mutex
+    from transcript_shelf import mutex
 
     name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     first, second = mutex.create_mutex(name), mutex.create_mutex(name)
@@ -1326,13 +1326,13 @@ def test_add_and_check_load_no_widgets_and_no_window(install):
 
 def test_the_module_entry_point_runs_the_command_and_the_console_script_names_main():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["scripts"] == {"tshelf": "study_transcriber.cli:main"}
-    assert cli.main.__module__ == "study_transcriber.cli"
+    assert pyproject["project"]["scripts"] == {"tshelf": "transcript_shelf.cli:main"}
+    assert cli.main.__module__ == "transcript_shelf.cli"
 
 
 def test_python_dash_m_check_runs_in_a_console_with_another_code_page(install):
     rel = write_note(install.folder)
-    result = subprocess.run([sys.executable, "-m", "study_transcriber", "check", "--root", str(install.folder), rel],
+    result = subprocess.run([sys.executable, "-m", "transcript_shelf", "check", "--root", str(install.folder), rel],
                             env={**os.environ, **install.env, "PYTHONIOENCODING": "cp1252"}, capture_output=True,
                             stdin=subprocess.DEVNULL, timeout=120)
     assert result.returncode == 0, result.stderr

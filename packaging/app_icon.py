@@ -1,4 +1,4 @@
-"""Draws the program's icon file (``.ico``) from the app mark (``study_transcriber.mark``): one PNG entry per size,
+"""Draws the program's icon file (``.ico``) from the app mark (``transcript_shelf.mark``): one PNG entry per size,
 16 to 256 px, the small ones the hand-drawn tiles. Both programs (PyInstaller's ``icon=``) and the installer (Inno Setup's
 ``SetupIconFile``) take this one file, so they can never show different marks.
 
@@ -33,7 +33,7 @@ def ico_bytes() -> bytes:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtGui import QGuiApplication, QImage
 
-    from study_transcriber import mark
+    from transcript_shelf import mark
 
     app = QGuiApplication.instance() or QGuiApplication([])  # noqa: F841 - painting needs one
     pictures = [(size, _png(mark.tile_image(size).convertToFormat(QImage.Format.Format_ARGB32)))

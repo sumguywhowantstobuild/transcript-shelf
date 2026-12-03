@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGE = ROOT / "src" / "study_transcriber"
+PACKAGE = ROOT / "src" / "transcript_shelf"
 VERSION_FILE = PACKAGE / "_version.py"
 APP_FILE = PACKAGE / "mutex.py"  # where ``APP_MUTEX`` is assigned (the window and the command both import it)
 

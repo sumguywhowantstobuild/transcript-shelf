@@ -17,14 +17,14 @@ from pathlib import Path
 import pid_guard
 import pytest
 
-from study_transcriber import captions as captions_module
-from study_transcriber import proc
-from study_transcriber.captions import (
+from transcript_shelf import captions as captions_module
+from transcript_shelf import proc
+from transcript_shelf.captions import (
     Cue, DamagedCaptions, EngineUnusable, NoSpeech, engine_command, engine_env, parse_srt, progress_value, transcribe,
 )
-from study_transcriber.download import StepFailed
-from study_transcriber.settings import Settings
-from study_transcriber.startup import Tools, tools_from
+from transcript_shelf.download import StepFailed
+from transcript_shelf.settings import Settings
+from transcript_shelf.startup import Tools, tools_from
 
 FAKES = Path(__file__).parent / "fakes"
 BASE_PYTHON = Path(sys.base_prefix) / "python.exe"  # no launcher between the test and the program

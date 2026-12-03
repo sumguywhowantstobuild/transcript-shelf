@@ -4,7 +4,7 @@ package's own ``__main__.py`` instead, which routes the window, the command word
 
 import sys
 
-from study_transcriber import cli
+from transcript_shelf import cli
 
 if __name__ == "__main__":
     sys.exit(cli.main(sys.argv[1:]))

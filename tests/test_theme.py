@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication
 
-from study_transcriber import resources, theme
+from transcript_shelf import resources, theme
 
 # Every token the design extract (section 1) names, in both themes.
 TOKEN_NAMES = {

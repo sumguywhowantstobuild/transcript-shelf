@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import resources
+from transcript_shelf import resources
 
 FILE = "phone/send-to-transcript-shelf.json"
 PACKAGE = Path(resources.__file__).parent
@@ -371,7 +371,7 @@ def test_the_file_ships_as_package_data():
     """The file is listed in ``pyproject.toml``'s package data and found on disk by that list (as ``fonts/*`` is;
     the engine's files go into the installer's bundle with the rest of the package in a later task)."""
     config = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
-    patterns = config["tool"]["setuptools"]["package-data"]["study_transcriber"]
+    patterns = config["tool"]["setuptools"]["package-data"]["transcript_shelf"]
     listed = {path for pattern in patterns for path in PACKAGE.glob(pattern)}
     assert resources.path(FILE) in listed
     assert PACKAGE / "phone" / "no-such-file.json" not in listed  # the list is read from disk, not made up

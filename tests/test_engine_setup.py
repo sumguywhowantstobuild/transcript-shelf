@@ -20,10 +20,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from study_transcriber import engine_setup, lock, net, resources
-from study_transcriber.engine_setup import (OWNED_MARKER, Pin, SetupResult, SetupStep, engine_problem,
+from transcript_shelf import engine_setup, lock, net, resources
+from transcript_shelf.engine_setup import (OWNED_MARKER, Pin, SetupResult, SetupStep, engine_problem,
                                               setup_engine)
-from study_transcriber.proc import Result
+from transcript_shelf.proc import Result
 
 HOLDER = Path(__file__).parent / "helpers" / "hold_lock.py"
 RUN_MAIN = Path(__file__).parent / "helpers" / "run_setup_main.py"
@@ -1548,7 +1548,7 @@ def test_the_real_setting_is_written_in_place_keeping_the_rest_of_the_file(env, 
     (env.home / "settings.env").write_bytes(b"# mine\r\nWORD_LIST=Python.\r\nENGINE_DEVICE=gpu\r\n")
     assert switch(env, sw, "cpu", write_setting=None).ok
     assert (env.home / "settings.env").read_bytes() == b"# mine\r\nWORD_LIST=Python.\r\nENGINE_DEVICE=cpu\r\n"
-    from study_transcriber.settings import load_settings
+    from transcript_shelf.settings import load_settings
 
     assert load_settings(env.home, {}).engine_device == "cpu"
 
@@ -1577,7 +1577,7 @@ def test_failed_switch_leaves_engine_and_setting_unchanged(env, sw, fails):
 
 @pytest.mark.parametrize("error", ["settings", "os"])
 def test_settings_write_failure_after_swap_undoes_it(env, sw, error):
-    from study_transcriber.settings import SettingsError
+    from transcript_shelf.settings import SettingsError
 
     make_old_engine(env.engine, exe=b"OLD")
     before = engine_files(env.engine)
@@ -1679,7 +1679,7 @@ def test_going_back_is_refused_when_the_old_engine_is_not_whole(env, sw):
 
 @pytest.mark.parametrize("use", ["keep", "back"])
 def test_the_start_choice_is_refused_while_a_link_runs(env, use):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     make_engine_for(env.engine, "cpu")
     make_engine_for(mark(env.home / "engine.old"), "gpu")
@@ -1697,7 +1697,7 @@ def test_the_start_choice_is_refused_while_a_link_runs(env, use):
 # ---- the window's reservation ------------------------------------------------------------------------------------------
 
 def test_switch_refused_while_a_link_runs(env, sw):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     make_old_engine(env.engine, exe=b"OLD")
     gate = WorkerGate()
@@ -1714,7 +1714,7 @@ def test_switch_refused_while_a_link_runs(env, sw):
 def test_switch_runs_with_the_window_holding_its_lock(env, sw):
     """The open window holds the tool lock and gives the switch its own reservation: the switch pauses the worker and never
     asks for the lock (it would be refused by the very copy that runs it), and the lock is still the window's after."""
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     window_lock = lock.acquire(env.home)
     assert window_lock is not None
@@ -1739,7 +1739,7 @@ def test_switch_runs_with_the_window_holding_its_lock(env, sw):
 
 
 def test_a_second_switch_while_one_runs_is_refused(env, sw):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     make_old_engine(env.engine, exe=b"OLD")
     gate = WorkerGate()
@@ -1750,7 +1750,7 @@ def test_a_second_switch_while_one_runs_is_refused(env, sw):
 
 
 def test_the_reservation_is_given_back_after_a_failed_or_crashed_switch(env, sw):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     make_old_engine(env.engine, exe=b"OLD")
     gate = WorkerGate()
@@ -2016,7 +2016,7 @@ def test_recovery_checks_the_files_of_the_engine_in_place_not_only_its_self_chec
 # ---- finding 4: a failed swap never leaves the worker without its engine -------------------------------------------------
 
 def test_a_new_engine_that_cannot_be_put_in_place_gives_the_old_one_back_at_once(env, sw):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     make_old_engine(env.engine, exe=b"OLD")
     before = engine_files(env.engine)
@@ -2202,7 +2202,7 @@ def test_an_undo_restores_the_old_engine_before_it_deletes_the_parked_new_one(en
 
 
 def test_a_blocked_rollback_after_a_failed_settings_write_keeps_the_worker_paused(env, sw):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     make_old_engine(env.engine, exe=b"OLD")
     gate = WorkerGate()
@@ -2300,7 +2300,7 @@ def test_an_engine_path_with_no_folder_name_is_refused_before_anything_is_reserv
 
 
 def test_an_engine_path_error_in_switch_never_leaves_the_gate_paused(env):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     gate = WorkerGate()
     result = engine_setup.switch_device(env.home, Path("C:/"), "cpu", WindowReservation(gate), env.steps.append)

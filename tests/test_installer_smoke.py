@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import credential, engine_setup, settings, uninstall
+from transcript_shelf import credential, engine_setup, settings, uninstall
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGING = ROOT / "packaging"
@@ -101,7 +101,7 @@ def test_the_script_follows_the_clean_up_to_the_windowed_program():
     script waits on that program, plants a run folder named as the clean-up deletes them (a plain stray name would now stay
     and fail "the working folder is gone"), and proves the windowed program's route on the real bundle by giving it a word
     after the flag, which it refuses with exit 1 before touching anything."""
-    from study_transcriber.cleanup import is_run_folder_name
+    from transcript_shelf.cleanup import is_run_folder_name
 
     script = SMOKE.read_text(encoding="utf-8")
     assert "runhidden" not in script  # no hidden start any more, and no comment saying a box is hidden by it

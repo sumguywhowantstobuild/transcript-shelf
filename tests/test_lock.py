@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber.lock import acquire
+from transcript_shelf.lock import acquire
 
 HELPER = Path(__file__).parent / "helpers" / "hold_lock.py"
 
@@ -51,7 +51,7 @@ def test_lock_released_can_be_taken_again(tmp_path):
 # ---- who holds it: a command or the window (Task 17 review finding 11) ---------------------------------------------------
 
 def test_a_command_marks_the_lock_and_clears_it(tmp_path):
-    from study_transcriber import lock
+    from transcript_shelf import lock
 
     assert lock.command_holds(tmp_path) is False
     lock.mark_command(tmp_path)
@@ -65,14 +65,14 @@ def test_a_command_marks_the_lock_and_clears_it(tmp_path):
 @pytest.mark.parametrize("content", [b"", b"not json", b'["command"]', b'{"holder": "window"}', b'{"holder": 5}', b"\xff\xfe",
                                      b'{"holder": "command"' + b" " * 10])
 def test_only_a_mark_that_says_command_counts(tmp_path, content):
-    from study_transcriber import lock
+    from transcript_shelf import lock
 
     (tmp_path / lock.COMMAND_MARK).write_bytes(content)
     assert lock.command_holds(tmp_path) is False
 
 
 def test_a_mark_that_is_a_folder_is_not_a_mark_and_clearing_never_removes_a_folder(tmp_path):
-    from study_transcriber import lock
+    from transcript_shelf import lock
 
     (tmp_path / lock.COMMAND_MARK).mkdir()
     assert lock.command_holds(tmp_path) is False
@@ -81,7 +81,7 @@ def test_a_mark_that_is_a_folder_is_not_a_mark_and_clearing_never_removes_a_fold
 
 
 def test_marking_an_unusable_folder_raises_oserror(tmp_path):
-    from study_transcriber import lock
+    from transcript_shelf import lock
 
     with pytest.raises(OSError):
         lock.mark_command(tmp_path / "missing" / "deeper")
@@ -94,7 +94,7 @@ def test_marking_an_unusable_folder_raises_oserror(tmp_path):
                                      b"study-transcriber: a transcriber command holds the lock!"],  # same length, one byte off
                          ids=["other", "shorter", "longer", "same length"])
 def test_a_file_the_tool_did_not_write_is_never_overwritten_or_removed(tmp_path, content):
-    from study_transcriber import lock
+    from transcript_shelf import lock
 
     mark = tmp_path / lock.COMMAND_MARK
     mark.write_bytes(content)
@@ -108,7 +108,7 @@ def test_a_file_the_tool_did_not_write_is_never_overwritten_or_removed(tmp_path,
 def test_a_large_file_is_judged_by_its_size_and_never_read(tmp_path, monkeypatch):
     import builtins
 
-    from study_transcriber import lock
+    from transcript_shelf import lock
 
     (tmp_path / lock.COMMAND_MARK).write_bytes(lock.MARK_TOKEN * 200_000)
     real_open = builtins.open
@@ -129,7 +129,7 @@ def test_a_mark_that_is_a_link_is_never_followed(tmp_path, monkeypatch):
     opened, never counted, never removed."""
     import builtins
 
-    from study_transcriber import lock
+    from transcript_shelf import lock
 
     target = tmp_path / "elsewhere.txt"
     target.write_bytes(lock.MARK_TOKEN)  # even a link to a perfect copy of the token does not count
@@ -160,7 +160,7 @@ def test_a_mark_windows_reports_as_redirected_is_never_opened(tmp_path, monkeypa
     import stat
     from types import SimpleNamespace
 
-    from study_transcriber import lock
+    from transcript_shelf import lock
 
     mark = tmp_path / lock.COMMAND_MARK
     mark.write_bytes(lock.MARK_TOKEN)
@@ -186,7 +186,7 @@ def test_a_mark_windows_reports_as_redirected_is_never_opened(tmp_path, monkeypa
 
 
 def test_the_mark_is_the_token_exactly(tmp_path):
-    from study_transcriber import lock
+    from transcript_shelf import lock
 
     lock.mark_command(tmp_path)
     assert (tmp_path / lock.COMMAND_MARK).read_bytes() == lock.MARK_TOKEN

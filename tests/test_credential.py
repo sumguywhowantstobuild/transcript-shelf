@@ -8,8 +8,8 @@ import traceback
 
 import pytest
 
-from study_transcriber import credential
-from study_transcriber.credential import CredentialError
+from transcript_shelf import credential
+from transcript_shelf.credential import CredentialError
 
 ORIGINAL_TARGET = credential.target
 
@@ -149,7 +149,7 @@ def test_the_end_of_test_drain_finishes_a_held_up_key_job_while_the_tests_name_i
     removed, so it writes (if it writes) under this test's name and is cleaned up with it, never under a later one."""
     from fake_github import FakeGitHub, drain, response
 
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     fake = FakeGitHub({("GET", "/repos/o/n"): response(200, {"private": True})})
     fake.block = threading.Event()
@@ -248,7 +248,7 @@ def test_a_late_job_that_reaches_the_real_backend_after_its_test_ended_is_refuse
     import fake_credential
     from fake_github import drain
 
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     guard = fake_credential.GUARD
     late = f"transcript-shelf/test-late-{canary[4:20].lower()}"

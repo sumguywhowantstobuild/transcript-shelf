@@ -12,8 +12,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from study_transcriber.net import NetError
-from study_transcriber.xpost import (
+from transcript_shelf.net import NetError
+from transcript_shelf.xpost import (
     HTML_MAX, XPost, XPostError, fetch_post, oembed_url, post_title, status_id,
 )
 
@@ -189,7 +189,7 @@ def test_text_from_html_only():
 def test_the_default_get_is_the_net_modules_get_json():
     import inspect
 
-    from study_transcriber import net
+    from transcript_shelf import net
     assert inspect.signature(fetch_post).parameters["get"].default is net.get_json
 
 
@@ -382,7 +382,7 @@ def test_html_over_the_limit_is_refused_before_it_is_read():
 
 
 def test_html_over_the_limit_is_never_given_to_the_parser(monkeypatch):
-    from study_transcriber import xpost
+    from transcript_shelf import xpost
 
     fed = []
     monkeypatch.setattr(xpost._Reader, "feed", lambda self, data: fed.append(len(data)))

@@ -13,13 +13,13 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QBoxLayout, QLabel, QPushButton, QScrollArea, QTextBrowser, QTextEdit
 
-from study_transcriber import savefile, theme
-from study_transcriber.download import VideoInfo
-from study_transcriber.note import render_note, render_post_note
-from study_transcriber.notetext import body_text, export_text, note_text
-from study_transcriber.paragraphs import Paragraph
-from study_transcriber.read_screen import NOT_SHOWN, ReadScreen, subtitles_state
-from study_transcriber.xpost import XPost
+from transcript_shelf import savefile, theme
+from transcript_shelf.download import VideoInfo
+from transcript_shelf.note import render_note, render_post_note
+from transcript_shelf.notetext import body_text, export_text, note_text
+from transcript_shelf.paragraphs import Paragraph
+from transcript_shelf.read_screen import NOT_SHOWN, ReadScreen, subtitles_state
+from transcript_shelf.xpost import XPost
 
 TODAY = date(2026, 11, 20)
 HOSTILE = '<b>x</b><img src="\\\\host\\share\\p.png"> [l](https://e.invalid/x) ![i](https://e.invalid/i.png) # h'
@@ -207,7 +207,7 @@ def test_read_panel_text_is_plain_and_links_inert(make, repo, outside):
 
 
 def test_the_panel_never_asks_qt_to_read_markup():
-    source = (Path(__file__).parent.parent / "src" / "study_transcriber" / "read_screen.py").read_text(encoding="utf-8")
+    source = (Path(__file__).parent.parent / "src" / "transcript_shelf" / "read_screen.py").read_text(encoding="utf-8")
     found = re.findall(r"setHtml|insertHtml|appendHtml|setMarkdown|TextFormat\.RichText|TextFormat\.AutoText|AutoText|"
                        r"setAcceptRichText\(True|setOpenExternalLinks|setOpenLinks|QTextBrowser|QDesktopServices|webbrowser|"
                        r"os\.startfile", source)
@@ -398,7 +398,7 @@ def test_the_two_kinds_of_captions_have_their_own_words_and_the_old_title_is_gon
         screen = make(filing_id=12, captions=captions)
         words[captions] = (child(screen, QLabel, "readSubsNote").text(), child(screen, QPushButton, "saveSubs").toolTip())
     assert words["short"][0] != words["kept"][0] and words["short"][1] != words["kept"][1]
-    from study_transcriber import read_screen
+    from transcript_shelf import read_screen
 
     assert not hasattr(read_screen, "SUBS_ON")  # Task 24's one wording for both is replaced
     assert read_screen.SAVE_SUBS_TITLE != "Save the engine's original captions"
@@ -529,7 +529,7 @@ def test_the_subtitles_decision_by_itself():
 
 
 def note_text_for(platform: str, timed: bool):
-    from study_transcriber.notetext import Block, NoteText
+    from transcript_shelf.notetext import Block, NoteText
 
     return NoteText("t", "https://e.invalid/", platform, (Block("[0:00]" if timed else "", "x"),), 5, TODAY)
 

@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from study_transcriber import engine_setup
+from transcript_shelf import engine_setup
 
 
 def stand_in(home, engine, report, reserve, **kwargs):

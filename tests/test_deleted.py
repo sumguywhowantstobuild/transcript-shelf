@@ -16,17 +16,17 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import commit, deleted, worker
-from study_transcriber.commit import HandChanges, flush_outbox, hand_changes
-from study_transcriber.deleted import Deleted, DeletedList, find_deleted, read_deleted, take_off
-from study_transcriber.line import FiledNote
-from study_transcriber.linestore import LineStore
-from study_transcriber.proc import Result, run
-from study_transcriber.progress import ProgressBox, Reply, finished_reporter
-from study_transcriber.repo import MARKER
-from study_transcriber.settings import Settings
-from study_transcriber.startup import Tools
-from study_transcriber.worker import Context, Outcome, process, work_one, worker_loop
+from transcript_shelf import commit, deleted, worker
+from transcript_shelf.commit import HandChanges, flush_outbox, hand_changes
+from transcript_shelf.deleted import Deleted, DeletedList, find_deleted, read_deleted, take_off
+from transcript_shelf.line import FiledNote
+from transcript_shelf.linestore import LineStore
+from transcript_shelf.proc import Result, run
+from transcript_shelf.progress import ProgressBox, Reply, finished_reporter
+from transcript_shelf.repo import MARKER
+from transcript_shelf.settings import Settings
+from transcript_shelf.startup import Tools
+from transcript_shelf.worker import Context, Outcome, process, work_one, worker_loop
 
 FAKES = Path(__file__).parent / "fakes"
 TODAY = date(2026, 11, 19)

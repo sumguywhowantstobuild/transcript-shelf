@@ -12,7 +12,7 @@ from pathlib import Path
 
 SPEC_DIR = Path(SPECPATH).resolve()  # SPECPATH and workpath are given to a spec by PyInstaller
 SRC = SPEC_DIR.parent / "src"
-PACKAGE = SRC / "study_transcriber"
+PACKAGE = SRC / "transcript_shelf"
 sys.path.insert(0, str(SPEC_DIR))
 
 import bundle_files  # the package files and where they go (tests/test_packaging.py checks the same list)

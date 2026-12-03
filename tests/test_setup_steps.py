@@ -19,19 +19,19 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import captions, engine_setup, net, repo, resources, worker
-from study_transcriber import setup_steps as steps
-from study_transcriber.captions import Cue, EngineUnusable
-from study_transcriber.download import StepFailed, VideoInfo
-from study_transcriber.engine_setup import SetupResult, SetupStep
-from study_transcriber.gate import ALREADY_CHANGING, LINK_RUNNING, WorkerGate
-from study_transcriber.line import FiledNote, MemoryLine
-from study_transcriber.linestore import LineStore
-from study_transcriber.note import note_rel, render_note
-from study_transcriber.paragraphs import Paragraph
-from study_transcriber.proc import Result, run
-from study_transcriber.setup_steps import LibraryPreview, StepResult
-from study_transcriber.settings import LiveSettings, Settings, load_settings
+from transcript_shelf import captions, engine_setup, net, repo, resources, worker
+from transcript_shelf import setup_steps as steps
+from transcript_shelf.captions import Cue, EngineUnusable
+from transcript_shelf.download import StepFailed, VideoInfo
+from transcript_shelf.engine_setup import SetupResult, SetupStep
+from transcript_shelf.gate import ALREADY_CHANGING, LINK_RUNNING, WorkerGate
+from transcript_shelf.line import FiledNote, MemoryLine
+from transcript_shelf.linestore import LineStore
+from transcript_shelf.note import note_rel, render_note
+from transcript_shelf.paragraphs import Paragraph
+from transcript_shelf.proc import Result, run
+from transcript_shelf.setup_steps import LibraryPreview, StepResult
+from transcript_shelf.settings import LiveSettings, Settings, load_settings
 
 TODAY = date(2026, 11, 20)
 NEW_LIBRARY = "Folder ready. No backup yet: you can add one in Settings."
@@ -701,7 +701,7 @@ def test_the_clip_is_part_of_the_package_data():
     import tomllib
 
     pyproject = Path(resources.__file__).parents[2] / "pyproject.toml"
-    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]["study_transcriber"]
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]["transcript_shelf"]
     assert "data/*.wav" in data
 
 
@@ -745,7 +745,7 @@ def test_try_clip_passes_and_fails(home, settings, monkeypatch):
 
 
 def test_the_clips_run_folder_has_a_name_the_sweep_at_start_would_remove(home, settings, monkeypatch):
-    from study_transcriber.cleanup import is_run_folder_name
+    from transcript_shelf.cleanup import is_run_folder_name
 
     names: list[str] = []
 
@@ -921,7 +921,7 @@ def test_a_write_the_protection_refuses_in_setup_says_what_to_do(tmp_path, home,
 
 
 def test_the_notice_and_setup_name_the_same_windows_security_path():
-    from study_transcriber import notices
+    from transcript_shelf import notices
     assert repo.ALLOW_PATH in notices.protection_steps()[0]
     assert repo.ALLOW_PATH == ("Windows Security, then Virus & threat protection, then Manage ransomware protection, then "
                                "Allow an app through Controlled folder access")
@@ -1445,7 +1445,7 @@ def test_the_shortcuts_really_are_made_from_paths_with_awkward_characters(tmp_pa
                     "-NonInteractive", "-Command", reader, str(link)], timeout=30)
         assert done.code == 0
         target, arguments, working = done.out.split("|")
-        assert (target.lower(), arguments, working.lower()) == (pythonw.lower(), "-m study_transcriber",
+        assert (target.lower(), arguments, working.lower()) == (pythonw.lower(), "-m transcript_shelf",
                                                                  str(Path(sys.executable).parent).lower())
     assert make_listing(tmp_path) == after  # the read-back made nothing either
 

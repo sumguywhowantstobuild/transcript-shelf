@@ -129,11 +129,11 @@ You need Python 3.14 and, for the commands below, a PowerShell window in the pro
 2. `.venv\Scripts\python.exe -m pip install --require-hashes --only-binary=:all: -r requirements.txt`, which installs
    the runtime packages (PySide6 and PyYAML). Add `-r requirements-dev.txt` to run the tests. The third file,
    `requirements-build.txt`, is only for building the installer (`packaging\build.ps1`). The speech engine's own
-   packages are not installed here: first setup downloads them (`src\study_transcriber\engine\requirements-engine.txt`
+   packages are not installed here: first setup downloads them (`src\transcript_shelf\engine\requirements-engine.txt`
    pins them).
 3. `.venv\Scripts\python.exe -m pip install -e . --no-deps`, which also gives you the `tshelf` command inside the
    `.venv`.
-4. `.venv\Scripts\python.exe -m study_transcriber` starts the window.
+4. `.venv\Scripts\python.exe -m transcript_shelf` starts the window.
 
 Every `requirements*.txt` is hash-pinned; pip refuses a file whose hash differs.
 

@@ -18,9 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import engine_helper
-from study_transcriber.captions import Cue, parse_srt
-from study_transcriber.engine_helper import (
+from transcript_shelf import engine_helper
+from transcript_shelf.captions import Cue, parse_srt
+from transcript_shelf.engine_helper import (
     Args, DecodeError, ffmpeg_command, main, parse_args, progress_line, srt_block, srt_time,
 )
 
@@ -129,9 +129,9 @@ def test_the_helper_never_imports_the_tools_own_package():
     # It runs under the engine's own Python, where the tool's package is not installed.
     for node in ast.walk(ast.parse(HELPER.read_text(encoding="utf-8"))):
         if isinstance(node, ast.Import):
-            assert not any(alias.name.split(".")[0] == "study_transcriber" for alias in node.names)
+            assert not any(alias.name.split(".")[0] == "transcript_shelf" for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            assert (node.module or "").split(".")[0] != "study_transcriber"
+            assert (node.module or "").split(".")[0] != "transcript_shelf"
 
 
 def test_importing_the_module_does_not_import_the_engine():

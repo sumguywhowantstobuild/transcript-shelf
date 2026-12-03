@@ -26,14 +26,14 @@ from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QFrame, QLabel, QLineEdit, QPushButton, QScrollArea, QWidget,
 )
 
-from study_transcriber import credential, net, progress, theme, ui
-from study_transcriber.background import Background
-from study_transcriber.inbox import InboxChecks
-from study_transcriber.linestore import LineStore
-from study_transcriber.progress import Progress, ProgressBox, Reply
-from study_transcriber.commit import BackupState
-from study_transcriber.notices import ERROR_NOTE, LastOpen, Notice, Recheck
-from study_transcriber.window import MainWindow
+from transcript_shelf import credential, net, progress, theme, ui
+from transcript_shelf.background import Background
+from transcript_shelf.inbox import InboxChecks
+from transcript_shelf.linestore import LineStore
+from transcript_shelf.progress import Progress, ProgressBox, Reply
+from transcript_shelf.commit import BackupState
+from transcript_shelf.notices import ERROR_NOTE, LastOpen, Notice, Recheck
+from transcript_shelf.window import MainWindow
 
 LINK = "https://www.tiktok.com/@someone/video/7001"
 OTHER_LINK = "https://www.youtube.com/watch?v=abc123"
@@ -1784,7 +1784,7 @@ def test_unstoppable_run_is_an_error_notice(make_fake, qtbot, box):
 
 
 def download_unstoppable() -> str:
-    from study_transcriber import download
+    from transcript_shelf import download
     return download.UNSTOPPABLE_MESSAGE
 
 
@@ -1894,7 +1894,7 @@ def test_the_narrow_counts_line_keeps_the_longest_backup_sentence_inside_the_win
 
 
 def test_the_flow_line_wraps_a_label_too_long_for_it(qtbot):
-    from study_transcriber.window import _FlowLayout
+    from transcript_shelf.window import _FlowLayout
 
     host = QWidget()
     qtbot.addWidget(host)
@@ -2065,7 +2065,7 @@ def test_state_colours_of_the_new_parts_are_readable(mode):
 # ---- the worker never touches a widget -------------------------------------------------------------------------
 
 def test_worker_never_touches_widgets(make, qtbot, box, line, monkeypatch):
-    from study_transcriber.line import FiledNote  # the logic half's name
+    from transcript_shelf.line import FiledNote  # the logic half's name
 
     main_thread = threading.get_ident()
     window = make()
@@ -2134,7 +2134,7 @@ def test_worker_never_touches_widgets(make, qtbot, box, line, monkeypatch):
 # ---- the real line (needs the logic half's code: expected to fail in the window half's folder until the join) --------
 
 def test_board_draws_from_real_line(make, qtbot, line, wall, opened, repo):
-    from study_transcriber.line import FiledNote
+    from transcript_shelf.line import FiledNote
 
     line.add("https://www.tiktok.com/@a/video/1", "python")
     line.add("https://www.youtube.com/watch?v=two", "")
@@ -2316,7 +2316,7 @@ HAND_TITLE = "n8n error handling in 10 minutes"
 
 
 def _hand(deleted=(), changed=()):
-    from study_transcriber.commit import HandChanges
+    from transcript_shelf.commit import HandChanges
 
     return HandChanges(tuple(deleted), tuple(changed), None)
 
@@ -2500,7 +2500,7 @@ def test_a_title_with_markup_in_a_changed_note_notice_is_shown_as_the_characters
 
 
 def test_a_scan_that_failed_leaves_the_hand_notices_standing(make, qtbot, box):
-    from study_transcriber.commit import HandChanges
+    from transcript_shelf.commit import HandChanges
 
     window = make()
     box.set_hand_changes(_hand(deleted=[HAND_NOTE]))
@@ -2511,7 +2511,7 @@ def test_a_scan_that_failed_leaves_the_hand_notices_standing(make, qtbot, box):
 
 
 def test_the_open_note_button_never_opens_a_path_outside_the_repo(make, qtbot, opened):
-    from study_transcriber import notices as notice_words
+    from transcript_shelf import notices as notice_words
 
     window = make()
     for rel in ("../outside.md", "youtube/../../outside.md", "C:/Windows/x.md", "/x.md", "youtube\\..\\x.md", ""):
@@ -2535,7 +2535,7 @@ def test_an_unreadable_deleted_list_is_an_info_row_that_clears_when_it_reads_aga
 
 
 def test_hand_notices_do_not_count_as_needing_you_and_leave_other_notices_alone(make, qtbot, box, line):
-    from study_transcriber import notices as notice_words
+    from transcript_shelf import notices as notice_words
 
     window = make()
     window.notices.set("stuck", notice_words.stuck_notice())
@@ -2659,7 +2659,7 @@ def test_task12_screenshots_at_the_narrow_width_with_every_button_inside_the_win
 
 # ---- Task 10: a video file in place of a link ------------------------------------------------------------------------
 
-import study_transcriber.window as window_module  # noqa: E402
+import transcript_shelf.window as window_module  # noqa: E402
 from PySide6.QtCore import QMimeData, QPointF, QUrl  # noqa: E402
 from PySide6.QtGui import QDragEnterEvent, QDropEvent  # noqa: E402
 from PySide6.QtWidgets import QFileDialog  # noqa: E402
@@ -3167,7 +3167,7 @@ def drive(window, box, qtbot, polls=3):
 
 
 def test_folder_mode_backup_controls_hidden(make_fake, qtbot, box, repo):
-    from study_transcriber.commit import HandChanges
+    from transcript_shelf.commit import HandChanges
 
     def say_everything_about_the_backup():
         box.set_backup(BackupState("pending", notes=3))
@@ -3201,7 +3201,7 @@ def test_a_recheck_that_finds_the_mode_changed_shows_or_hides_the_backup(make_fa
 
 
 def test_a_row_filed_in_another_folder_cannot_be_opened(make_fake, qtbot, fake, opened, repo):
-    from study_transcriber.line import folder_key
+    from transcript_shelf.line import folder_key
 
     fake.filed_rows += [filed("Here", rel="youtube/a.md", folder=folder_key(repo), at=NOON),
                         filed("There", rel="youtube/b.md", folder=folder_key(repo.parent / "Old"), at=NOON - 1),
@@ -3221,7 +3221,7 @@ def test_a_row_filed_in_another_folder_cannot_be_opened(make_fake, qtbot, fake, 
 
 
 def test_a_row_stays_disabled_until_the_folder_it_was_filed_in_is_the_current_one_again(make_fake, qtbot, fake, repo):
-    from study_transcriber.line import folder_key
+    from transcript_shelf.line import folder_key
 
     other = repo.parent / "Other"
     fake.filed_rows.append(filed("Moved", rel="youtube/a.md", folder=folder_key(other)))
@@ -3273,7 +3273,7 @@ class Devices:
     is a ``SwitchRun`` the test drives (``report``, ``finish``), as the real thread would."""
 
     def __init__(self):
-        from study_transcriber.engine_setup import SetupResult
+        from transcript_shelf.engine_setup import SetupResult
 
         self.device = "gpu"
         self.started: list[str] = []
@@ -3283,20 +3283,20 @@ class Devices:
         self._result = SetupResult
 
     def start(self, device):
-        from study_transcriber.switcher import SwitchRun
+        from transcript_shelf.switcher import SwitchRun
 
         self.started.append(device)
         self.run = SwitchRun(device, self._result(False, self.refuse) if self.refuse else None)
         return self.run
 
     def finish_ok(self):
-        from study_transcriber.engine_setup import SetupResult
+        from transcript_shelf.engine_setup import SetupResult
 
         self.device = self.run.device  # the switch tells the worker before it ends
         self.run.finish(SetupResult(True, "The speech engine now runs on the processor."))
 
     def finish_failed(self, words="The new engine could not be used, so it was not installed."):
-        from study_transcriber.engine_setup import SetupResult
+        from transcript_shelf.engine_setup import SetupResult
 
         self.run.finish(SetupResult(False, words))
 
@@ -3387,7 +3387,7 @@ def test_use_the_processor_instead_retries_that_link_once_with_its_audio(make_fa
     assert devices.started == ["cpu"]
     assert window.replyLine.text() == "› Switching to the processor…"
     assert ("retry", row.id) not in fake.calls  # not before the switch has finished: the engine must be the new one first
-    from study_transcriber.engine_setup import SetupStep
+    from transcript_shelf.engine_setup import SetupStep
 
     devices.run.report(SetupStep("packages", "", None, None))
     wait_for(qtbot, lambda: window.replyLine.text() == "› Switching to the processor: installing the engine's packages")
@@ -3461,8 +3461,8 @@ def test_one_switch_at_a_time_from_the_window(make_fake, qtbot, fake, box, devic
 
 
 def test_a_switch_from_settings_still_running_is_taken_over_and_its_end_is_said(make_fake, qtbot, fake, box, devices):
-    from study_transcriber.engine_setup import SetupResult
-    from study_transcriber.switcher import SwitchRun
+    from transcript_shelf.engine_setup import SetupResult
+    from transcript_shelf.switcher import SwitchRun
 
     window = make_fake(device_switcher=devices, device_of=lambda: devices.device)
     run = SwitchRun("cpu")
@@ -3610,11 +3610,11 @@ def test_inbox_checked_while_a_link_transcribes(make_phone, qtbot, store, box, c
     never waits for work only the worker does."""
     import sys
 
-    from study_transcriber.progress import finished_reporter, step_reporter
-    from study_transcriber.repo import MARKER
-    from study_transcriber.settings import Settings
-    from study_transcriber.startup import Tools
-    from study_transcriber.worker import Context, worker_loop
+    from transcript_shelf.progress import finished_reporter, step_reporter
+    from transcript_shelf.repo import MARKER
+    from transcript_shelf.settings import Settings
+    from transcript_shelf.startup import Tools
+    from transcript_shelf.worker import Context, worker_loop
 
     fakes = Path(__file__).parent / "fakes"
     folder, home = tmp_path / "Plain notes", tmp_path / "worker-home"
@@ -4118,9 +4118,9 @@ def test_a_check_again_leaves_the_phone_notices_alone(make_phone, qtbot, phone):
 
 def put_note(repo: Path, platform="tiktok", name="2026-11-19-a.md", title="A title") -> str:
     """A real note (the writer's own) in the transcripts folder; its name inside it."""
-    from study_transcriber.download import VideoInfo
-    from study_transcriber.note import render_note
-    from study_transcriber.paragraphs import Paragraph
+    from transcript_shelf.download import VideoInfo
+    from transcript_shelf.note import render_note
+    from transcript_shelf.paragraphs import Paragraph
 
     info = VideoInfo(platform, "7001", title, "Someone", 61, "https://www.tiktok.com/@someone/video/7001", False)
     (repo / platform).mkdir(parents=True, exist_ok=True)
@@ -4263,7 +4263,7 @@ def test_a_filed_rows_read_uses_its_own_filing_id_and_captions(make_fake, qtbot,
 
 
 def test_row_from_other_folder_disables_read(make_fake, qtbot, fake, opened, repo):
-    from study_transcriber.line import folder_key
+    from transcript_shelf.line import folder_key
 
     here, there, legacy = (put_note(repo, name=f"2026-11-19-{n}.md") for n in "abc")
     fake.filed_rows += [filed("Here", rel=here, folder=folder_key(repo), at=NOON),
@@ -4296,7 +4296,7 @@ def test_a_check_again_that_finds_the_mode_changed_reorders_the_rows_buttons(mak
 
 
 def test_a_read_button_stays_off_until_the_folder_it_was_filed_in_is_current(make_fake, qtbot, fake, repo):
-    from study_transcriber.line import folder_key
+    from transcript_shelf.line import folder_key
 
     other = repo.parent / "Other"
     fake.filed_rows.append(filed("Moved", rel=put_note(repo), folder=folder_key(other)))

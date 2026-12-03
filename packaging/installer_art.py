@@ -4,7 +4,7 @@
 
 The picture: the app's light or graphite background, a soft amber glow from the bottom-right corner, and the app mark's
 shelf, large and faint, in that corner, kept clear of where the installer writes its words; the mark's tile and the
-name sit bottom left. The drawings are the mark's own (``study_transcriber.mark``) and the colours the app's
+name sit bottom left. The drawings are the mark's own (``transcript_shelf.mark``) and the colours the app's
 (``theme.TOKENS``), so the installer and the app can't drift apart.
 
 Run by ``build.ps1`` from the build environment: ``python installer_art.py <folder>``. Prints the folder."""
@@ -61,7 +61,7 @@ def draw(mode: str, size: tuple[int, int]):
     # The mark's shelf, large and faint, in the bottom-right corner: from the tallest spine's top at 46% of the height
     # to the shelf's foot at 84%, below the page's words and above the row of buttons, so no word or button ever sits
     # on it. The 24 px tray drawing (spines from y 4, shelf to y 21, right edge x 22), one colour.
-    from study_transcriber import mark
+    from transcript_shelf import mark
 
     shelf, spines = mark.tray_rects(24)
     unit = height * 0.38 / 17
@@ -84,9 +84,9 @@ def draw_brand(painter, mode: str, width: int, height: int) -> None:
     from PySide6.QtCore import QPointF, QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QFontDatabase
 
-    from study_transcriber import mark as app_mark
-    from study_transcriber import resources
-    from study_transcriber.theme import TOKENS
+    from transcript_shelf import mark as app_mark
+    from transcript_shelf import resources
+    from transcript_shelf.theme import TOKENS
 
     tokens = TOKENS[mode]
     scale = width / 596  # 1.0 at 100% display scaling

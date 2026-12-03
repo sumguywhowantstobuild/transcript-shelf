@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import phone_screen
-from study_transcriber.settings import NAMES
+from transcript_shelf import phone_screen
+from transcript_shelf.settings import NAMES
 
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = Path(__file__).resolve().parent

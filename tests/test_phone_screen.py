@@ -24,15 +24,15 @@ from PySide6.QtWidgets import QApplication, QFrame, QLabel, QLineEdit, QPushButt
 from test_theme import contrast
 from test_window import Clock, wait_for
 
-from study_transcriber import credential, net, phone_screen, resources, settings_screen, theme
-from study_transcriber.background import Background
-from study_transcriber.inbox import InboxChecks
-from study_transcriber.linestore import LineStore
-from study_transcriber.progress import ProgressBox
-from study_transcriber.proc import Result
-from study_transcriber.settings import SettingsError, file_stamp, load_settings
-from study_transcriber.settings_screen import SettingsScreen
-from study_transcriber.window import MainWindow
+from transcript_shelf import credential, net, phone_screen, resources, settings_screen, theme
+from transcript_shelf.background import Background
+from transcript_shelf.inbox import InboxChecks
+from transcript_shelf.linestore import LineStore
+from transcript_shelf.progress import ProgressBox
+from transcript_shelf.proc import Result
+from transcript_shelf.settings import SettingsError, file_stamp, load_settings
+from transcript_shelf.settings_screen import SettingsScreen
+from transcript_shelf.window import MainWindow
 
 TODAY = date(2026, 11, 20)
 INBOX = "someone/inbox"
@@ -364,7 +364,7 @@ def test_a_failed_write_of_the_date_says_so_and_does_not_tick(make, home, monkey
     def broken(*args, **kwargs):
         raise SettingsError("settings.env could not be written")
 
-    monkeypatch.setattr("study_transcriber.settings_screen.write_values", broken)
+    monkeypatch.setattr("transcript_shelf.settings_screen.write_values", broken)
     page.phoneExpiry.setText("2027-11-11")
     click(page, "phoneDone4")
     assert not page.step_done(4) and text_of(page, "phoneReply") == "› settings.env could not be written."
@@ -498,7 +498,7 @@ def test_the_settings_file_that_cannot_be_written_keeps_the_key_out_too(make, qt
     def broken(*args, **kwargs):
         raise SettingsError("settings.env could not be written")
 
-    monkeypatch.setattr("study_transcriber.settings_screen.write_values", broken)
+    monkeypatch.setattr("transcript_shelf.settings_screen.write_values", broken)
     page.phoneInbox.setText(INBOX)
     type_key(page, canary)
     page.phoneKeyCheck.click()
@@ -1585,7 +1585,7 @@ def test_closing_settings_with_a_page_open_stops_its_timer_and_its_checks(make, 
 def test_the_key_is_never_on_the_screen_in_a_file_or_in_the_log_for_either_page(make, qtbot, tmp_path, home, github, canary,
                                                                                 link, saved, caplog):
     caplog.set_level(logging.DEBUG)
-    logging.getLogger("study_transcriber.phone_screen").warning("capture check %s", "marker")
+    logging.getLogger("transcript_shelf.phone_screen").warning("capture check %s", "marker")
     assert "capture check marker" in caplog.text
     screen = make("# mine\n")
     seen: list[str] = []

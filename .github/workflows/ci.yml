@@ -96,7 +96,7 @@ jobs:
         shell: bash
         run: |
           python -m venv "$RUNNER_TEMP/engine-venv"
-          "$RUNNER_TEMP/engine-venv/Scripts/python.exe" -m pip install --require-hashes --only-binary=:all: --no-cache-dir --disable-pip-version-check -r src/study_transcriber/engine/requirements-engine.txt
+          "$RUNNER_TEMP/engine-venv/Scripts/python.exe" -m pip install --require-hashes --only-binary=:all: --no-cache-dir --disable-pip-version-check -r src/transcript_shelf/engine/requirements-engine.txt
 
   installer:
     name: Installer
@@ -172,4 +172,4 @@ jobs:
       - name: Audit the pinned build dependencies
         run: pip-audit -r requirements-build.txt --require-hashes --strict
       - name: Audit the pinned engine dependencies
-        run: pip-audit -r src/study_transcriber/engine/requirements-engine.txt --require-hashes --strict
+        run: pip-audit -r src/transcript_shelf/engine/requirements-engine.txt --require-hashes --strict

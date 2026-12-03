@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import notetext
-from study_transcriber.download import VideoInfo
-from study_transcriber.note import clean_line, escape_body, note_rel, render_note, render_post_note
-from study_transcriber.notetext import Block, NoteText, note_text, plain_text
-from study_transcriber.paragraphs import Paragraph, format_time
-from study_transcriber.xpost import XPost
+from transcript_shelf import notetext
+from transcript_shelf.download import VideoInfo
+from transcript_shelf.note import clean_line, escape_body, note_rel, render_note, render_post_note
+from transcript_shelf.notetext import Block, NoteText, note_text, plain_text
+from transcript_shelf.paragraphs import Paragraph, format_time
+from transcript_shelf.xpost import XPost
 
 TODAY = date(2026, 10, 29)
 HOSTILE_TITLE = '<b>x</b> ![p](https://e.invalid/p.png) [l](https://x) # h | `c` %%hidden%% $x$ & "q" \\\\host\\share'

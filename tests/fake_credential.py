@@ -71,7 +71,7 @@ def install_guard() -> BackendGuard:
     """Put the guard over the real backend of ``credential`` (once per process; the same guard on a second call)."""
     global GUARD
     if GUARD is None:
-        from study_transcriber import credential
+        from transcript_shelf import credential
 
         assert credential.PRODUCTION_TARGET == PRODUCTION_TARGET
         GUARD = BackendGuard(credential)

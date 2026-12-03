@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import commit
-from study_transcriber.commit import FlushResult, PushResult, flush_outbox, push_backup
-from study_transcriber.linestore import LineStore
-from study_transcriber.proc import Result, run
-from study_transcriber.settings import Settings
+from transcript_shelf import commit
+from transcript_shelf.commit import FlushResult, PushResult, flush_outbox, push_backup
+from transcript_shelf.linestore import LineStore
+from transcript_shelf.proc import Result, run
+from transcript_shelf.settings import Settings
 from pid_guard import open_listed, stop_and_close
 from test_proc import wait_until_gone
 

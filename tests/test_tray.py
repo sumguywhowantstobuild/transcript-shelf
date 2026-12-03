@@ -16,17 +16,17 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
-from study_transcriber import mark, theme, tray, worker
-from study_transcriber.commit import BackupState
-from study_transcriber.download import StepFailed
-from study_transcriber.line import FiledNote, MemoryLine
-from study_transcriber.linestore import LineStore
-from study_transcriber.progress import Progress, ProgressBox
-from study_transcriber.tray import (
+from transcript_shelf import mark, theme, tray, worker
+from transcript_shelf.commit import BackupState
+from transcript_shelf.download import StepFailed
+from transcript_shelf.line import FiledNote, MemoryLine
+from transcript_shelf.linestore import LineStore
+from transcript_shelf.progress import Progress, ProgressBox
+from transcript_shelf.tray import (
     CloseQuestion, Emptied, NewNeed, Notifier, PhoneRefused, StillWorking, Stuck, TrayIcon, Watcher, icon_pixmap,
     status_line, tray_state,
 )
-from study_transcriber.window import MainWindow
+from transcript_shelf.window import MainWindow
 
 LINK = "https://www.tiktok.com/@someone/video/7001"
 OTHER = "https://www.youtube.com/watch?v=abc123"
@@ -191,7 +191,7 @@ def test_the_last_links_failure_is_told_once_by_the_empty_notification():
 def test_a_stalled_run_is_told_as_stuck_and_an_unstoppable_one_by_the_stuck_signal():
     w, _ = watcher()
     stalled = item(1, title="Slow", message=STALL)
-    from study_transcriber import captions
+    from transcript_shelf import captions
     unstoppable = item(2, title="Hung", message=captions.UNSTOPPABLE_MESSAGE + " Kept.")
     waiting = item(3)
     w.update(snap(), False, "unknown", 0.0, 100.0)
@@ -211,7 +211,7 @@ def test_the_stuck_signal_makes_a_failure_stuck_whatever_its_message_says():
 
 
 def test_the_last_links_stuck_run_is_one_notification_with_its_instructions():
-    from study_transcriber import captions
+    from transcript_shelf import captions
     for message, kind in ((STALL, "stall"), (captions.UNSTOPPABLE_MESSAGE + " Kept.", "unstoppable")):
         w, _ = watcher({"n": 2})
         entry = item(1, title="Last", message=message)
@@ -936,7 +936,7 @@ class Checks:
 
     def say(self, problem):
         """The next check ends with ``problem`` (None: it listed fine); ``"no key"`` and ``"no inbox"`` for those."""
-        from study_transcriber.inbox import Collected, Outcome
+        from transcript_shelf.inbox import Collected, Outcome
         if problem == "no inbox":
             self.answers.append(Outcome(False, False, "", None))
         elif problem == "no key":
@@ -1017,8 +1017,8 @@ def test_a_window_with_no_tray_still_shows_the_refused_key_on_the_board(qtbot, t
 
 def test_the_stuck_signal_reaches_the_tray_through_the_progress_box(rig):
     """The window takes ``take_stuck()`` once and gives it to both the board notice and the tray."""
-    from study_transcriber import captions
-    from study_transcriber.progress import failed_reporter
+    from transcript_shelf import captions
+    from transcript_shelf.progress import failed_reporter
     rig.window.hide()
     rig.window._poll()
     first = run_one(rig.line)
@@ -1036,8 +1036,8 @@ def test_the_stuck_signal_reaches_the_tray_through_the_progress_box(rig):
 
 
 def test_the_last_links_stuck_run_is_one_notification_with_instructions_in_the_window(rig):
-    from study_transcriber import captions
-    from study_transcriber.progress import failed_reporter
+    from transcript_shelf import captions
+    from transcript_shelf.progress import failed_reporter
     rig.window.hide()
     rig.window._poll()
     only = run_one(rig.line)
@@ -1308,5 +1308,5 @@ def test_take_screenshots(qtbot, tmp_path, qapp, mode):
 
 
 def tray_reply(entry):
-    from study_transcriber.progress import Reply
+    from transcript_shelf.progress import Reply
     return Reply("plain", tray.carrying_words(item(entry.id, title="How I automate client onboarding")))

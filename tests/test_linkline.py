@@ -1,6 +1,6 @@
 import pytest
 
-from study_transcriber.linkline import (
+from transcript_shelf.linkline import (
     Command,
     Entry,
     Refusal,

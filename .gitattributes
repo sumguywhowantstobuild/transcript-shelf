@@ -1,5 +1,5 @@
 # The scaffold is copied byte for byte into people's transcripts folders, and a later version compares against it,
 # so its files keep the same bytes on every checkout and every build.
-src/study_transcriber/scaffold/* -text
+src/transcript_shelf/scaffold/* -text
 # The library a 0.2.0 build made (tests/data/library_0_2_0) is compared byte for byte with what the renamed app reads.
 tests/data/library_0_2_0/** -text

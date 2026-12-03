@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber.captions import Cue, parse_srt
-from study_transcriber.paragraphs import Paragraph, format_time, group, youtube_time_link
+from transcript_shelf.captions import Cue, parse_srt
+from transcript_shelf.paragraphs import Paragraph, format_time, group, youtube_time_link
 
 LONG_SRT = Path(__file__).parent / "data" / "long.srt"
 

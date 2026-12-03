@@ -10,8 +10,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication
 
-from study_transcriber.instance import InstanceServer
-from study_transcriber.lock import acquire
+from transcript_shelf.instance import InstanceServer
+from transcript_shelf.lock import acquire
 
 if __name__ == "__main__":
     app = QCoreApplication([])

@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import engine_setup, resources
-from study_transcriber.settings import Settings
-from study_transcriber.startup import check_tools, programs_found, tools_from
+from transcript_shelf import engine_setup, resources
+from transcript_shelf.settings import Settings
+from transcript_shelf.startup import check_tools, programs_found, tools_from
 
 FOUND = {
     "ffmpeg": r"C:\ff\ffmpeg.exe",
@@ -259,7 +259,7 @@ def test_the_start_checks_refresh_the_search_path_once_before_they_look(tmp_path
 def test_the_start_checks_and_the_setup_screen_use_the_real_search_path_refresh_by_default():
     import inspect
 
-    from study_transcriber import search_path, setup_screen
+    from transcript_shelf import search_path, setup_screen
 
     assert inspect.signature(check_tools).parameters["refresh"].default is search_path.refresh
     assert inspect.signature(setup_screen.SetupScreen).parameters["refresh_path"].default is search_path.refresh

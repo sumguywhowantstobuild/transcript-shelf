@@ -16,10 +16,10 @@ from pathlib import Path
 import pytest
 from test_cleanup import make_junction
 
-from study_transcriber import cli, commit, credential, lock, uninstall
-from study_transcriber.captions_store import CAPTIONS_DIR
-from study_transcriber.engine_setup import MANIFEST, OWNED_MARKER
-from study_transcriber.settings import Settings, SettingsError
+from transcript_shelf import cli, commit, credential, lock, uninstall
+from transcript_shelf.captions_store import CAPTIONS_DIR
+from transcript_shelf.engine_setup import MANIFEST, OWNED_MARKER
+from transcript_shelf.settings import Settings, SettingsError
 
 WINDOWS = sys.platform == "win32"
 
@@ -48,7 +48,7 @@ def never_the_real_folder(tmp_path, monkeypatch):
 def test_every_default_the_cleanup_could_fall_back_to_is_inside_the_test_folder(tmp_path, monkeypatch):
     """Review finding 1: with the home override ignored or deleted, the folder the clean-up would resolve, the profile and the
     old-named home are all inside ``tmp_path`` (never the account running pytest)."""
-    from study_transcriber import settings
+    from transcript_shelf import settings
 
     for name in ("LOCALAPPDATA", "USERPROFILE", "TRANSCRIPT_SHELF_HOME", "TEMP"):
         assert Path(os.environ[name]).is_relative_to(tmp_path), name
@@ -356,7 +356,7 @@ def test_a_plain_file_named_like_a_run_folder_is_kept(home):
                                   "setup-clip-0123456789abc", "١-20261119-100000", "notes", "runs", "MU-run-1"])
 def test_the_uninstall_deletes_a_run_folder_exactly_when_the_sweep_would_recognise_it(home, name):
     """One test of the shape, ``cleanup.is_run_folder_name``: the uninstall asks it, it keeps no copy."""
-    from study_transcriber.cleanup import is_run_folder_name
+    from transcript_shelf.cleanup import is_run_folder_name
 
     folder = write(home / "runs" / name / "audio.mp3").parent
     report = run_cleanup(home)
@@ -470,7 +470,7 @@ def leftover_names() -> list[str]:
     calls them): the settings, lock mark, conversion record and yt-dlp downloads in the working folder."""
     import secrets
 
-    from study_transcriber import setup_steps
+    from transcript_shelf import setup_steps
 
     return [f".settings.env.{os.getpid()}.{secrets.token_hex(6)}.tmp",
             f".{lock.COMMAND_MARK}.{secrets.token_hex(6)}.tmp",
@@ -480,7 +480,7 @@ def leftover_names() -> list[str]:
 
 
 def test_cleanup_removes_the_tools_own_records(home, boxes):
-    from study_transcriber import setup_steps
+    from transcript_shelf import setup_steps
 
     names = ["engine-setup-pip.log", "engine-setup-self-check.log", setup_steps.CONVERSION_RECORD]
     near = ["engine-setup-pip.log.old", "engine-setup.log", "library-conversion.json.bak", "engine-setup-pip.txt"]
@@ -541,7 +541,7 @@ def test_a_damaged_line_moved_aside_goes_with_its_companions_and_is_not_called_u
     """End-of-plan review (reviewer 2, finding 3): ``line.db.damaged-<stamp>`` and its ``-wal`` and ``-shm`` are made by the
     tool itself (``linestore._move_aside``, which is what writes the files here) and hold the person's links, titles and
     tags. They go, by their exact name, and are never listed in the box as "not made by Transcript Shelf"."""
-    from study_transcriber.linestore import _move_aside
+    from transcript_shelf.linestore import _move_aside
 
     write(home / "line.db", "damaged")
     write(home / "line.db-wal", "journal")
@@ -602,7 +602,7 @@ def test_caption_temporary_files_in_an_unmarked_folder_stay(home):
 def test_a_normal_uninstall_with_the_tools_own_leftovers_shows_no_box(home, boxes):
     import secrets
 
-    from study_transcriber import setup_steps
+    from transcript_shelf import setup_steps
 
     tool_files(home)
     for name in (*leftover_names(), "engine-setup-pip.log", "engine-setup-self-check.log", setup_steps.CONVERSION_RECORD):

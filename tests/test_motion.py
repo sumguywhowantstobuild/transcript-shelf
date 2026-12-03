@@ -10,7 +10,7 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QFocusEvent
 from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
 
-from study_transcriber import motion
+from transcript_shelf import motion
 
 REAL_REDUCED = motion.reduced  # the real one: conftest swaps ``motion.reduced`` for a stand-in in every test
 REAL_READ = motion._read_animation_flag

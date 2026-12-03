@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import engine_helper
-from study_transcriber.captions import Cue, parse_srt
-from study_transcriber.engine_helper import (
+from transcript_shelf import engine_helper
+from transcript_shelf.captions import Cue, parse_srt
+from transcript_shelf.engine_helper import (
     ShortLinesError, Subtitle, clean_text, ms_time, short_block, short_lines, srt_block, srt_time, to_ms,
 )
 

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from study_transcriber.proc import contain_self
+from transcript_shelf.proc import contain_self
 
 _SLEEP_SECONDS = 60
 

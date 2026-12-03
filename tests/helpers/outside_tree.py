@@ -13,7 +13,7 @@ import sys
 import time
 from pathlib import Path
 
-from study_transcriber import proc
+from transcript_shelf import proc
 
 
 def sleeper_command(seconds: str) -> list[str]:

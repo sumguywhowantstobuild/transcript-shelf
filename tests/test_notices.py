@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import captions, download, notices
-from study_transcriber.commit import BackupState
-from study_transcriber.notices import ERROR_NOTE, LastOpen, Notice, Since
+from transcript_shelf import captions, download, notices
+from transcript_shelf.commit import BackupState
+from transcript_shelf.notices import ERROR_NOTE, LastOpen, Notice, Since
 
 MON_2140 = time.mktime((2026, 11, 16, 21, 40, 0, 0, 0, -1))  # local time; 16 Nov 2026 is a Monday
 THU_NOON = time.mktime((2026, 11, 19, 12, 0, 0, 0, 0, -1))
@@ -245,7 +245,7 @@ def test_start_up_problems_have_titles_steps_and_check_again(tmp_path):
     assert any(r"C:\tools\yt-dlp.exe" in step for step in ytdlp.steps)
     engine = by_key["check:engine"]
     assert engine.title == "The speech engine needs setting up"
-    assert any("python -m study_transcriber.engine_setup" in step for step in engine.steps)
+    assert any("python -m transcript_shelf.engine_setup" in step for step in engine.steps)
     folder = by_key["check:repo"]
     assert (folder.title, folder.text) == ("The transcripts folder was not found",
                                            r"at C:\t. If you moved it, set the new place in settings.env "
@@ -338,7 +338,7 @@ def test_the_hand_notice_keys_are_recognised_as_the_hand_ones():
 
 
 def test_a_drive_without_hard_links_is_a_titled_notice_with_a_fix():
-    from study_transcriber.repo import NO_HARD_LINKS
+    from transcript_shelf.repo import NO_HARD_LINKS
 
     (found,) = notices.startup_notices(None, [NO_HARD_LINKS], [], [])
     assert found.title == "The transcripts folder can't be used" and found.text == NO_HARD_LINKS
@@ -347,7 +347,7 @@ def test_a_drive_without_hard_links_is_a_titled_notice_with_a_fix():
 
 
 def test_a_folder_blocked_by_ransomware_protection_says_how_to_allow_the_app(monkeypatch, tmp_path):
-    from study_transcriber.repo import BLOCKED_BY_PROTECTION
+    from transcript_shelf.repo import BLOCKED_BY_PROTECTION
 
     message = rf"The transcripts folder at C:\Users\x\Documents\Transcripts cannot be written to{BLOCKED_BY_PROTECTION}"
     monkeypatch.setattr(sys, "frozen", True, raising=False)
@@ -368,7 +368,7 @@ def test_a_folder_blocked_by_ransomware_protection_says_how_to_allow_the_app(mon
 
 
 def test_the_program_location_is_the_installed_app_and_none_from_the_source(monkeypatch, tmp_path):
-    from study_transcriber import repo
+    from transcript_shelf import repo
 
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     assert repo.app_program_path() is None
@@ -382,7 +382,7 @@ def test_windows_security_opens_at_its_ransomware_page_through_explorer(monkeypa
     home page). Explorer is named by its full path, outside the job, and nothing else is ever opened this way."""
     from conftest import REAL_OPEN_WINDOWS_SECURITY
 
-    from study_transcriber import proc
+    from transcript_shelf import proc
 
     monkeypatch.setattr(proc, "open_windows_security", REAL_OPEN_WINDOWS_SECURITY)
     started = []

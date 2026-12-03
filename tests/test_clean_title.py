@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from study_transcriber.download import clean_title, parse_metadata
+from transcript_shelf.download import clean_title, parse_metadata
 
 CAPTION = ("MU-Made-up headline about pricing a service, with the sums shown.\n\n"
            "1. MU-First point, with an amount ($1,000 a year) and a second one ($2,000).\n2. The 5× rule: MU-second point, "

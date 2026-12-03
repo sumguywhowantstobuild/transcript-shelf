@@ -10,7 +10,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLineEdit, QPushButton, QVBoxLayout, QWidget
 
-from study_transcriber import focusring, theme
+from transcript_shelf import focusring, theme
 
 PROPERTY = focusring.PROPERTY
 
@@ -106,7 +106,7 @@ def test_the_window_coming_back_after_a_key_shows_the_ring_again(panel):
 
 
 def test_the_gear_brightens_for_keyboard_focus_only(qtbot, qapp):
-    from study_transcriber.window import _GearButton
+    from transcript_shelf.window import _GearButton
 
     theme.apply(qapp, "dark")
     gear = _GearButton()

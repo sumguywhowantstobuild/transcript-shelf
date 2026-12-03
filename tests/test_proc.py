@@ -13,8 +13,8 @@ from pathlib import Path
 import pid_guard
 import pytest
 
-from study_transcriber import proc
-from study_transcriber.proc import run
+from transcript_shelf import proc
+from transcript_shelf.proc import run
 
 SPAWN_CHILD = Path(__file__).parent / "helpers" / "spawn_child.py"
 FAKE_STALL = Path(__file__).parent / "fakes" / "fake_stall.py"

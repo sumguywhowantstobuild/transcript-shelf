@@ -122,9 +122,9 @@ def test_default_checks_cover_tests_secrets_and_deps(tmp_path):
 
 
 def test_deps_audit_includes_the_engine_requirements_inside_the_package(tmp_path):
-    """The engine's pins live in the package (src/study_transcriber/engine), not at the repo root, so a root-only
+    """The engine's pins live in the package (src/transcript_shelf/engine), not at the repo root, so a root-only
     search would miss them."""
-    engine = tmp_path / "src" / "study_transcriber" / "engine"
+    engine = tmp_path / "src" / "transcript_shelf" / "engine"
     engine.mkdir(parents=True)
     (engine / "requirements-engine.txt").write_text("", encoding="utf-8")
     (engine / "requirements-engine.in").write_text("", encoding="utf-8")  # the input list is not a pin file
@@ -137,7 +137,7 @@ def test_deps_audit_includes_the_engine_requirements_inside_the_package(tmp_path
 
 def test_the_real_repo_audit_covers_the_engine_requirements():
     deps = next(c.cmd for c in check.default_checks(ROOT, python="py.exe", workers="auto") if c.name == "deps")
-    assert str(ROOT / "src" / "study_transcriber" / "engine" / "requirements-engine.txt") in deps
+    assert str(ROOT / "src" / "transcript_shelf" / "engine" / "requirements-engine.txt") in deps
 
 
 def test_serial_runs_tests_without_workers(tmp_path):

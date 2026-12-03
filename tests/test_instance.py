@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-from study_transcriber import instance
-from study_transcriber.instance import InstanceServer, ask_first_to_show, server_name
+from transcript_shelf import instance
+from transcript_shelf.instance import InstanceServer, ask_first_to_show, server_name
 
 HELPERS = Path(__file__).parent / "helpers"
 PIPE_CLIENT = HELPERS / "pipe_client.py"

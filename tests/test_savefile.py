@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import savefile
-from study_transcriber.savefile import SaveError, save_as
+from transcript_shelf import savefile
+from transcript_shelf.savefile import SaveError, save_as
 
 STEM = "2026-11-20-three-n8n-tricks-7301"
 DATA = "héllo\r\nwörld 🎬".encode("utf-8")

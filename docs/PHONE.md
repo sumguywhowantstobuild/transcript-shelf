@@ -64,7 +64,7 @@ from F-Droid. The F-Droid build sends no crash reports. The shortcut file was ma
 ## Importing the shortcut
 
 1. **Get the file.** In Transcript Shelf, Settings, **Set up the phone…**, step 3, **Get the shortcut** shows
-   `send-to-transcript-shelf.json` in a folder window. (From source it is `src\study_transcriber\phone\send-to-transcript-shelf.json`.)
+   `send-to-transcript-shelf.json` in a folder window. (From source it is `src\transcript_shelf\phone\send-to-transcript-shelf.json`.)
    While the project's repository is private there is no import link, so send the file to the phone yourself, for
    example by email to yourself, then open it with HTTP Shortcuts. It contains no key.
 2. **Import it.** The app imports one shortcut named **Send to Transcript Shelf** and four variables: `shared_text`,

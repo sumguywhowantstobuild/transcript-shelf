@@ -13,7 +13,7 @@ import pytest
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QColor, QImage
 
-from study_transcriber import mark, theme, tray
+from transcript_shelf import mark, theme, tray
 
 ROOT = Path(__file__).resolve().parents[1]
 DRAWN = ROOT / "docs" / "design" / "2026-12-03-app-mark"
@@ -282,7 +282,7 @@ def test_the_tray_redraws_when_high_contrast_turns_on(qtbot, monkeypatch):
 # ---- setup and the installer -----------------------------------------------------------------------------------
 
 def test_the_setup_logo_is_the_picked_mark(qtbot):
-    from study_transcriber import setup_screen
+    from transcript_shelf import setup_screen
 
     logo = setup_screen._Logo()
     qtbot.addWidget(logo)

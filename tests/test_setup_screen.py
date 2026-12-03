@@ -23,18 +23,18 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea, QWidget
 from test_theme import contrast
 
-from study_transcriber import credential, engine_setup, motion, setup_screen, setup_steps, theme, ui
-from study_transcriber.background import Background
-from study_transcriber.engine_setup import SetupResult, SetupStep
-from study_transcriber.gate import WorkerGate
-from study_transcriber.line import FiledNote, MemoryLine, folder_key
-from study_transcriber.notices import Recheck
-from study_transcriber.progress import ProgressBox
-from study_transcriber.proc import Result
-from study_transcriber.repo import MARKER
-from study_transcriber.settings import file_stamp, load_settings, write_values
-from study_transcriber.settings_screen import SettingsScreen
-from study_transcriber.window import MainWindow
+from transcript_shelf import credential, engine_setup, motion, setup_screen, setup_steps, theme, ui
+from transcript_shelf.background import Background
+from transcript_shelf.engine_setup import SetupResult, SetupStep
+from transcript_shelf.gate import WorkerGate
+from transcript_shelf.line import FiledNote, MemoryLine, folder_key
+from transcript_shelf.notices import Recheck
+from transcript_shelf.progress import ProgressBox
+from transcript_shelf.proc import Result
+from transcript_shelf.repo import MARKER
+from transcript_shelf.settings import file_stamp, load_settings, write_values
+from transcript_shelf.settings_screen import SettingsScreen
+from transcript_shelf.window import MainWindow
 
 LINK = "https://vm.tiktok.com/ZMmadeup1/"
 HOSTILE = r'<b>x</b><img src="\\host\share\p.png">'  # markup and a network path, written raw: two backslashes
@@ -2576,7 +2576,7 @@ def test_enter_and_space_open_and_close_a_step(qtbot, make, steps, world):
 def test_the_row_outline_shows_for_the_keyboard_only(qtbot, make, steps, world, line):
     """Ariel's re-check (2026-12-02): the amber outline on the row focused when the window opens, and on a clicked row,
     read as a stray highlight. It shows only once the person moves by keyboard."""
-    from study_transcriber import focusring
+    from transcript_shelf import focusring
 
     screen = folder_mode(qtbot, make, steps, world)
     screen.activateWindow()
