@@ -222,9 +222,10 @@ Start a session in the transcripts folder (it reads `how-to.md`).
 
 ### G. Folder mode, reading and saving
 
-25. **A plain folder with Git absent** (a fresh account, or a PC where Git is not installed). *See:* first setup shows
-    Git as "optional: needed for a study library"; the window, `transcriber add` and `transcriber run` all work; no
-    backup controls show; no `.git` appears in the folder.
+25. **A plain folder with Git absent** (a PC where Git is not installed; a new Windows account is not enough where Git
+    is installed for all users, as its installer does by default, because every account then finds it). *See:* first
+    setup shows Git as "optional: needed for a study library"; the window, `transcriber add` and `transcriber run` all
+    work; no backup controls show; no `.git` appears in the folder.
 26. **Read, Copy all, Save as text…, Save subtitles…** on a filed note. *See:* the text reads as plain text with no
     markup drawn; **Copy all** pastes the same text; the text file and the subtitle file save to the folder you choose,
     and a name that Windows reserves is refused.
