@@ -41,7 +41,7 @@ from study_transcriber.checker import inside
 from study_transcriber.deleted import FILE as DELETED_LIST
 from study_transcriber.note import clean_line
 from study_transcriber.proc import Result, run
-from study_transcriber.repo import _front_matter_value, note_path
+from study_transcriber.repo import MARKER, _front_matter_value, note_path
 from study_transcriber.settings import GITHUB_NAME, GITHUB_OWNER, Settings
 
 PUSH_SECONDS = 60
@@ -473,6 +473,50 @@ def _address_problem(repo: Path, git: Callable[..., Result], expected: str, ahea
                           "the one in TRANSCRIPTS_REMOTE, so nothing was sent. Notes keep saving here.", notes,
                           "address")
     return None
+
+
+def _bound(repo: Path) -> dict[str, str]:
+    """The calls that change or read ``origin`` are for this folder's own repository and no other: git is told not to climb
+    above the folder (``GIT_CEILING_DIRECTORIES`` is the folder's parent), so a library whose ``.git`` has gone is not
+    answered, or given an ``origin``, by a repository further up."""
+    return {"GIT_CEILING_DIRECTORIES": str(repo.parent)}
+
+
+def origin_state(repo: Path, address: str, git: Callable[..., Result] = run) -> str:
+    """``"none"`` (no ``origin``, or none that can be read), ``"present"`` (every push address of ``origin`` is exactly
+    ``address``) or ``"different"`` (any other). Never looks above ``repo``. A git that cannot be started raises ``OSError``."""
+    listed = _git(git, repo, ["remote", "get-url", "--push", "--all", "origin"], _LOCAL_SECONDS, _bound(repo))
+    if listed.code != 0:
+        return "none"
+    if not listed.out.strip() or any(line != address for line in listed.out.splitlines()):
+        return "different"
+    return "present"
+
+
+def marker_committed(repo: Path, git: Callable[..., Result] = run) -> bool:
+    """Whether the transcripts marker file is in the last commit (``HEAD``) of ``repo``: a library the tool made has it
+    committed, a repository with a copied or new marker file does not. Never looks above ``repo``."""
+    return _git(git, repo, ["cat-file", "-e", f"HEAD:{MARKER}"], _LOCAL_SECONDS, _bound(repo)).code == 0
+
+
+def connect_origin(repo: Path, address: str, git: Callable[..., Result] = run) -> str:
+    """Make ``origin`` the backup address, by the one rule first setup's backup step and Settings share: a repo with no
+    ``origin`` gets ``git remote add origin <address>`` (``"added"``); an ``origin`` whose push addresses all equal the address
+    is left (``"present"``); any other ``origin`` is never changed (``"different"``); a ``remote add`` git refused is
+    ``"failed"``. The caller has shown the address private and the folder to be the transcripts repo before this is asked;
+    git is bound to that folder (``_bound``). A git that cannot be started raises ``OSError``."""
+    state = origin_state(repo, address, git)
+    if state != "none":
+        return state
+    added = _git(git, repo, ["remote", "add", "origin", address], _LOCAL_SECONDS, _bound(repo))
+    return "added" if added.code == 0 and not added.timed_out else "failed"
+
+
+def withdraw_origin(repo: Path, address: str, git: Callable[..., Result] = run) -> None:
+    """Take back an ``origin`` that ``connect_origin`` has just added for ``address``: removed only while every push address of
+    it is still exactly ``address`` (an ``origin`` that is anybody else's is never touched)."""
+    if origin_state(repo, address, git) == "present":
+        _git(git, repo, ["remote", "remove", "origin"], _LOCAL_SECONDS, _bound(repo))
 
 
 def _pending(reason: str) -> str:

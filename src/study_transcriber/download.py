@@ -132,15 +132,58 @@ def parse_metadata(out: str) -> VideoInfo:
         video_id = str(video_id)
     if not isinstance(video_id, str) or not video_id.strip():
         raise StepFailed("download", FAILED_MESSAGE)
+    platform = platform_for(_text(data.get("extractor_key")))
+    creator = next((c for c in (_text(data.get(k)) for k in ("uploader", "channel", "creator")) if c), "")
     return VideoInfo(
-        platform=platform_for(_text(data.get("extractor_key"))),
+        platform=platform,
         video_id=video_id,
-        title=_text(data.get("title")),
-        creator=next((c for c in (_text(data.get(k)) for k in ("uploader", "channel", "creator")) if c), ""),
+        # (the uploader field itself, not ``creator``, which falls back to the channel: the cut is for an exact uploader only)
+        title=clean_title(platform, _text(data.get("title")), data.get("description"), _text(data.get("uploader"))),
+        creator=creator,
         duration_seconds=_seconds(data.get("duration")),
         page_url=_text(data.get("webpage_url")) or _text(data.get("original_url")),
         is_live=data.get("is_live") is True,
     )
+
+
+# Facebook gives a post's whole caption as its title, the counts first (``144K views · 1.5K reactions | ``, either count alone
+# too) and the uploader last (`` | <Page name>``); Instagram gives ``Video by <account>`` for every reel. Both put the
+# caption in ``description``, whose first line is the better title. Only these two platforms are touched.
+_NUMBER = r"[0-9]+(?:\.[0-9]+)?[KMB]?"
+_COUNTS = re.compile(rf"(?:{_NUMBER} views(?: · {_NUMBER} reactions)?|{_NUMBER} reactions) \| ")
+_HASHTAG_OR_MENTION = re.compile(r"[#@]\S*")
+_A_WORD = re.compile(r"[^\W_]")  # a letter or a digit
+
+
+def clean_title(platform: str, title: str, description: object, uploader: str) -> str:
+    """The title a Facebook or Instagram post is filed under; any other platform's title is returned as given. The first
+    non-empty line of the description when it holds a letter or digit outside hashtags and mentions; else, for Facebook, the
+    title without a leading counts part and without a trailing `` | <uploader>`` that is exactly the uploader; else the title
+    as it came. A cut that would leave nothing leaves the title as it came. The result is still outside text: the caller's
+    checks and escapes apply to it as to any title."""
+    if platform not in ("facebook", "instagram"):
+        return title
+    line = _first_line(description)
+    if _A_WORD.search(_HASHTAG_OR_MENTION.sub("", line)):
+        return line
+    if platform != "facebook":
+        return title
+    text = title
+    counts = _COUNTS.match(text)
+    if counts:
+        text = text[counts.end():]
+    tail = " | " + uploader
+    if uploader and text.endswith(tail):
+        text = text[:-len(tail)]
+    text = text.strip() if text != title else text
+    return text if text.strip() else title
+
+
+def _first_line(description: object) -> str:
+    """The first line of the description that is not blank, trimmed; empty when the description is not text or has none."""
+    if not isinstance(description, str):
+        return ""
+    return next((line.strip() for line in description.splitlines() if line.strip()), "")
 
 
 def _text(value: object) -> str:

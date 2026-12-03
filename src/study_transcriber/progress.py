@@ -5,7 +5,10 @@ reply line, what it has filed); the window reads the box on a timer and draws ``
 here imports Qt, so every string the person sees is tested without a window.
 """
 
+import json
 import math
+import ntpath
+import os
 import re
 import secrets
 import threading
@@ -49,6 +52,7 @@ class Reply:
     # With ``note``: what the row says about the subtitles kept for this filing (the ``Outcome``'s own), for the reply's Read.
     filing_id: int | None = None  # the ``links`` row id; names the kept captions file
     captions: str | None = None  # "short", "kept", "failed" or "none"; None when the outcome does not say
+    copy: str | None = None  # set: the reply line shows a "Copy folder" button that puts this text on the clipboard
 
 
 @dataclass(frozen=True)
@@ -599,6 +603,49 @@ def obsidian_url(path: PurePath) -> str:
     """The address that opens ``path`` in Obsidian: every character that is not a plain letter or digit is
     percent-encoded (including ``/`` and ``\\``), so the path cannot add a second parameter."""
     return "obsidian://open?path=" + urllib.parse.quote(str(path), safe="")
+
+
+_OBSIDIAN_LIST_LIMIT = 1_000_000  # Obsidian's own list is a few lines; a file this big is not it
+
+
+def obsidian_knows(folder: PurePath) -> bool | None:
+    """Whether Obsidian has ``folder`` as a vault, read (only read) from its own list, ``%APPDATA%\\obsidian\\obsidian.json``
+    (``{"vaults": {"<id>": {"path": "C:\\\\...", ...}}}``). Obsidian opens ``obsidian://open?path=`` only for a folder it
+    already has, and says "Vault not found" for any other. True when a vault is that folder (the paths are compared as text by
+    Windows' rules: case, slashes, a trailing separator, dot parts; no vault path is ever looked up on the file system, so a
+    listed share that is gone is not touched, and a folder reached through a link is not matched); False when the list was
+    read, every entry was a full Windows path and none is it; None, "don't know", for a missing, unreadable, too large or
+    oddly shaped list, or when an entry that is not it could not be understood (the list cannot then be trusted to be whole):
+    the button then opens as it always did. One small local file, read when the button is pressed."""
+    base = os.environ.get("APPDATA")
+    if not base:
+        return None
+    try:
+        with open(Path(base) / "obsidian" / "obsidian.json", "rb") as file:
+            raw = file.read(_OBSIDIAN_LIST_LIMIT + 1)
+        if len(raw) > _OBSIDIAN_LIST_LIMIT:
+            return None
+        data = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):  # (a bad UTF-8 or JSON text is a ValueError)
+        return None
+    vaults = data.get("vaults") if isinstance(data, dict) else None
+    if not isinstance(vaults, dict):
+        return None
+    understood = True
+    for entry in vaults.values():
+        path = entry.get("path") if isinstance(entry, dict) else None
+        if not isinstance(path, str) or "\x00" in path or not ntpath.isabs(path):
+            understood = False  # not a full Windows path (empty, relative, drive-relative): no answer can be read from it
+        elif ntpath.normcase(ntpath.normpath(path)) == ntpath.normcase(ntpath.normpath(str(folder))):
+            return True
+    return False if understood else None
+
+
+def obsidian_unknown_reply(folder: PurePath) -> Reply:
+    """What Open in Obsidian says, instead of opening, for a folder Obsidian does not have as a vault. The folder can be
+    copied from the reply line's button (the words are plain text; the person pastes the folder into Obsidian's picker)."""
+    return Reply("plain", f"Obsidian doesn't know this folder yet. In Obsidian, use Open folder as vault on {folder}, then "
+                 "press Open in Obsidian again.", copy=str(folder))
 
 
 def file_anyway_reply(line: Line, url: str, topic: str, running_title: str = "", file_path: str | None = None) -> Reply:

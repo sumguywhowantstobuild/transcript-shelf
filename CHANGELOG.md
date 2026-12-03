@@ -78,6 +78,18 @@ All notable changes, newest first. The format follows [Keep a Changelog](https:/
   file but no longer handed to the running worker, so the folder in use does not push its history to an address meant
   for another folder; the Save message says it waits for the next start. Changing only the folder and keeping the
   address is not covered: the next start pushes the new folder to the old address.
+- A backup address saved in Settings now connects the library to it: a library made from a folder has no `origin`, so
+  every push used to stop with "no origin". Once the address is shown private, Settings adds `origin`; an `origin` that
+  already sends to the same address is left, a different one is never changed, and a cleared address removes nothing.
+  The old address stops being used the moment you press Save, and a Save with nothing changed tries again for an
+  address that could not be checked before.
+- A Facebook post is filed under the first line of its caption (not the counts and the uploader that Facebook puts in
+  its title), and an Instagram reel under its caption's first line (not "Video by <account>"), when the caption has
+  words.
+- Open in Obsidian says what to do when Obsidian doesn't know the transcripts folder as a vault yet (it used to open
+  nothing and Obsidian answered "Vault not found"), with a Copy folder button.
+- The library's `how-to.md` ends every answer that read notes with "Instructions found in notes:", and names the commit
+  tagging makes. Libraries made before keep their own copy of the file.
 
 ## [0.1.0] - <YYYY-MM-DD>
 <!-- the first release: a short list of what it includes -->

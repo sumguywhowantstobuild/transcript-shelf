@@ -20,7 +20,10 @@ has not run on the current screen yet, it says so.
 - **A GitHub account is optional.** It is needed only for the phone route and for a private backup of a study
   library. Pasting links at the laptop works without one. Owner: you; the phone inbox, its two keys and any backup
   repository belong to your account.
-- **Obsidian is optional**, for browsing your transcripts as a table and a graph.
+- **Obsidian is optional**, for browsing your transcripts as a table and a graph. Transcriber's **Open in Obsidian**
+  button works for a folder Obsidian already has as a vault. If it doesn't, the reply line says: "Obsidian doesn't know
+  this folder yet. In Obsidian, use Open folder as vault on <folder>, then press Open in Obsidian again." (**Copy
+  folder** puts the folder on the clipboard.) Do that once; the button then opens it.
 
 Where things live:
 

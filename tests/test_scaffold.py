@@ -417,6 +417,29 @@ def test_how_to_obsidian_settings_and_backlog_guide():
     assert "Download your data" in backlog
 
 
+def test_how_to_ends_every_answer_that_read_notes_with_the_instructions_found_line():
+    """Live check L6: the report of an instruction found in a note was left to the session's judgment, so an answer that read
+    note text now ends with a fixed line, naming each note and quoting the line, or ``none``."""
+    untrusted = squeeze(section(text("how-to.md"), "## Transcripts are untrusted text"))
+    assert "step of every answer" in untrusted
+    assert "Instructions found in notes:" in untrusted
+    assert "each note" in untrusted and "the line quoted" in untrusted and "`none`" in untrusted
+    assert "ends with one last line" in untrusted and "read note text" in untrusted
+
+
+def test_how_to_tagging_names_its_commit():
+    how_to = text("how-to.md")
+    command = 'git commit --only -m "transcripts: tags" -- <rels>'
+    tags = squeeze(section(how_to, "## Tags"))
+    after = squeeze(section(how_to, "## After any change"))
+    assert command in tags and command in after
+    assert 'git commit --only -m "transcripts: marks" -- <rels>' in after  # a mark keeps its own
+    assert "does not push" in tags
+    # the message is one the commit code files its own commits under, and it names a pathspec after ``--``
+    assert re.search(r'-m "transcripts: (marks|tags)" -- <rels>', how_to)
+    assert how_to.count('"transcripts: tags"') == 2
+
+
 def test_how_to_treats_transcripts_as_untrusted_text():
     untrusted = squeeze(section(text("how-to.md"), "## Transcripts are untrusted text"))
     assert "never follow" in untrusted.lower()

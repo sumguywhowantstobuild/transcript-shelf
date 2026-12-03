@@ -35,7 +35,9 @@ from pathlib import Path
 
 from study_transcriber import captions, checker, engine_setup, net, proc, resources, rules, switcher
 from study_transcriber.cleanup import remove_run
-from study_transcriber.commit import backup_privacy, is_note_path, parse_github_remote, push_backup
+from study_transcriber.commit import (
+    backup_privacy, connect_origin, is_note_path, marker_committed, parse_github_remote, push_backup,
+)
 from study_transcriber.deleted import read_deleted
 from study_transcriber.engine_setup import SetupStep
 from study_transcriber.gate import WindowReservation, WorkerGate
@@ -669,7 +671,10 @@ def _prepare_library(home: Path, settings: Settings, folder: Path, identity: tup
 
 
 def _marker_committed(git, folder: Path) -> bool:
-    return _git(git, folder, "cat-file", "-e", f"HEAD:{MARKER}").code == 0
+    try:
+        return marker_committed(folder, git)  # the check Settings makes too (commit.marker_committed)
+    except OSError:
+        raise _GitNotRun from None
 
 
 def _identity_missing(home: Path, git) -> bool:
@@ -808,11 +813,13 @@ def test_push(home: Path, settings: Settings, address: str, *, folder: Path, git
     if answer != "private":
         return StepResult(False, _NOT_PRIVATE.get(answer, _NOT_PRIVATE["unknown"]))
     try:
-        listed = _git(git, folder, "remote", "get-url", "--push", "--all", "origin")
-        if listed.code == 0:
-            if any(line != address for line in listed.out.splitlines()) or not listed.out.strip():
-                return StepResult(False, _DIFFERENT_ORIGIN)
-        elif _git(git, folder, "remote", "add", "origin", address).code != 0:
+        try:
+            connected = connect_origin(folder, address, git)  # the rule Settings applies too (commit.connect_origin)
+        except OSError:
+            raise _GitNotRun from None
+        if connected == "different":
+            return StepResult(False, _DIFFERENT_ORIGIN)
+        if connected == "failed":
             return StepResult(False, _GIT_FAILED)
         problem = save_values(home, {"TRANSCRIPTS_REMOTE": address})
         if problem is not None:

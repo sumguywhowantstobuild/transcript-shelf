@@ -17,6 +17,18 @@ it sends anything to it (a cleared one stops the backup at once). The transcript
 are used the next time Transcriber opens. So is a new backup address while the saved folder is not the one the worker files
 into (it would send that library's history to a destination chosen for another): Save writes it and does not tell the worker.
 
+A GitHub address for the library in use is first connected (Task 21f): on the background thread, once the folder is shown
+to be the top of a repository of its own with the marker committed (before the network call and again after it) and the
+address to be private, ``commit.connect_origin`` adds ``origin`` when there is none (the rule first setup's backup step
+shares; git is told not to look above the folder); an ``origin`` that is somebody else's is never changed. Save takes the old
+address from the worker at once (nothing can be pushed to it) and tells it the new one only when the job ends, so it never
+meets an address without an ``origin``. Any Save, also one that changes nothing, tries again for a saved address whose library
+has no ``origin``. The folder, the mode and the address that decide all this are read from the settings file after the write
+(a hand edit accepted at the replace prompt counts). A folder (no git call at all), a cleared address (removes nothing, told
+at once) and an address that is not a GitHub one skip the connection. A newer Save of the address (``_remote_saved``) makes an
+older connection do nothing, tell nothing and take back an ``origin`` it added meanwhile; its telling the worker and a Save's
+are each one step with the Save's number, under one lock.
+
 The laptop key is kept for the inbox the settings already name, and only if that name is still the saved one and still the
 one on screen when the check ends: a key checked for another name can never replace the working one. The saved name lives in
 one ``_InboxGuard`` that the window owns and every Settings screen it opens shares (a Save in any screen changes it), and a
@@ -64,12 +76,15 @@ from PySide6.QtWidgets import (
 )
 
 from study_transcriber import _version, background, credential, net, theme, ui
-from study_transcriber.commit import backup_privacy, parse_github_remote
+from study_transcriber.commit import (
+    backup_privacy, connect_origin, marker_committed, origin_state, parse_github_remote, withdraw_origin,
+)
 from study_transcriber.engine_setup import engine_problem
 from study_transcriber.line import folder_key
 from study_transcriber.proc import run
+from study_transcriber.repo import repo_problem
 from study_transcriber.settings import (
-    THEMES, FileChanged, Settings, SettingsError, _resolved, file_stamp, is_inbox_name, parse_date, write_values,
+    THEMES, FileChanged, Settings, SettingsError, _read, _resolved, file_stamp, is_inbox_name, parse_date, write_values,
 )
 from study_transcriber.startup import programs_found
 from study_transcriber.switcher import DeviceSwitcher, SwitchRun
@@ -103,6 +118,44 @@ _TRANSCRIPTS_NOTES = {True: "Notes are written here, as plain files in a folder.
                       False: "Notes are written here, in a folder that is a git repository of its own."}
 _SECTIONS = (("transcripts", "TRANSCRIPTS"), ("backup", "BACKUP"), ("phone", "PHONE INBOX"), ("words", "WORDS"),
              ("programs", "PROGRAMS"), ("look", "LOOK"), ("updates", "UPDATES"))
+
+
+# ---- the backup address saves, in order ---------------------------------------------------------------------------------
+
+_remote_lock = threading.Lock()
+_remote_saves = 0  # how many Saves have changed the backup address in this run, so a slow connection can tell it is out of date
+
+
+def _remote_saved(tell: Callable[[], None] | None = None) -> int:
+    """A Save changed the backup address: its number among them. ``tell`` (what the Save tells the worker) is called before the
+    number can be read by anything else, in the same step, so a publication by an older connection is either entirely before
+    this Save or finds itself out of date."""
+    global _remote_saves
+    with _remote_lock:
+        _remote_saves += 1
+        if tell is not None:
+            tell()
+        return _remote_saves
+
+
+def _remote_current() -> int:
+    with _remote_lock:
+        return _remote_saves
+
+
+def _remote_is_latest(number: int) -> bool:
+    with _remote_lock:
+        return number == _remote_saves
+
+
+def _tell_if_latest(number: int, tell: Callable[[], None]) -> bool:
+    """Check that no newer Save has changed the address and tell the worker, as one step (a newer Save's own telling waits
+    for this one to end, and one that came first makes this do nothing)."""
+    with _remote_lock:
+        if number != _remote_saves:
+            return False
+        tell()
+        return True
 
 
 # ---- the words that come out wrong ----------------------------------------------------------------------------------
@@ -781,6 +834,7 @@ class SettingsScreen(QWidget):
             return False
         changes = self._changes()
         if not changes:
+            self._connect_saved_backup()  # an address saved earlier that never got its origin is tried again on any Save
             self.leave.emit("Nothing changed, so nothing was saved.")
             return True
         try:
@@ -796,15 +850,37 @@ class SettingsScreen(QWidget):
             return False
         if "INBOX_REPO" in changes:  # the saved inbox is another one now: a key check out for the old one must not store
             self._inbox_guard.set(changes["INBOX_REPO"])
+        # The folder, the mode and the address as the file holds them now (a hand edit accepted at the replace prompt stays in
+        # the file, so it is the file that says which library this address belongs to, not what the screen opened with).
+        folder, keep_as, saved_address = self._saved_values()
+        elsewhere = self._saved_folder_is_not_the_workers(folder)
         told = dict(changes)  # what the running worker follows from here on: the words and the backup address
-        held_back = bool(told.get("TRANSCRIPTS_REMOTE")) and self._saved_folder_is_not_the_workers(changes)
+        held_back = bool(told.get("TRANSCRIPTS_REMOTE")) and elsewhere
         if held_back:
             # A new address is for the library in the saved folder; the worker still files into another one until the next
             # start, and would send that library's history to a destination chosen for this one (review finding 11, Task 16c).
             # A cleared address only stops sending, so it is always told.
             del told["TRANSCRIPTS_REMOTE"]
-        if self._on_saved is not None and told:
-            self._on_saved(told)
+        # An address for a library in use (a folder has no backup, a held-back one is for the next start, one that is not a
+        # GitHub address cannot be connected) is first made the library's ``origin`` on the background thread. Meanwhile the
+        # worker has no address at all (the old one is taken away in this Save, so no batch can go to it), and is given the new
+        # one when the job ends.
+        connecting = (keep_as != "folder" and not elsewhere and bool(saved_address)
+                      and parse_github_remote(saved_address) is not None)
+        if connecting and "TRANSCRIPTS_REMOTE" in told:
+            told["TRANSCRIPTS_REMOTE"] = ""
+
+        def tell() -> None:
+            if self._on_saved is not None and told:
+                self._on_saved(dict(told))
+
+        if "TRANSCRIPTS_REMOTE" in changes:
+            wanted = _remote_saved(tell)  # this Save's place among the address saves, and the telling, in one step
+        else:
+            wanted = _remote_current()
+            tell()
+        if connecting:
+            self._connect_backup(folder, saved_address, wanted, "TRANSCRIPTS_REMOTE" in changes)
         if "THEME" in changes:
             theme.apply(QApplication.instance(), changes["THEME"].lower())
         later = (" The folder, inbox and expiry date are used the next time Transcriber opens."
@@ -815,12 +891,31 @@ class SettingsScreen(QWidget):
         self.leave.emit("Saved." + later)
         return True
 
-    def _saved_folder_is_not_the_workers(self, changes: dict[str, str]) -> bool:
-        """Whether the transcripts folder as it is saved (this Save's included) is not the one the running worker files into."""
-        # The loader's own function (a path that is not full is read from the working folder; nothing else is expanded), so
-        # the folder compared is the one the next start will use.
-        saved = _resolved(self._home, changes.get("TRANSCRIPTS_PATH")) or self._settings.transcripts
+    def _saved_values(self) -> tuple[Path, str, str]:
+        """The transcripts folder, how it is kept (``folder`` or ``library``) and the backup address as the settings file holds
+        them now. The loader's own rule for the folder (a path that is not full is read from the working folder; nothing else is
+        expanded), so it is the folder the next start will use; a missing line is what the screen opened with. A file that cannot
+        be read gives what is on the screen, which is what was just written."""
+        try:
+            values = _read(self._home / "settings.env")
+        except SettingsError:
+            return (_resolved(self._home, self.transcriptsEdit.text().strip()) or self._settings.transcripts,
+                    self._settings.keep_as, self.backupEdit.text().strip())
+        return (_resolved(self._home, values.get("TRANSCRIPTS_PATH")) or self._settings.transcripts,
+                values.get("KEEP_AS") or self._settings.keep_as, values.get("TRANSCRIPTS_REMOTE", ""))
+
+    def _saved_folder_is_not_the_workers(self, saved: Path) -> bool:
+        """Whether the transcripts folder as it is saved is not the one the running worker files into."""
         return folder_key(saved) != folder_key(self._active_folder)
+
+    def _connect_saved_backup(self) -> None:
+        """A Save that changed nothing: a backup address already saved for the library in use that has no ``origin`` yet (its
+        first check could not tell, or it was saved before Settings connected it) is tried again. The job asks nothing of
+        GitHub when ``origin`` is there already, and tells the worker only when it has added one."""
+        folder, keep_as, address = self._saved_values()
+        if (keep_as != "folder" and not self._saved_folder_is_not_the_workers(folder) and address
+                and parse_github_remote(address) is not None):
+            self._connect_backup(folder, address, _remote_current(), False)
 
     def _back(self) -> None:
         """Back or Cancel: leave at once with nothing changed, or ask when something is unsaved."""
@@ -883,6 +978,41 @@ class SettingsScreen(QWidget):
         super().closeEvent(event)
 
     # ---- the backup address -----------------------------------------------------------------------------------------
+
+    def _connect_backup(self, folder: Path, address: str, wanted: int, changed: bool) -> None:
+        """Make the saved ``address`` the library's ``origin`` (``commit.connect_origin``, the rule first setup's backup step
+        follows too), then tell the worker the address. All of it is one job on the background thread: the folder is looked
+        at, and git and GitHub are asked, only there. ``folder`` is touched only while it is the top of a repository of its own
+        with the marker committed (checked before the network call and again after it, and git is bound to the folder), only
+        when it has no ``origin``, and only once the address is shown private (the check the worker makes before every push).
+        An ``origin`` that is somebody else's is never changed. The worker is told the address at the end, whatever happened,
+        when the address ``changed`` in this Save (so a public address, a different ``origin`` or a git that cannot run reach
+        their own notices), and for an address that did not change only when ``origin`` was added now (so the worker looks
+        again). A newer Save of the address (``wanted`` is out of date) makes the job tell nothing, and take back an ``origin``
+        it added meanwhile, so the newer address's own connection finds none that is not its own."""
+        github, git, on_saved = self._github, self._git, self._on_saved
+        library = dataclasses.replace(self._settings, transcripts=folder, keep_as="library", transcripts_remote=address)
+
+        def ready() -> bool:
+            return folder.is_dir() and repo_problem(library, git) is None and marker_committed(folder, git)
+
+        def job() -> None:
+            announce = changed
+            try:
+                if (_remote_is_latest(wanted) and ready() and origin_state(folder, address, git) == "none"
+                        and backup_privacy(address, github, git, folder) == "private"
+                        and _remote_is_latest(wanted) and ready()):
+                    if connect_origin(folder, address, git) == "added":
+                        announce = True
+                        if not _remote_is_latest(wanted):
+                            withdraw_origin(folder, address, git)
+            except OSError:
+                pass  # git could not be started: the worker meets the missing origin itself, as before
+            finally:
+                if announce and on_saved is not None:
+                    _tell_if_latest(wanted, lambda: on_saved({"TRANSCRIPTS_REMOTE": address}))
+
+        self._submit(job)
 
     def _backup_edited(self) -> None:
         _show(self.backupResult, "")
