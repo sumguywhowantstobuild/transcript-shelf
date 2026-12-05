@@ -19,7 +19,8 @@ LINK = re.compile(r"\]\(([^)\s]+)\)")
 FENCE = re.compile(r"^\s*(```|~~~)")
 # Names the docs may write that are not settings: the maintainer's private marker list, read only by scripts/check.py's
 # private check and tests/test_public_repo.py.
-OTHER_ENVIRONMENT_NAMES: set[str] = {"TRANSCRIPT_SHELF_PRIVATE_MARKERS"}
+# Not settings of the tool: the check script's marker list, and the site workflow's repository variables and secret (TESTING.md).
+OTHER_ENVIRONMENT_NAMES: set[str] = {"TRANSCRIPT_SHELF_PRIVATE_MARKERS", "SITE_DEPLOY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"}
 
 
 def real_test_names() -> set[str]:

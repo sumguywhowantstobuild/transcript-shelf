@@ -5,7 +5,7 @@
     .venv\\Scripts\\python.exe scripts\\check.py --serial     (tests one at a time)
 
 The tests, the secret scan of the whole git history (every branch and tag), the audit of every pinned requirements
-file and the private-marker search of the history run side by side. Each one's output goes to .check-logs\\<name>.log;
+file and of the deploy tool's npm lockfile (site/package-lock.json) and the private-marker search of the history run side by side. Each one's output goes to .check-logs\\<name>.log;
 the screen shows one line per check. The exit code is 0 only when every check ran and passed: a check whose program is
 missing, or whose precondition is not met, counts as a failure (NOT RUN), so a silent skip cannot pass.
 CI runs the same kinds of check in its own jobs (pip-audit there, OSV-Scanner here), so the two audits may not always
@@ -87,6 +87,8 @@ def default_checks(root: Path, python: str, workers: str | None,
     # The engine's pins sit inside the package, so the installed app carries them; they are audited like the rest.
     pin_files = sorted(root.glob("requirements*.txt")) + sorted(
         (root / "src" / "transcript_shelf" / "engine").glob("requirements*.txt"))
+    # The deploy tool's npm packages (site/package-lock.json, hashes and all) are audited too; OSV-Scanner reads that file natively.
+    pin_files += sorted((root / "site").glob("package-lock.json"))
     for pins in pin_files:
         deps += ["-L", str(pins)]
     return [

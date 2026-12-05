@@ -80,6 +80,35 @@ never skipped) when it is missing:
 `test_axe_finds_no_violation_on_any_page_at_either_size_in_either_theme` prints one line per page, size and theme with axe's
 violations, incomplete (needs a person's eye) and skipped (did not apply) counts; run it with `-rP` to see them.
 
+### Putting the page online
+
+`.github/workflows/site.yml` builds the page from `main` and uploads it to Cloudflare Pages (the project
+`transcript-shelf-site`). It runs on a push to `main` that changes `site/` or `scripts/site_build.py`, and when started by hand
+on `main`. Three jobs: the page tests (and the workflow checks) on that commit; the build, which runs `scripts/site_build.py`
+(the one verified download and both attestation checks) with no Cloudflare secret and hands the finished folder on; and the upload,
+which installs the locked `wrangler` from `site/package.json` and `site/package-lock.json` without running any install script, and
+deploys that folder unchanged. Only the last step of the upload job holds the Cloudflare token; it is the secret
+`CLOUDFLARE_API_TOKEN` of the repository's `site` environment (deployment rule: `main` only; with an approval on each run), with the
+account number in the repository variable `CLOUDFLARE_ACCOUNT_ID`.
+
+A run is for the commit it started on, and the build refuses (before it builds anything) unless that commit is still the head of
+`main`, so re-running an old Site run fails on purpose: it would rebuild that commit's `release.json`, which may name a release
+withdrawn since. Start a new run by hand on `main` instead. The built folder is kept seven days, so an approval can come late; one
+that comes after that needs a new run too.
+
+The upload does nothing until the repository variable `SITE_DEPLOY` is `on` (the tests and the build still run, and the upload job
+shows as skipped). To turn it on: Settings, Secrets and variables, Actions, Variables, add `SITE_DEPLOY` with the value `on`, then
+start the workflow by hand on `main` (Actions, Site, Run workflow) to deploy what `main` holds now. To turn it off, delete the
+variable or change it to anything else: every upload stops from the next run. Updating `wrangler` is a reviewed change to the two
+`site/package*.json` files (an exact version, at least two weeks old, with `npm install --ignore-scripts --package-lock-only` in
+`site/`); `test_wrangler_is_pinned_exactly_in_the_lockfile` checks the pin and every package's hash. While wrangler is below 4.171.0, an
+override holds its `ws` at 8.23.0 (a fix for GHSA-37g9-w4hg-h9qr) and that test requires it; it must be removed when wrangler moves
+past 4.171.0. The lockfile is audited by `scripts/check.py` (OSV-Scanner) and by CI's dependency audit job (`npm audit`).
+The workflow's rules are `test_deploy_runs_only_from_main_in_the_site_environment`, `test_deploy_is_off_until_activated`,
+`test_deploy_waits_for_the_site_tests`, `test_the_build_job_holds_no_token_and_the_upload_job_runs_only_the_pinned_upload`,
+`test_only_the_upload_step_sees_the_token`, `test_deploy_job_permissions_are_read_only` and
+`test_deploy_verifies_the_installer_attestation`, all in `tests/test_workflows.py`.
+
 ## What they cover
 
 The table maps each thing a person comes to do (the numbered tasks in `docs/PRD.md`, and the later amendments) to

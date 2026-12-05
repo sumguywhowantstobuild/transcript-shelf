@@ -1,10 +1,15 @@
-"""Release plan Task 3: what the workflow files say. The release workflow decides what strangers download, so each rule that
-protects it is read from the YAML itself (as the parser sees it, so a comment cannot satisfy a check) and each check counts
-what it looked at. The guard's own behaviour is in test_release_guard.py; the first live run of these files is Task 15."""
+"""Release plan Task 3 and Task 8: what the workflow files say. The release workflow decides what strangers download and the
+site workflow holds a token that can change the live page, so each rule that protects them is read from the YAML itself (as the
+parser sees it, so a comment cannot satisfy a check) and each check counts what it looked at. The guard's own behaviour is in
+test_release_guard.py; the first live run of these files is Task 15."""
 
+import copy
 import importlib.util
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 from functools import cache
 from pathlib import Path
@@ -17,6 +22,8 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 CI = WORKFLOWS / "ci.yml"
 BUILD = WORKFLOWS / "build-installer.yml"
 RELEASE = WORKFLOWS / "release.yml"
+SITE_WORKFLOW = WORKFLOWS / "site.yml"
+SITE_FOLDER = ROOT / "site"
 GUARD_PATH = "scripts/release_guard.py"
 REUSABLE = "./.github/workflows/build-installer.yml"
 
@@ -69,7 +76,7 @@ def step_index(job: dict, fragment: str, field: str = "name") -> int:
 
 def all_workflows() -> list[Path]:
     found = sorted(WORKFLOWS.glob("*.yml"))
-    assert {path.name for path in found} >= {"ci.yml", "build-installer.yml", "release.yml"}
+    assert {path.name for path in found} >= {"ci.yml", "build-installer.yml", "release.yml", "site.yml"}
     return found
 
 
@@ -157,8 +164,9 @@ def test_jobs_hold_only_their_own_permissions():
 
 # Actions used in this repository whose token input defaults to the job's token (read from each action.yml at the pinned commit,
 # 2026-12-05): they receive the job's token without a line in the workflow saying so. download-artifact's `github-token` has no
-# default, and upload-artifact has no token input.
-DEFAULT_TOKEN_ACTIONS = {"actions/checkout", "actions/setup-python", "actions/attest"}
+# default, and upload-artifact has no token input. setup-node's `token` defaults to `github.token` too (site.yml's upload job, where
+# it gets only the read-only job token, before the Cloudflare step); no release job uses it, so the two release checks are unchanged.
+DEFAULT_TOKEN_ACTIONS = {"actions/checkout", "actions/setup-python", "actions/attest", "actions/setup-node"}
 TOKEN_INPUTS = {"token", "github-token"}
 
 
@@ -189,6 +197,8 @@ def test_no_action_step_in_attest_or_draft_receives_the_job_token_except_the_two
     pinned = "@" + "0" * 40
     with_python = {"steps": [{"name": "Python", "uses": "actions/setup-python" + pinned}]}
     assert receivers(with_python, set()) == ["Python (actions/setup-python)"]
+    with_node = {"steps": [{"name": "Node", "uses": "actions/setup-node" + pinned}]}
+    assert receivers(with_node, set()) == ["Node (actions/setup-node)"]  # the list knows every token-receiving action in use
     explicit = {"steps": [{"name": "Fetch", "uses": "actions/download-artifact" + pinned, "with": {"github-token": "${{ github.token }}"}}]}
     assert receivers(explicit, set()) == ["Fetch (actions/download-artifact)"]
     third = {"steps": [{"name": "Extra", "id": "third", "uses": "actions/attest" + pinned}]}
@@ -206,8 +216,9 @@ def test_attest_and_draft_run_in_the_release_environment():
     jobs = jobs_of(RELEASE)
     assert jobs["attest"]["environment"] == "release" and jobs["draft"]["environment"] == "release"
     others = [(path.name, name) for path in all_workflows() for name, job in load(path)["jobs"].items()
-              if "environment" in job and not (path == RELEASE and name in ("attest", "draft"))]
-    assert others == []  # the environment's approval and branch rule guard exactly the two jobs that sign and publish
+              if "environment" in job and not (path == RELEASE and name in ("attest", "draft"))
+              and not (path == SITE_WORKFLOW and name == "upload")]
+    assert others == []  # the release environment guards exactly the two jobs that sign and publish; `site` the one upload (below)
     assert "environment" not in jobs["authorize"] and "environment" not in jobs["inspect"] and "environment" not in jobs["build"]
     # Nothing is made public: the draft is a draft and a pre-release, and no step publishes.
     text = RELEASE.read_text(encoding="utf-8")
@@ -261,6 +272,9 @@ def test_every_action_is_pinned_by_sha():
     assert pins["actions/attest"] == {"1e69f48acb82d1966a394da916b4c1698aa569d6"}  # v4.2.2, the latest on 2026-12-05
     assert pins["actions/download-artifact"] == {"9000827ccba6bdab643e8b6fd33ac0654aef8333"}  # v8.0.2
     assert "# v4.2.2" in RELEASE.read_text(encoding="utf-8") and "# v8.0.2" in RELEASE.read_text(encoding="utf-8")
+    # The site workflow's one new action: setup-node v7.1.0 (released 2026-10-08, past the two-week rule; v7.2.0 came out 2026-12-02).
+    assert pins["actions/setup-node"] == {"949feb2413d6458794dcd2491c4babbbce0c15c1"}
+    assert "# v7.1.0" in SITE_WORKFLOW.read_text(encoding="utf-8")
     # The check fires: a tag, a branch, a short hash, a missing version comment and a local path with a ref are all refused.
     for line in ("      - uses: actions/checkout@v7", "      - uses: actions/checkout@main", "      - uses: actions/checkout@3d3c42e # v7",
                  "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "    uses: ./.github/workflows/x.yml@main",
@@ -281,13 +295,14 @@ def evaluate(expression: str, **context) -> object:
     if text.startswith("${{") and text.endswith("}}"):
         text = text[3:-2].strip()
     names = {"github.event_name": "event_name", "github.ref": "ref", "github.base_ref": "base_ref", "github.run_id": "run_id",
-             "github.workflow": "workflow"}
+             "github.workflow": "workflow", "vars.SITE_DEPLOY": "site_deploy"}
     python = re.sub(r"startsWith\(\s*github\.ref\s*,\s*('[^']*')\s*\)", r"ref.startswith(\1)", text)
     for source, name in names.items():
         python = python.replace(source, name)
     python = python.replace("&&", " and ").replace("||", " or ").replace("!", " not ").replace(" not =", " !=")
     assert re.fullmatch(r"[\w\s.'()=!/,-]+", python), python
-    return eval(python, {"__builtins__": {}}, {"event_name": "", "ref": "", "base_ref": "", "run_id": "0", "workflow": "CI", **context})  # noqa: S307
+    return eval(python, {"__builtins__": {}}, {"event_name": "", "ref": "", "base_ref": "", "run_id": "0", "workflow": "CI",
+                                                           "site_deploy": "", **context})  # noqa: S307
 
 
 def interpolate(template: str, **context) -> str:
@@ -540,3 +555,558 @@ def test_the_release_workflow_runs_the_pieces_in_the_order_the_plan_names():
     assert "bundles" not in json.dumps(draft).lower()  # the installer and its sidecar are the draft's two files
     attest = jobs["attest"]
     assert [s["uses"].split("@")[0] for s in steps_of(attest) if "uses" in s].count("actions/attest") == 2
+
+
+# ---- Task 8: the site workflow. The token that can change the live page is in one step of one job, on main, after the checks -------------
+#
+# Each rule is a function that returns what is wrong with a parsed workflow. A test shows it returns nothing for the real file and
+# something for each planted fault (so a check that stopped looking would fail the test, not pass it).
+
+MAIN_REF = "refs/heads/main"
+OTHER_REFS = ("refs/heads/feature", "refs/heads/mainline", "refs/tags/v0.2.0", "refs/pull/4/merge", "")
+DEPLOY_COMMAND = 'npx --no-install wrangler pages deploy "$SITE_DIR" --project-name transcript-shelf-site --branch main'
+BUILD_COMMAND = "python3 scripts/site_build.py"
+ARTIFACT = "site-build"
+ARTIFACT_FOLDER = "${{ runner.temp }}/site-files"
+STATUS_FUNCTIONS = ("always()", "failure()", "cancelled()", "success()")
+HEAD_CHECK_NAME = "Refuse unless this run's commit is still the head of main"
+HEAD_CHECK_ENV = {"GH_TOKEN": "${{ github.token }}", "RUN_SHA": "${{ github.sha }}", "REPOSITORY": "${{ github.repository }}"}
+
+
+def site() -> dict:
+    return load(SITE_WORKFLOW)
+
+
+def planted(workflow: dict, faults: dict, check) -> int:
+    """Each fault is applied to its own copy of the workflow and ``check`` must report something for it; returns how many did."""
+    found = 0
+    for label, change in faults.items():
+        broken = copy.deepcopy(workflow)
+        change(broken)
+        assert check(broken), f"the check did not notice: {label}"
+        found += 1
+    assert found == len(faults) and found > 0
+    return found
+
+
+def when(job: dict, **context) -> bool:
+    """Whether a job runs for a context (a job with no condition runs)."""
+    return bool(evaluate(job["if"], **context)) if "if" in job else True
+
+
+def main_only_problems(workflow: dict) -> list[str]:
+    found = []
+    on = triggers(workflow)
+    if set(on) != {"push", "workflow_dispatch"}:
+        found.append(f"the triggers are {sorted(on)}")
+    if on.get("push") != {"branches": ["main"], "paths": ["site/**", "scripts/site_build.py"]}:
+        found.append("the push trigger is not main with the two paths")
+    if on.get("workflow_dispatch") is not None:
+        found.append("a start by hand takes inputs: text typed by a person would reach the workflow")
+    jobs = workflow["jobs"]
+    for name, job in jobs.items():
+        if when(job, ref=MAIN_REF, site_deploy="on") is not True:
+            found.append(f"{name} does not run on main")
+        for ref in OTHER_REFS:
+            if when(job, ref=ref, site_deploy="on"):
+                found.append(f"{name} runs on {ref!r}")
+    for name, job in jobs.items():
+        if (job.get("environment") == "site") != (name == "upload") or ("environment" in job and job["environment"] != "site"):
+            found.append(f"the environment of {name} is {job.get('environment')!r}")
+    return found
+
+
+def test_deploy_runs_only_from_main_in_the_site_environment():
+    workflow = site()
+    assert main_only_problems(workflow) == []
+    assert list(workflow["jobs"]) == ["site-tests", "build", "upload"]
+    text = SITE_WORKFLOW.read_text(encoding="utf-8")
+    # No event text and no input reaches the workflow; the one start by hand has no input to type.
+    for fragment in ("github.event", "inputs.", "github.head_ref", "github.ref_name", "pull_request", "workflow_run", "schedule"):
+        assert fragment not in text, fragment
+    assert workflow["concurrency"] == {"group": "site-deploy", "cancel-in-progress": False}  # one deploy at a time, none cancelled half-way
+    assert planted(workflow, {
+        "a pull request trigger": lambda w: triggers(w).update({"pull_request": None}),
+        "a push to other branches": lambda w: triggers(w)["push"].update({"branches": ["main", "dev"]}),
+        "other paths": lambda w: triggers(w)["push"].update({"paths": ["**"]}),
+        "a start by hand with an input": lambda w: triggers(w).update({"workflow_dispatch": {"inputs": {"x": {}}}}),
+        "no ref condition on the upload": lambda w: w["jobs"]["upload"].update({"if": "vars.SITE_DEPLOY == 'on'"}),
+        "no condition on the build": lambda w: w["jobs"]["build"].pop("if"),
+        "a prefix match on the ref": lambda w: w["jobs"]["site-tests"].update({"if": "startsWith(github.ref, 'refs/heads/main')"}),
+        "no environment on the upload": lambda w: w["jobs"]["upload"].pop("environment"),
+        "another environment on the upload": lambda w: w["jobs"]["upload"].update({"environment": "release"}),
+        "the environment on the build": lambda w: w["jobs"]["build"].update({"environment": "site"}),
+    }, main_only_problems) == 10
+
+
+def off_problems(workflow: dict) -> list[str]:
+    found = []
+    condition = workflow["jobs"]["upload"].get("if", "")
+    if not condition:
+        return ["the upload has no condition"]
+    if any(status in condition for status in STATUS_FUNCTIONS):
+        return ["the condition names a status function, so a failed check could be skipped past"]
+    # GitHub compares strings without regard to case, so only the exact words matter here.
+    for value, expected in (("on", True), ("", False), ("off", False), ("true", False), ("1", False), ("on ", False), ("yes", False)):
+        if bool(evaluate(condition, ref=MAIN_REF, site_deploy=value)) is not expected:
+            found.append(f"SITE_DEPLOY {value!r} gives {not expected}")
+    others = {name: job for name, job in workflow["jobs"].items() if name != "upload"}
+    if count_in(others, "SITE_DEPLOY"):
+        found.append("another job reads SITE_DEPLOY")
+    return found
+
+
+def test_deploy_is_off_until_activated():
+    workflow = site()
+    assert off_problems(workflow) == []
+    # With the variable missing (today), off or anything else, the upload job does not run; with `on` on main it does.
+    upload = workflow["jobs"]["upload"]
+    assert when(upload, ref=MAIN_REF, site_deploy="") is False and when(upload, ref=MAIN_REF, site_deploy="on") is True
+    assert planted(workflow, {
+        "no condition": lambda w: w["jobs"]["upload"].pop("if"),
+        "the wrong word": lambda w: w["jobs"]["upload"].update({"if": "github.ref == 'refs/heads/main' && vars.SITE_DEPLOY == 'off'"}),
+        "an or instead of an and": lambda w: w["jobs"]["upload"].update({"if": "github.ref == 'refs/heads/main' || vars.SITE_DEPLOY == 'on'"}),
+        "always() in front": lambda w: w["jobs"]["upload"].update({"if": "always() && github.ref == 'refs/heads/main' && vars.SITE_DEPLOY == 'on'"}),
+        "the build reads the variable too": lambda w: w["jobs"]["build"].update({"if": "vars.SITE_DEPLOY == 'on'"}),
+    }, off_problems) == 5
+
+
+def waits_problems(workflow: dict) -> list[str]:
+    found = []
+    jobs = workflow["jobs"]
+    if needs(jobs["upload"]) != {"site-tests", "build"}:
+        found.append(f"the upload needs {sorted(needs(jobs['upload']))}")
+    tests = jobs["site-tests"]
+    pytest_runs = [text.strip() for text in run_texts(tests) if "pytest" in text]
+    if pytest_runs != ["python -m pytest -q tests/test_site.py tests/test_workflows.py"]:
+        found.append(f"the site tests run as {pytest_runs}")
+    if tests["runs-on"] != "windows-2025":
+        found.append("the page's browser tests run somewhere other than the runner CI runs them on")
+    for name, job in jobs.items():
+        if job.get("continue-on-error") or any(step.get("continue-on-error") for step in steps_of(job)):
+            found.append(f"{name} lets a failure pass")
+        if any(status in job.get("if", "") for status in STATUS_FUNCTIONS):
+            found.append(f"{name} names a status function")
+        # Each job takes the run's own commit: the tests, the build and the upload are about the same files.
+        for step in steps_of(job):
+            if step.get("uses", "").startswith("actions/checkout@") and "ref" in step.get("with", {}):
+                found.append(f"{name} checks out a named ref")
+        if not [s for s in steps_of(job) if s.get("uses", "").startswith("actions/checkout@")]:
+            found.append(f"{name} has no checkout")
+    return found
+
+
+def test_deploy_waits_for_the_site_tests():
+    workflow = site()
+    assert waits_problems(workflow) == []
+    # The tests are the ones CI runs, on the same commit (they check this workflow too), and the upload cannot start without them.
+    assert planted(workflow, {
+        "the upload does not wait for the tests": lambda w: w["jobs"]["upload"].update({"needs": ["build"]}),
+        "the upload does not wait for the build": lambda w: w["jobs"]["upload"].update({"needs": "site-tests"}),
+        "the page tests are left out": lambda w: w["jobs"]["site-tests"]["steps"][-1].update({"run": "python -m pytest -q tests/test_workflows.py"}),
+        "a test is deselected": lambda w: w["jobs"]["site-tests"]["steps"][-1].update({"run": "python -m pytest -q tests/test_site.py tests/test_workflows.py -k not_edge"}),
+        "the tests may fail": lambda w: w["jobs"]["site-tests"]["steps"][-1].update({"continue-on-error": True}),
+        "the tests on Linux": lambda w: w["jobs"]["site-tests"].update({"runs-on": "ubuntu-24.04"}),
+        "the build job may fail": lambda w: w["jobs"]["build"].update({"continue-on-error": True}),
+        "the tests are skipped on a failure": lambda w: w["jobs"]["upload"].update({"if": "always() && vars.SITE_DEPLOY == 'on'"}),
+        "another commit is checked out": lambda w: w["jobs"]["build"]["steps"][0]["with"].update({"ref": "main"}),
+    }, waits_problems) == 9
+
+
+def upload_problems(workflow: dict) -> list[str]:
+    found = []
+    jobs = workflow["jobs"]
+    # The build job: no token of Cloudflare's, no Node, no environment; it checks out, builds and hands the folder on.
+    build = jobs["build"]
+    build_steps = steps_of(build)
+    if "environment" in build or re.search(r"secrets\.|vars\.|npm|node|wrangler|cloudflare", json.dumps(build), re.IGNORECASE):
+        found.append("the build job holds a secret, a variable, Node or an environment")
+    if len(build_steps) != 4:
+        found.append(f"the build job has {len(build_steps)} steps, expected 4")
+    else:
+        first, head, second, third = build_steps
+        if not first.get("uses", "").startswith("actions/checkout@") or first.get("with") != {"persist-credentials": False}:
+            found.append("the build checkout is not the plain one without credentials")
+        if head.get("env") != HEAD_CHECK_ENV or head.get("name") != HEAD_CHECK_NAME:
+            found.append("the second build step is not the check that this commit is main's head")
+        if second.get("run", "").strip() != BUILD_COMMAND or second.get("env") != {"GITHUB_TOKEN": "${{ github.token }}"}:
+            found.append("the build step is not site_build.py with only the read-only token")
+        # Seven days: an approval can come days after the push, and the upload job needs the artifact when it is given.
+        if not third.get("uses", "").startswith("actions/upload-artifact@") or third.get("with") != {
+                "name": ARTIFACT, "path": "build/site", "if-no-files-found": "error", "retention-days": 7}:
+            found.append("the folder is not handed on as the one named artifact, kept seven days")
+    # The upload job: two files of the checkout, a locked install without scripts, the artifact, one deploy step.
+    steps = steps_of(jobs["upload"])
+    if len(steps) != 5:
+        return found + [f"the upload job has {len(steps)} steps, expected 5"]
+    checkout, node, install, fetch, deploy = steps
+    if not checkout.get("uses", "").startswith("actions/checkout@") or set(checkout.get("with", {})) != {
+            "sparse-checkout", "sparse-checkout-cone-mode", "persist-credentials"}:
+        found.append("the checkout is not a sparse one without credentials")
+    else:
+        if str(checkout["with"]["sparse-checkout"]).split() != ["site/package.json", "site/package-lock.json"]:
+            found.append("the checkout takes more or less than the two files")
+        if checkout["with"]["sparse-checkout-cone-mode"] is not False or checkout["with"]["persist-credentials"] is not False:
+            found.append("the checkout is in cone mode, or keeps credentials")
+    if not node.get("uses", "").startswith("actions/setup-node@") or node.get("with") != {"node-version": "24", "package-manager-cache": False}:
+        found.append("Node is not the fixed major without a cache")
+    if install.get("run", "").strip() != "npm ci --ignore-scripts" or install.get("working-directory") != "site" or "env" in install:
+        found.append("the install is not `npm ci --ignore-scripts` in site/ with no environment")
+    if not fetch.get("uses", "").startswith("actions/download-artifact@") or fetch.get("with") != {"name": ARTIFACT, "path": ARTIFACT_FOLDER}:
+        found.append("the build's artifact is not downloaded by name into its own folder")
+    if deploy.get("run", "").strip() != DEPLOY_COMMAND or deploy.get("working-directory") != "site" or deploy.get("env", {}).get("SITE_DIR") != ARTIFACT_FOLDER:
+        found.append("the deploy step is not exactly the locked local wrangler on the downloaded folder")
+    # Nothing in the upload job builds, runs the repository's code or fetches a tool: the only run lines are the install and the deploy.
+    if [text.strip() for text in run_texts(jobs["upload"])] != ["npm ci --ignore-scripts", DEPLOY_COMMAND]:
+        found.append("the upload job runs something else")
+    if "site_build" in json.dumps(jobs["upload"]) or "python" in json.dumps(jobs["upload"]):
+        found.append("the upload job rebuilds")
+    return found
+
+
+def test_the_build_job_holds_no_token_and_the_upload_job_runs_only_the_pinned_upload():
+    workflow = site()
+    assert upload_problems(workflow) == []
+    assert planted(workflow, {
+        "the Cloudflare token in the build job": lambda w: w["jobs"]["build"]["steps"][2]["env"].update({"CLOUDFLARE_API_TOKEN": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}),
+        "an environment on the build job": lambda w: w["jobs"]["build"].update({"environment": "site"}),
+        "the build job runs npm": lambda w: w["jobs"]["build"]["steps"].insert(1, {"run": "npm ci"}),
+        "a full checkout in the upload job": lambda w: w["jobs"]["upload"]["steps"][0]["with"].pop("sparse-checkout"),
+        "a third file in the sparse checkout": lambda w: w["jobs"]["upload"]["steps"][0]["with"].update({"sparse-checkout": "site/package.json\nsite/package-lock.json\nscripts/\n"}),
+        "credentials kept by the checkout": lambda w: w["jobs"]["upload"]["steps"][0]["with"].update({"persist-credentials": True}),
+        "an install that runs scripts": lambda w: w["jobs"]["upload"]["steps"][2].update({"run": "npm ci"}),
+        "an install by version range": lambda w: w["jobs"]["upload"]["steps"][2].update({"run": "npm install --ignore-scripts"}),
+        "an install that sees the token": lambda w: w["jobs"]["upload"]["steps"][2].update({"env": {"CLOUDFLARE_API_TOKEN": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}}),
+        "no artifact download": lambda w: w["jobs"]["upload"]["steps"].pop(3),
+        "another artifact": lambda w: w["jobs"]["upload"]["steps"][3]["with"].update({"name": "other"}),
+        "npx that may download wrangler": lambda w: w["jobs"]["upload"]["steps"][4].update({"run": DEPLOY_COMMAND.replace(" --no-install", "")}),
+        "another project": lambda w: w["jobs"]["upload"]["steps"][4].update({"run": DEPLOY_COMMAND.replace("transcript-shelf-site", "other")}),
+        "another folder deployed": lambda w: w["jobs"]["upload"]["steps"][4]["env"].update({"SITE_DIR": "site"}),
+        "a rebuild in the upload job": lambda w: w["jobs"]["upload"]["steps"].insert(3, {"run": BUILD_COMMAND}),
+        "a build output of another folder": lambda w: w["jobs"]["build"]["steps"][3]["with"].update({"path": "site"}),
+        "the artifact kept one day": lambda w: w["jobs"]["build"]["steps"][3]["with"].update({"retention-days": 1}),
+        "no check that the commit is main's head": lambda w: w["jobs"]["build"]["steps"].pop(1),
+        "the head check without the run's commit": lambda w: w["jobs"]["build"]["steps"][1]["env"].pop("RUN_SHA"),
+    }, upload_problems) == 19
+
+
+def token_problems(workflow: dict) -> list[str]:
+    found = []
+    text = json.dumps(workflow)
+    jobs = workflow["jobs"]
+    if text.count("secrets.") != 1 or text.count("secrets.CLOUDFLARE_API_TOKEN") != 1 or text.count("vars.CLOUDFLARE_ACCOUNT_ID") != 1:
+        found.append("the token or the account number is not written exactly once")
+    if "inherit" in text or "secrets[" in text or "toJSON(secrets" in text or "toJson(secrets" in text:
+        found.append("the secrets are handed on as a whole")
+    if "env" in workflow or "env" in jobs["upload"] or "env" in jobs["build"] or "secrets" in json.dumps(jobs["site-tests"].get("env", {})):
+        found.append("an environment is set for the whole workflow or for a whole job that could hold the token, so every step would see it")
+    holders = [(name, i) for name, job in jobs.items() for i, step in enumerate(steps_of(job)) if "secrets." in json.dumps(step)]
+    last = len(steps_of(jobs["upload"])) - 1
+    if holders != [("upload", last)]:
+        found.append(f"the token is in {holders}, expected only the last step of the upload job")
+    step = steps_of(jobs["upload"])[last]
+    env = step.get("env", {})
+    if env.get("CLOUDFLARE_API_TOKEN") != "${{ secrets.CLOUDFLARE_API_TOKEN }}" or env.get("CLOUDFLARE_ACCOUNT_ID") != "${{ vars.CLOUDFLARE_ACCOUNT_ID }}":
+        found.append("the deploy step does not name the token and the account")
+    if set(env) - {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "SITE_DIR", "WRANGLER_SEND_METRICS"}:
+        found.append(f"the deploy step has other environment: {sorted(set(env))}")
+    if "run" not in step or step["run"].strip() != DEPLOY_COMMAND:
+        found.append("the step that sees the token is not the one deploy command")
+    # No other step even names the account or token, and none can leave a variable or path for the next step.
+    for name, job in jobs.items():
+        for i, other in enumerate(steps_of(job)):
+            if (name, i) != ("upload", last) and re.search(r"cloudflare|wrangler", json.dumps(other), re.IGNORECASE):
+                found.append(f"{name} step {i} names Cloudflare or wrangler")
+        for text_run in run_texts(job):
+            if re.search(r"GITHUB_ENV|GITHUB_PATH|GITHUB_OUTPUT|GITHUB_STATE", text_run):
+                found.append(f"{name} writes a file the next step reads")
+    return found
+
+
+def test_only_the_upload_step_sees_the_token():
+    workflow = site()
+    assert token_problems(workflow) == []
+    # The token and the account number are in the file once each; the last step of the only job that has the environment.
+    assert planted(workflow, {
+        "the token in the install step": lambda w: w["jobs"]["upload"]["steps"][2].update({"env": {"T": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}}),
+        "the token for the whole job": lambda w: w["jobs"]["upload"].update({"env": {"CLOUDFLARE_API_TOKEN": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}}),
+        "the token for the whole workflow": lambda w: w.update({"env": {"CLOUDFLARE_API_TOKEN": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}}),
+        "the token in the build job": lambda w: w["jobs"]["build"]["steps"][2]["env"].update({"CLOUDFLARE_API_TOKEN": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}),
+        "a step after the deploy": lambda w: w["jobs"]["upload"]["steps"].append({"run": "echo done"}),
+        "all secrets handed on": lambda w: w["jobs"]["upload"]["steps"][4]["env"].update({"ALL": "${{ toJSON(secrets) }}"}),
+        "a second use of the token": lambda w: w["jobs"]["upload"]["steps"][2].update({"run": "echo ${{ secrets.CLOUDFLARE_API_TOKEN }}"}),
+        "a step that writes the next step's environment": lambda w: w["jobs"]["upload"]["steps"][2].update({"run": 'echo "X=1" >> "$GITHUB_ENV"'}),
+        "the account number left out": lambda w: w["jobs"]["upload"]["steps"][4]["env"].pop("CLOUDFLARE_ACCOUNT_ID"),
+        "extra environment in the deploy step": lambda w: w["jobs"]["upload"]["steps"][4]["env"].update({"NODE_OPTIONS": "--require ./x.js"}),
+    }, token_problems) == 10
+
+
+def permission_problems(workflow: dict) -> list[str]:
+    found = []
+    if workflow.get("permissions") != {}:
+        found.append("the top level grants something, or nothing is said")
+    expected = {"site-tests": {"contents": "read"}, "build": {"contents": "read", "attestations": "read"}, "upload": {"contents": "read"}}
+    got = {name: job.get("permissions") for name, job in workflow["jobs"].items()}
+    if got != expected:
+        found.append(f"the jobs' permissions are {got}")
+    if re.search(r"write|id-token|admin", json.dumps(workflow["jobs"]) + json.dumps(workflow.get("permissions"))):
+        found.append("something is writable")
+    return found
+
+
+def test_deploy_job_permissions_are_read_only():
+    workflow = site()
+    assert permission_problems(workflow) == []
+    assert planted(workflow, {
+        "no top-level permissions": lambda w: w.pop("permissions"),
+        "a top-level grant": lambda w: w.update({"permissions": {"contents": "read"}}),
+        "a job with no permissions of its own": lambda w: w["jobs"]["build"].pop("permissions"),
+        "a write on the upload": lambda w: w["jobs"]["upload"]["permissions"].update({"contents": "write"}),
+        "an identity token on the upload": lambda w: w["jobs"]["upload"]["permissions"].update({"id-token": "write"}),
+        "a pull request write": lambda w: w["jobs"]["site-tests"]["permissions"].update({"pull-requests": "write"}),
+        "a missing read on the build": lambda w: w["jobs"]["build"]["permissions"].pop("attestations"),
+    }, permission_problems) == 7
+
+
+NPM_AUDIT = "npm audit --package-lock-only --audit-level=high"
+
+
+def npm_audit_problems(workflow: dict) -> list[str]:
+    """CI's dependency audit job also audits the deploy tool's npm lockfile (nothing else audited it): one step, in site/, reading
+    only the lockfile, failing on a high finding, after the checkout, with no secret and no new action."""
+    job = workflow["jobs"]["deps"]
+    steps = steps_of(job)
+    found = []
+    audits = [i for i, step in enumerate(steps) if "npm" in step.get("run", "")]
+    if len(audits) != 1:
+        return [f"{len(audits)} steps run npm, expected 1"]
+    step = steps[audits[0]]
+    if step["run"].strip() != NPM_AUDIT or step.get("working-directory") != "site":
+        found.append("the step is not the lockfile-only audit at high, in site/")
+    if "env" in step or "if" in step or step.get("continue-on-error") or "secrets." in json.dumps(step):
+        found.append("the step has an environment, a condition, or lets a finding pass")
+    if not steps[0].get("uses", "").startswith("actions/checkout@") or audits[0] < 1:
+        found.append("the audit does not come after the checkout")
+    if job.get("continue-on-error") or "permissions" in job or workflow["permissions"] != {"contents": "read"}:
+        found.append("the job's permissions are not the workflow's read-only ones")
+    if "gate" in workflow["jobs"] and "deps" not in needs(workflow["jobs"]["gate"]):
+        found.append("the gate does not wait for the dependency audit")
+    return found
+
+
+def test_ci_audits_the_deploy_tools_npm_packages():
+    workflow = load(CI)
+    assert npm_audit_problems(workflow) == []
+    assert planted(workflow, {
+        "no npm audit step": lambda w: w["jobs"]["deps"]["steps"].pop(),
+        "an audit that reads node_modules": lambda w: w["jobs"]["deps"]["steps"][-1].update({"run": "npm audit --audit-level=high"}),
+        "an audit that passes a high finding": lambda w: w["jobs"]["deps"]["steps"][-1].update({"run": "npm audit --package-lock-only --audit-level=critical"}),
+        "an audit in the wrong folder": lambda w: w["jobs"]["deps"]["steps"][-1].pop("working-directory"),
+        "an audit that may fail": lambda w: w["jobs"]["deps"]["steps"][-1].update({"continue-on-error": True}),
+        "write rights for the job": lambda w: w["jobs"]["deps"].update({"permissions": {"contents": "write"}}),
+        "the gate not waiting for it": lambda w: w["jobs"]["gate"].update({"needs": ["scan", "tests"]}),
+    }, npm_audit_problems) == 7
+
+
+def test_the_site_workflow_uses_only_actions_pinned_like_the_others():
+    """The same commit hash for the same action in every workflow (the pin test above says one version each), and no action but
+    the five the site workflow needs."""
+    pins: dict[str, set[str]] = {}
+    for path in all_workflows():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            found = USES.match(line)
+            if found and "@" in found["what"]:
+                action, sha = found["what"].split("@")
+                pins.setdefault((path.name == "site.yml", action), set()).add(sha)
+    in_site = {action: shas for (is_site, action), shas in pins.items() if is_site}
+    elsewhere = {action: shas for (is_site, action), shas in pins.items() if not is_site}
+    assert set(in_site) == {"actions/checkout", "actions/setup-python", "actions/setup-node", "actions/upload-artifact",
+                            "actions/download-artifact"}
+    for action, shas in in_site.items():
+        if action in elsewhere:
+            assert shas == elsewhere[action], action
+    assert unpinned(SITE_WORKFLOW.read_text(encoding="utf-8")) == []
+
+
+def attestation_problems(workflow: dict) -> list[str]:
+    found = []
+    build = workflow["jobs"]["build"]
+    steps = steps_of(build)
+    runs = [i for i, step in enumerate(steps) if step.get("run", "").strip() == BUILD_COMMAND]
+    uploads = [i for i, step in enumerate(steps) if step.get("uses", "").startswith("actions/upload-artifact@")]
+    if len(runs) != 1 or len(uploads) != 1 or not runs[0] < uploads[0]:
+        return ["the build does not run site_build.py once, before it hands the folder on"]
+    if steps[runs[0]].get("env", {}).get("GITHUB_TOKEN") != "${{ github.token }}":
+        found.append("site_build.py gets no token, so it cannot download the release or verify its attestations")
+    for step in steps:
+        # (the head check's own script has `||` and `;` in its condition; its behaviour is run in the test of that step)
+        text = "" if step.get("name") == HEAD_CHECK_NAME else step.get("run", "")
+        if "if" in step or step.get("continue-on-error") or re.search(r"\|\||[;|&]|set \+e", text):
+            found.append(f"a step can pass past a failure: {step.get('name', step.get('run', step.get('uses')))}")
+    if "build" not in needs(workflow["jobs"]["upload"]):
+        found.append("the upload does not wait for the build")
+    if build.get("continue-on-error") or "if" in steps[uploads[0]]:
+        found.append("the build can fail and still hand a folder on")
+    return found
+
+
+def test_deploy_verifies_the_installer_attestation(tmp_path):
+    workflow = site()
+    assert attestation_problems(workflow) == []
+    assert planted(workflow, {
+        "the verifying step is not run": lambda w: w["jobs"]["build"]["steps"].pop(2),
+        "a failure is passed over": lambda w: w["jobs"]["build"]["steps"][2].update({"continue-on-error": True}),
+        "a failure is hidden by a pipe": lambda w: w["jobs"]["build"]["steps"][2].update({"run": BUILD_COMMAND + " || true"}),
+        "the folder is handed on first": lambda w: w["jobs"]["build"]["steps"].reverse(),
+        "the folder is handed on when the build failed": lambda w: w["jobs"]["build"]["steps"][3].update({"if": "always()"}),
+        "no token for the verification": lambda w: w["jobs"]["build"]["steps"][2].pop("env"),
+        "the head check may fail": lambda w: w["jobs"]["build"]["steps"][1].update({"continue-on-error": True}),
+        "the upload does not wait": lambda w: w["jobs"]["upload"].update({"needs": ["site-tests"]}),
+    }, attestation_problems) == 8
+    # The build command itself refuses, with a failing exit status and no output folder, when it cannot verify (here: a release is
+    # named and no token is given, so nothing can be downloaded or attested); the deploy never gets a folder to take.
+    site_copy = tmp_path / "site"
+    out = tmp_path / "out" / "site"
+    (site_copy / "download").mkdir(parents=True)
+    (site_copy / "index.html").write_text("<!doctype html><title>MU-page</title>", encoding="utf-8")
+    (site_copy / "release.json").write_text(json.dumps({"tag": "v0.2.0", "sha256": "a" * 64}), encoding="utf-8")
+    environment = {key: value for key, value in os.environ.items() if key not in ("GITHUB_TOKEN", "GH_TOKEN")}
+    done = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "site_build.py"), "--site", str(site_copy), "--out", str(out)],
+                          capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL, env=environment)
+    assert done.returncode == 1 and "no GitHub token" in done.stderr, (done.returncode, done.stderr)
+    assert not out.exists() and (not out.parent.exists() or list(out.parent.iterdir()) == [])
+    # The real checks (digest, both attestations, the statement) are the build's own, proved in test_site.py by
+    # test_a_swapped_or_malformed_release_is_refused ("an attestation for another digest").
+    assert "verify_attestations" in (ROOT / "scripts" / "site_build.py").read_text(encoding="utf-8")
+
+
+def git_bash() -> str:
+    """Git's own bash (on this laptop and on GitHub's Windows runners it sits beside git); never the WSL one in system32."""
+    found = shutil.which("git")
+    candidates = [Path(found).resolve().parent.parent / "bin" / "bash.exe"] if found else []
+    candidates += [Path(p) / "bash.exe" for p in (r"C:\Program Files\Git\bin", r"C:\Program Files (x86)\Git\bin")]
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    elsewhere = shutil.which("bash")
+    assert elsewhere and "system32" not in elsewhere.lower() and "windowsapps" not in elsewhere.lower(), "Git's bash was not found"
+    return elsewhere
+
+
+def head_check_outcomes(run: str, folder: Path) -> dict[str, int]:
+    """Runs the head-check script with a stand-in ``gh`` that answers what the case says, and returns each case's exit status."""
+    fake = folder / "bin"
+    fake.mkdir(parents=True, exist_ok=True)
+    (fake / "gh").write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$FAKE_ARGS"\n[ -z "$FAKE_FAIL" ] || exit 4\nprintf "%s" "$FAKE_HEAD"\n',
+                             encoding="utf-8", newline="\n")
+    sha, other = "a" * 40, "b" * 40
+    cases = {"the same commit": {"FAKE_HEAD": sha}, "another commit": {"FAKE_HEAD": other}, "an empty answer": {"FAKE_HEAD": ""},
+             "gh fails": {"FAKE_HEAD": sha, "FAKE_FAIL": "1"}}
+    results = {}
+    for label, extra in cases.items():
+        args = folder / f"args-{len(results)}.txt"
+        environment = {key: value for key, value in os.environ.items() if key not in ("GITHUB_TOKEN", "GH_TOKEN")}
+        environment.update({"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "RUN_SHA": sha, "REPOSITORY": "MU-owner/MU-repo",
+                            "FAKE_ARGS": str(args), "GH_TOKEN": "MU-token-x", **extra})
+        done = subprocess.run([git_bash(), "-e", "-c", run], env=environment, capture_output=True, text=True, timeout=60,
+                              stdin=subprocess.DEVNULL)
+        results[label] = done.returncode
+        if label == "the same commit":  # what is asked of GitHub: main's own ref in this repository
+            assert args.read_text(encoding="utf-8").split() == ["api", "repos/MU-owner/MU-repo/git/ref/heads/main", "--jq", ".object.sha"]
+    return results
+
+
+def head_check_problems(run: str, folder: Path) -> list[str]:
+    outcomes = head_check_outcomes(run, folder)
+    right = {"the same commit": lambda code: code == 0, "another commit": lambda code: code == 1,
+             "an empty answer": lambda code: code == 1, "gh fails": lambda code: code != 0}
+    assert set(right) == set(outcomes)
+    return [f"{label}: exit {outcomes[label]}" for label, ok in right.items() if not ok(outcomes[label])]
+
+
+def test_the_build_refuses_unless_the_commit_is_still_the_head_of_main(tmp_path):
+    """Task 8 fix round (review finding 1): a re-run of an old Site run builds that commit's release.json, which may name a release
+    since withdrawn. The build job asks GitHub for main's head and fails unless it is this run's commit, before it builds anything."""
+    workflow = site()
+    steps = steps_of(workflow["jobs"]["build"])
+    head = steps[step_index(workflow["jobs"]["build"], HEAD_CHECK_NAME)]
+    assert steps.index(head) == 1 and steps[2]["run"].strip() == BUILD_COMMAND  # after the checkout, before the build
+    assert head["env"] == HEAD_CHECK_ENV and "if" not in head and "continue-on-error" not in head
+    assert head_check_problems(head["run"], tmp_path / "real") == []  # the real script
+    # The check fires on a wrong result and the no-change case above does not: each fault leaves a case with the wrong exit status.
+    faults = {
+        "no comparison": head["run"].replace(' || [ "$head" != "$RUN_SHA" ]', ""),
+        "the failure exits 0": head["run"].replace("exit 1", "exit 0"),
+        "the comparison turned round": head["run"].replace('[ "$head" != "$RUN_SHA" ]', '[ "$head" = "$RUN_SHA" ]'),
+    }
+    for label, run in faults.items():
+        assert run != head["run"], label
+        assert head_check_problems(run, tmp_path / label.replace(" ", "-")), label
+    assert len(faults) == 3
+
+
+# ---- the deploy tool is pinned exactly, with every package's hash --------------------------------------------------------------------------
+
+WRANGLER_AT_LEAST = (4, 59, 1)  # fixes CVE-2026-0933 in `pages deploy`
+WRANGLER_FIXES_WS = (4, 171, 0)  # the first wrangler whose own dependencies carry a ws without GHSA-37g9-w4hg-h9qr (npm audit, 2026-12-05)
+WS_OVERRIDE = "8.23.0"  # the first ws with the fix (GitHub's advisory database); released 2026-11-12
+
+
+def lock_problems(package: dict, lock: dict) -> list[str]:
+    found = []
+    wanted = package.get("dependencies", {}).get("wrangler", "")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", wanted) or tuple(int(p) for p in wanted.split(".")) < WRANGLER_AT_LEAST:
+        found.append(f"wrangler is {wanted!r}, not an exact version of at least 4.59.1")
+    if set(package.get("dependencies", {})) != {"wrangler"} or package.get("devDependencies") or package.get("scripts"):
+        found.append("package.json holds more than the one pinned tool, or a script")
+    if lock.get("lockfileVersion") != 3:
+        found.append("the lockfile is not version 3")
+    packages = lock.get("packages", {})
+    # `ws` (a dependency of wrangler's local simulator) below 8.23.0 has GHSA-37g9-w4hg-h9qr; wrangler fixes it from 4.171.0. Until
+    # the pin moves there, the override holds it at 8.23.0 (released 2026-11-12) and the lock must carry it; from 4.171.0 it goes.
+    tuple_wanted = tuple(int(p) for p in wanted.split(".")) if re.fullmatch(r"\d+\.\d+\.\d+", wanted) else (0, 0, 0)
+    if tuple_wanted < WRANGLER_FIXES_WS:
+        if package.get("overrides") != {"ws": WS_OVERRIDE} or packages.get("node_modules/ws", {}).get("version") != WS_OVERRIDE:
+            found.append(f"wrangler {wanted} brings a vulnerable ws: package.json must override ws to {WS_OVERRIDE} and the lock must hold it")
+    elif "overrides" in package:
+        found.append("wrangler has moved past the ws fix: remove the override")
+    if packages.get("", {}).get("dependencies") != package.get("dependencies"):
+        found.append("the lockfile's root does not match package.json")
+    if packages.get("node_modules/wrangler", {}).get("version") != wanted:
+        found.append("the locked wrangler is not the pinned one")
+    entries = {path: entry for path, entry in packages.items() if path}
+    if len(entries) < 50:
+        found.append(f"the lockfile lists only {len(entries)} packages")
+    for path, entry in entries.items():
+        if not str(entry.get("integrity", "")).startswith("sha512-") or not str(entry.get("resolved", "")).startswith("https://registry.npmjs.org/"):
+            found.append(f"{path} has no sha512 hash or is not from the npm registry")
+    return found
+
+
+def test_wrangler_is_pinned_exactly_in_the_lockfile():
+    package = json.loads((SITE_FOLDER / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((SITE_FOLDER / "package-lock.json").read_text(encoding="utf-8"))
+    assert lock_problems(package, lock) == []
+    assert package["private"] is True
+    broken = {
+        "a range": lambda p, k: p["dependencies"].update({"wrangler": "^4.166.0"}),
+        "too old": lambda p, k: p["dependencies"].update({"wrangler": "4.59.0"}),
+        "another package": lambda p, k: p["dependencies"].update({"left-pad": "1.3.0"}),
+        "a script": lambda p, k: p.update({"scripts": {"postinstall": "node x.js"}}),
+        "a lock for another version": lambda p, k: k["packages"]["node_modules/wrangler"].update({"version": "4.166.1"}),
+        "a package without its hash": lambda p, k: k["packages"]["node_modules/ws"].pop("integrity"),
+        "a package from another place": lambda p, k: k["packages"]["node_modules/ws"].update({"resolved": "https://example.invalid/ws.tgz"}),
+        "an empty lock": lambda p, k: k.update({"packages": {}}),
+        "no ws override while wrangler is below the fix": lambda p, k: p.pop("overrides"),
+        "another ws override": lambda p, k: p["overrides"].update({"ws": "8.22.2"}),
+        "the old ws in the lock": lambda p, k: k["packages"]["node_modules/ws"].update({"version": "8.21.0"}),
+        "the override left after wrangler moved past the fix": lambda p, k: (
+            p["dependencies"].update({"wrangler": "4.171.0"}), k["packages"]["node_modules/wrangler"].update({"version": "4.171.0"})),
+    }
+    for label, change in broken.items():
+        bad_package, bad_lock = copy.deepcopy(package), copy.deepcopy(lock)
+        change(bad_package, bad_lock)
+        assert lock_problems(bad_package, bad_lock), label
+    assert len(broken) == 12
+    assert package["overrides"] == {"ws": WS_OVERRIDE}  # present today: wrangler 4.166.0 is below the fix
+    assert len([p for p in lock["packages"] if p]) >= 50  # the check above counts what it read

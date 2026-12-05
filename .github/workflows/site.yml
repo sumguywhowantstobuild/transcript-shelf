@@ -1,0 +1,130 @@
+name: Site
+
+# Builds the download page from main and, only once Ariel turns the deploy on, uploads exactly that verified build to Cloudflare Pages.
+# Three jobs, and the token is in the last step of the last one:
+#   site-tests  the page's tests and these workflow checks, on the commit being deployed
+#   build       scripts/site_build.py downloads the published installer once and verifies its digest and both attestations before it
+#               writes a page; any refusal fails the job and no artifact is made. It holds no Cloudflare secret.
+#   upload      in the `site` environment (main only, Ariel's approval on each run), and only while the repository variable
+#               SITE_DEPLOY is `on`. It installs the locked deploy tool without scripts, takes the build's folder as it is and
+#               runs one command with the token. Nothing here rebuilds, edits or checks out anything else.
+# Turning the repository variable SITE_DEPLOY off (or deleting it) stops every upload; the tests and the build still run.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - scripts/site_build.py
+  workflow_dispatch: # turn SITE_DEPLOY on, then start this by hand on main to deploy what main holds now
+
+permissions: {}
+
+# One run at a time and none cancelled half-way: a deploy that has started finishes, and a newer push waits its turn.
+concurrency:
+  group: site-deploy
+  cancel-in-progress: false
+
+jobs:
+  site-tests:
+    name: Site tests
+    # The same runner and set-up as CI's test job, so the page's browser checks (Edge and its driver) run as they do there.
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      QT_QPA_PLATFORM: offscreen # the test set-up imports Qt; nothing is drawn
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install the pinned runtime and dev packages (hashes required, wheels only)
+        run: | # a block, as in CI: ":all: " on a plain line would read as a YAML key
+          python -m pip install --require-hashes --only-binary=:all: -r requirements.txt -r requirements-dev.txt
+      - name: Install the package (no dependencies, they are installed above)
+        run: python -m pip install -e . --no-deps
+      - name: Run the page tests and the workflow checks
+        run: python -m pytest -q tests/test_site.py tests/test_workflows.py
+
+  build:
+    name: Build the page
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read # `gh attestation verify` reads the installer's attestations from GitHub
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A run is for the commit it started on. Re-running an old run would build that commit's release.json, which may name a
+      # release that has since been withdrawn; so the build refuses unless this commit is still main's head.
+      - name: Refuse unless this run's commit is still the head of main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_SHA: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          head="$(gh api "repos/$REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if [ -z "$head" ] || [ "$head" != "$RUN_SHA" ]; then
+            echo "::error::this run is for ${RUN_SHA} but main is at ${head:-an unknown commit}: start a new run on main, do not re-run an old one"
+            exit 1
+          fi
+      # site_build.py reads GITHUB_TOKEN for the API and the `gh` program (on the runner image) reads it too. Any refusal exits 1.
+      - name: Build the page from the one verified download
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/site_build.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-build
+          path: build/site
+          if-no-files-found: error
+          retention-days: 7 # an approval can come days late (up to the environment's 30); the release's artifacts keep 7 too
+
+  upload:
+    name: Upload to Cloudflare Pages
+    # Skipped (not failed) while SITE_DEPLOY is anything but `on`, and on any ref but main. No status function: a failed
+    # need skips the job.
+    if: github.ref == 'refs/heads/main' && vars.SITE_DEPLOY == 'on'
+    needs: [site-tests, build]
+    environment: site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # Two files only: the tool's version and its lockfile.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            site/package.json
+            site/package-lock.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install the locked tool (no scripts, no token)
+        working-directory: site
+        run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site-build
+          path: ${{ runner.temp }}/site-files
+      # The one step that sees the token: the locked local tool, on the folder the build job made, and nothing else.
+      - name: Deploy the build as it is
+        working-directory: site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          SITE_DIR: ${{ runner.temp }}/site-files
+          WRANGLER_SEND_METRICS: "false"
+        run: npx --no-install wrangler pages deploy "$SITE_DIR" --project-name transcript-shelf-site --branch main

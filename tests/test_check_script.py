@@ -240,6 +240,20 @@ def test_the_real_repo_audit_covers_the_engine_requirements():
     assert str(ROOT / "src" / "transcript_shelf" / "engine" / "requirements-engine.txt") in deps
 
 
+def test_deps_audit_includes_the_deploy_tools_npm_lockfile(tmp_path):
+    """Task 8 fix round: site/package-lock.json (wrangler and everything under it) was audited nowhere. OSV-Scanner reads it natively,
+    so it is one more ``-L`` file; with no lockfile there is nothing to add."""
+    (tmp_path / "requirements-dev.txt").write_text("", encoding="utf-8")
+    plain = next(c.cmd for c in check.default_checks(tmp_path, python="py.exe", workers="auto") if c.name == "deps")
+    assert plain.count("-L") == 1 and not any(part.endswith("package-lock.json") for part in plain)
+    (tmp_path / "site").mkdir()
+    (tmp_path / "site" / "package-lock.json").write_text("{}", encoding="utf-8")
+    with_lock = next(c.cmd for c in check.default_checks(tmp_path, python="py.exe", workers="auto") if c.name == "deps")
+    assert with_lock.count("-L") == 2 and str(tmp_path / "site" / "package-lock.json") in with_lock
+    real = next(c.cmd for c in check.default_checks(ROOT, python="py.exe", workers="auto") if c.name == "deps")
+    assert str(ROOT / "site" / "package-lock.json") in real
+
+
 def test_serial_runs_tests_without_workers(tmp_path):
     (tmp_path / "requirements-dev.txt").write_text("", encoding="utf-8")
     checks = check.default_checks(tmp_path, python="py.exe", workers=None)

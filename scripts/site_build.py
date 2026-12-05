@@ -61,7 +61,8 @@ ALLOWED_LINKS = [re.compile(pattern) for pattern in (
 # What the site folder may hold, by file type (and the two plain names). A script, or anything unknown, is refused.
 PUBLISHED_SUFFIXES = {".html", ".css", ".png", ".svg", ".ttf", ".txt"}
 PUBLISHED_NAMES = {"_headers"}
-SOURCE_ONLY = {"release.json"}  # read by the build, never published
+# Never published: release.json is read by the build; the other two only pin the tool the upload job installs (Task 8).
+SOURCE_ONLY = {"release.json", "package.json", "package-lock.json"}
 
 _HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _PUBLISHED = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", re.ASCII)

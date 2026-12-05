@@ -606,7 +606,11 @@ def test_the_build_writes_nothing_until_everything_passed_and_replaces_an_older_
     assert not (w.out / "stale.html").exists() and (w.out / "index.html").is_file()
     assert [p.name for p in w.out.parent.iterdir()] == ["site"], "a temporary folder was left beside the output"
     assert sorted(p.relative_to(w.out).as_posix() for p in w.out.rglob("*") if p.is_file()) == sorted(
-        p.relative_to(w.site).as_posix() for p in w.site.rglob("*") if p.is_file() and p.name != "release.json")
+        p.relative_to(w.site).as_posix() for p in w.site.rglob("*")
+        if p.is_file() and p.name not in ("release.json", "package.json", "package-lock.json"))
+    # The deploy tool's two files (Task 8) sit in site/ beside release.json, are read by the upload job only, and are never published.
+    assert (w.site / "package.json").is_file() and (w.site / "package-lock.json").is_file()
+    assert not (w.out / "package.json").exists() and not (w.out / "package-lock.json").exists()
     # The files are the source's, byte for byte, apart from the filled pages.
     for path in w.site.rglob("*"):
         if path.is_file() and path.suffix not in (".html", ".json"):
@@ -685,7 +689,7 @@ def test_the_site_holds_only_the_files_the_pages_need():
     assert names == sorted([
         "404.html", "_headers", "download/index.html", "favicon.svg", "fonts/IBMPlexMono-Medium.ttf", "fonts/IBMPlexMono-Regular.ttf",
         "fonts/IBMPlexSans-Medium.ttf", "fonts/IBMPlexSans-Regular.ttf", "fonts/OFL.txt", "guide/index.html", "index.html",
-        "release.json", "shots/board-dark.png", "shots/board-light.png", "shots/read-dark.png", "shots/read-light.png",
+        "package-lock.json", "package.json", "release.json", "shots/board-dark.png", "shots/board-light.png", "shots/read-dark.png", "shots/read-light.png",
         "shots/setup-dark.png", "styles.css"]), names
     fonts = ROOT / "src" / "transcript_shelf" / "fonts"
     for font in (SITE / "fonts").iterdir():

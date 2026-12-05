@@ -1,0 +1,16 @@
+{
+  "name": "transcript-shelf-site-deploy",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Only pins the tool that uploads the built site to Cloudflare Pages (see .github/workflows/site.yml). The site itself has no scripts and no dependencies.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "wrangler": "4.166.0"
+  },
+  "overrides": {
+    "ws": "8.23.0"
+  }
+}

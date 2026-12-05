@@ -151,6 +151,11 @@ jobs:
         run: pip-audit -r requirements-build.txt --require-hashes --strict
       - name: Audit the pinned engine dependencies
         run: pip-audit -r src/transcript_shelf/engine/requirements-engine.txt --require-hashes --strict
+      # The site's deploy tool (wrangler and what it pulls in) is npm: read from the lockfile alone, nothing is installed. A high
+      # or critical finding fails the job (npm is on the runner image; no action is added).
+      - name: Audit the deploy tool's npm packages
+        working-directory: site
+        run: npm audit --package-lock-only --audit-level=high
 
   gate:
     name: CI gate
