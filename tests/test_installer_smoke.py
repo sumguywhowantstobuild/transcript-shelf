@@ -17,6 +17,7 @@ PACKAGING = ROOT / "packaging"
 SMOKE = PACKAGING / "installer_smoke.ps1"
 BUILD_PS1 = PACKAGING / "build.ps1"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
+BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "build-installer.yml"
 POWERSHELL = shutil.which("powershell.exe") or shutil.which("pwsh")
 
 needs_powershell = pytest.mark.skipif(POWERSHELL is None, reason="PowerShell runs the script")
@@ -138,7 +139,8 @@ def test_the_build_can_compile_the_next_version_from_the_same_bundle():
 
 
 def test_ci_runs_the_installer_smoke_check_on_this_build_and_the_next():
-    job = installer_job(CI.read_text(encoding="utf-8"))
+    # CI's installer job calls the reusable build (the release calls it too), so the steps are read there.
+    job = BUILD_WORKFLOW.read_text(encoding="utf-8")
     assert "-NextVersion" in job
     smoke = [line for line in job.splitlines() if "installer_smoke.ps1" in line]
     assert len(smoke) == 1

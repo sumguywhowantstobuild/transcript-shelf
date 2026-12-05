@@ -37,7 +37,10 @@ screenshots only a builder takes). The two expected failures are two parked case
 
 The tests alone: `.venv\Scripts\python.exe -m pytest -q -n auto`. CI (`.github/workflows/ci.yml`) runs the tests on
 Windows, a secret scan, `pip-audit` on every pinned file, that the engine's pinned packages install, and, on pull
-requests to `main`, builds the installer and installs, upgrades and uninstalls it on a clean runner.
+requests to `main` and on every push to `main`, builds the installer and installs, upgrades and uninstalls it on a clean
+runner (`.github/workflows/build-installer.yml`, the same build the release workflow runs). The release workflow
+(`.github/workflows/release.yml`) is started by hand on `main`; its checks are `scripts/release_guard.py`, tested in
+`tests/test_release_guard.py` and `tests/test_workflows.py`, and its first live run is the first release.
 
 The tests run the window with Qt's offscreen platform. Motion is forced off in every test except the ones that test
 motion. Tests never touch your real laptop key: an automatic fixture gives every test its own Credential Manager

@@ -572,14 +572,18 @@ def test_the_smoke_check_reads_the_bundle_and_stops_on_a_file_left_out(bundle_fi
 def test_a_push_never_cancels_the_pull_request_run_that_builds_the_installer():
     ci = CI.read_text(encoding="utf-8")
     group = re.search(r"(?m)^concurrency:\s*\n\s+group: (.+)$", ci).group(1)
-    assert group.strip() == "${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}"
+    # The event and the ref stay in the group (a push never shares one with a pull request or tag run); only a push to main
+    # takes its run's own number in place of the ref, so a later push never cancels the run a release will look for.
+    assert group.strip() == ("${{ github.workflow }}-${{ github.event_name }}-"
+                             "${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}")
     # The build script runs the smoke check; a second copy in CI drifted once already (it lost the bundle argument).
     assert "smoke_note.py" not in ci
 
 
 def test_ci_builds_the_installer_on_main_pull_requests_and_tags_with_a_pinned_inno():
     ci = CI.read_text(encoding="utf-8")
-    assert "innosetup-7.1.1-x64.exe" in ci
-    assert "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0" in ci
-    assert "refs/tags/" in ci and "github.base_ref == 'main'" in ci
-    assert "upload-artifact" in ci and re.search(r"(?<![A-Za-z])tshelf\.exe", ci) and " check" in ci
+    build = (CI.parent / "build-installer.yml").read_text(encoding="utf-8")  # the steps live in the reusable build
+    assert "innosetup-7.1.1-x64.exe" in build
+    assert "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0" in build
+    assert "refs/tags/" in ci and "github.base_ref == 'main'" in ci and "refs/heads/main" in ci
+    assert "upload-artifact" in build and re.search(r"(?<![A-Za-z])tshelf\.exe", build) and " check" in build
