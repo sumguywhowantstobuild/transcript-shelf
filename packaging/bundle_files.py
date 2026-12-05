@@ -18,6 +18,27 @@ PACKAGE_DATA = (
 )
 
 
+# Files PyInstaller's binary analysis picks up from the machine that builds, not from Python or the wheels, so two machines
+# would make two different bundles (and no fixed licence list could name them). Both are left out of the bundle:
+#   - libssl-3-x64.dll and libcrypto-3-x64.dll: Qt's TLS hook takes any copy on the PATH (a Git for Windows one). The program
+#     uses Qt for local sockets only, and Qt falls back to Windows' own TLS without them.
+#   - ucrtbase.dll and every api-ms-win-*.dll: the Universal C Runtime, taken from a Windows SDK on the build machine (CI's
+#     runner). It is part of Windows 10 and 11, the only Windows the program supports, so Windows provides its own.
+_BUILD_MACHINE_NAMES = frozenset({"libssl-3-x64.dll", "libcrypto-3-x64.dll", "ucrtbase.dll"})
+_BUILD_MACHINE_PREFIX = "api-ms-win-"
+
+
+def is_build_machine_copy(name: str) -> bool:
+    """Whether a file named ``name`` inside the bundle is one of the build-machine copies above (capitals are ignored)."""
+    base = name.replace("\\", "/").rpartition("/")[2].lower()
+    return base in _BUILD_MACHINE_NAMES or (base.startswith(_BUILD_MACHINE_PREFIX) and base.endswith(".dll"))
+
+
+def without_build_machine_copies(binaries: list[tuple]) -> list[tuple]:
+    """PyInstaller's binaries (each ``(name inside the bundle, source file, type)``) without the build-machine copies."""
+    return [entry for entry in binaries if not is_build_machine_copy(entry[0])]
+
+
 def datas(package_dir: Path) -> list[tuple[str, str]]:
     """Every file, listed one by one (a pattern that matches nothing is an error, not a quietly smaller bundle)."""
     found = []

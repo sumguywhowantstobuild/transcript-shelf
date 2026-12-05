@@ -47,13 +47,11 @@ analysis = Analysis(
 )
 pyz = PYZ(analysis.pure)
 
-# PyInstaller's Qt hook also collects libssl-3-x64.dll and libcrypto-3-x64.dll from any folder on the build machine's PATH (the
-# first real build took Git for Windows' copies). The program uses Qt for local sockets only, and Qt falls back to Windows' own
-# TLS without them, so they are left out: the bundle then holds only files packaging\licences.py can name, whichever machine
-# builds it.
-OPENSSL_FROM_THE_BUILD_MACHINE = {"libssl-3-x64.dll", "libcrypto-3-x64.dll"}
-analysis.binaries = [entry for entry in analysis.binaries
-                     if Path(entry[0]).name.lower() not in OPENSSL_FROM_THE_BUILD_MACHINE]
+# PyInstaller's binary analysis also takes files from the machine that builds: OpenSSL copies from any folder on the PATH (the
+# first real build took Git for Windows') and the Universal C Runtime (ucrtbase.dll and the api-ms-win-*.dll files) from a
+# Windows SDK (CI's runner). Windows provides its own runtime and Qt needs no OpenSSL here, so they are left out (the reasons
+# are in bundle_files.py): the bundle then holds only files packaging\licences.py can name, whichever machine builds it.
+analysis.binaries = bundle_files.without_build_machine_copies(analysis.binaries)
 
 # One analysis, one set of files, one archive: each program gets its own entry script (and the shared start-up hooks).
 app_scripts = [script for script in analysis.scripts if script[0] != CLI_ENTRY]

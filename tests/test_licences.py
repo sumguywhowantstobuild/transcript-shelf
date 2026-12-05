@@ -34,6 +34,13 @@ def load_licences() -> types.ModuleType:
     return module
 
 
+def load_bundle_files() -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location("packaging_bundle_files", PACKAGING / "bundle_files.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture(scope="module")
 def lic() -> types.ModuleType:
     return load_licences()
@@ -677,10 +684,40 @@ def test_the_spec_leaves_out_openssl_copies_found_on_the_build_machine():
     (a Git for Windows copy was in the first real build). The program uses Qt for local sockets only, and a bundle whose
     files depend on the machine that built it cannot have a fixed licence list."""
     spec = SPEC.read_text(encoding="utf-8")
-    assert re.search(r"(?m)^OPENSSL_FROM_THE_BUILD_MACHINE\s*=", spec)
-    assert "libssl-3-x64.dll" in spec and "libcrypto-3-x64.dll" in spec
-    assert re.search(r"analysis\.binaries\s*=\s*\[", spec)
-    assert spec.index("analysis.binaries = [") < spec.index("collected = COLLECT(")
+    assert re.search(r"analysis\.binaries\s*=\s*bundle_files\.without_build_machine_copies\(analysis\.binaries\)", spec)
+    assert spec.index("without_build_machine_copies(analysis.binaries)") < spec.index("collected = COLLECT(")
+    # The filter itself, on entries shaped like PyInstaller's (name inside the bundle, source file, type).
+    bundle_files = load_bundle_files()
+    openssl = [("libssl-3-x64.dll", r"C:\Program Files\Git\ucrt64\bin\libssl-3-x64.dll", "BINARY"),
+               ("libcrypto-3-x64.dll", r"C:\Program Files\Git\ucrt64\bin\libcrypto-3-x64.dll", "BINARY")]
+    assert [entry[0] for entry in bundle_files.without_build_machine_copies(openssl)] == []
+
+
+def test_the_spec_leaves_out_the_universal_c_runtime_copies_found_on_the_build_machine():
+    """CI's runner took ``ucrtbase.dll`` and 42 ``api-ms-win-*.dll`` files from its Windows SDK (run 47468816026), and the
+    licence inventory rightly stopped on them. Windows 10 and 11 provide their own, and the program supports Windows 11 only, so
+    they are left out and the bundle is the same whichever machine builds it. What Python and the wheels ship stays."""
+    bundle_files = load_bundle_files()
+    sdk = r"C:\Program Files (x86)\Windows Kits\10\Redist\ucrt\DLLs\x64"
+    dropped = [("ucrtbase.dll", sdk + r"\ucrtbase.dll", "BINARY"),
+               ("UCRTBASE.DLL", sdk + r"\ucrtbase.dll", "BINARY"),
+               ("api-ms-win-crt-stdio-l1-1-0.dll", sdk + r"\api-ms-win-crt-stdio-l1-1-0.dll", "BINARY"),
+               ("api-ms-win-core-synch-l1-2-0.dll", sdk + r"\api-ms-win-core-synch-l1-2-0.dll", "BINARY"),
+               ("API-MS-WIN-CORE-FILE-L1-1-0.DLL", sdk + r"\x.dll", "BINARY")]
+    kept = [("python314.dll", r"C:\Python314\python314.dll", "BINARY"), ("VCRUNTIME140.dll", r"C:\Python314\vcruntime140.dll", "BINARY"),
+            ("libcrypto-3.dll", r"C:\Python314\DLLs\libcrypto-3.dll", "BINARY"), ("PySide6/Qt6Core.dll", r"C:\v\Qt6Core.dll", "BINARY"),
+            ("_bz2.pyd", r"C:\Python314\DLLs\_bz2.pyd", "EXTENSION"), ("PySide6/QtCore.pyd", r"C:\v\QtCore.pyd", "EXTENSION"),
+            ("libffi-8.dll", r"C:\Python314\DLLs\libffi-8.dll", "BINARY")]
+    assert bundle_files.without_build_machine_copies(dropped) == []  # a filter that drops nothing proves nothing
+    assert bundle_files.without_build_machine_copies(kept) == kept  # and one that drops everything proves nothing either
+    assert bundle_files.without_build_machine_copies([*dropped, *kept]) == kept
+    assert bundle_files.without_build_machine_copies([]) == []
+    # The reason is written where the filter is, and no licence component is added for the runtime.
+    assert "Windows provides its own" in (PACKAGING / "bundle_files.py").read_text(encoding="utf-8")
+    spec = SPEC.read_text(encoding="utf-8")
+    assert "bundle_files.without_build_machine_copies(analysis.binaries)" in spec
+    lic = load_licences()
+    assert not any("ucrt" in component.key or "universal" in component.name.lower() for component in lic.COMPONENTS)
 
 
 def test_the_installer_script_refuses_a_bundle_without_the_notices_and_replaces_the_old_licence_folder():
