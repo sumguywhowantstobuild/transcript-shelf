@@ -9,7 +9,7 @@ description = "Turns pasted video links into transcript notes filed in their own
 requires-python = ">=3.14"
 # The runtime pins, with hashes, are in requirements.txt (compiled from requirements.in); the development
 # ones (pytest, pytest-qt) are in requirements-dev.txt.
-dependencies = ["PySide6-Essentials==6.12.0", "PyYAML==6.0.3"]
+dependencies = ["PySide6-Essentials==6.12.0", "PyYAML==6.0.4"]
 
 # The command for automations and sessions (a source install has it too; the installer's own is Task 18's).
 [project.scripts]

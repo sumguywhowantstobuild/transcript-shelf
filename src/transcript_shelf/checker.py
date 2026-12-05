@@ -30,15 +30,15 @@ from transcript_shelf.settings import SettingsError, home_dir, load_settings
 FRONT_MATTER_MAX = 65536  # characters in the front matter block
 _MAX_DEPTH = 10  # the tool writes a mapping that holds a list: two levels. Deeper is refused as unreadable.
 
-# PyYAML 6.0.3, yaml/constructor.py: "no code runs from front matter" is true because of what a SafeConstructor
+# PyYAML 6.0.4, yaml/constructor.py: "no code runs from front matter" is true because of what a SafeConstructor
 # (the base of both SafeLoader and CSafeLoader) is made of:
-#   * lines 431-477 register constructors for the YAML core tags only (null, bool, int, float, binary, timestamp,
+#   * lines 434-480 register constructors for the YAML core tags only (null, bool, int, float, binary, timestamp,
 #     omap, pairs, set, str, seq, map), each of which builds a plain value;
-#   * lines 479-480, ``SafeConstructor.add_constructor(None, SafeConstructor.construct_undefined)``, send every
+#   * lines 482-483, ``SafeConstructor.add_constructor(None, SafeConstructor.construct_undefined)``, send every
 #     other tag (``!!python/object/apply:...``, ``!!python/object/new:...``, ``!!python/name:...`` and the rest)
-#     to ``construct_undefined`` (lines 426-429), which only raises ``ConstructorError``;
-#   * the ``python/...`` constructors are added to ``FullConstructor`` (line 482 on) and ``UnsafeConstructor``
-#     (line 713 on), which a SafeLoader does not inherit.
+#     to ``construct_undefined`` (lines 429-432), which only raises ``ConstructorError``;
+#   * the ``python/...`` constructors are added to ``FullConstructor`` (line 485 on) and ``UnsafeConstructor``
+#     (line 716 on), which a SafeLoader does not inherit.
 # ``tests/test_checker.py`` fails if this is changed to ``yaml.Loader`` or ``yaml.UnsafeLoader``.
 _LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
