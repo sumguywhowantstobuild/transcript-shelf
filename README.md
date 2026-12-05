@@ -25,10 +25,11 @@ laptop collects with its own key, kept in Windows Credential Manager. Every depe
 in CI. A per-user Windows installer (PyInstaller and Inno Setup) is built and tested on a clean runner in CI.
 
 ## How to run it
-Install it with the installer, or from source: Python 3.14, a `.venv`, `pip install --require-hashes
---only-binary=:all: -r requirements.txt`, `pip install -e . --no-deps`, then `.venv\Scripts\python.exe -m
-transcript_shelf`. The first open walks through first setup. Details, the phone route and the detours that cost time
-are in [docs/SETUP.md](docs/SETUP.md) and [docs/PHONE.md](docs/PHONE.md).
+Download the installer from [the download page](https://transcript-shelf.arielmaningas.com/), check its fingerprint, and
+run it (Windows 11, 64-bit; no administrator rights). Or run it from source: Python 3.14, a `.venv`, `pip install
+--require-hashes --only-binary=:all: -r requirements.txt`, `pip install -e . --no-deps`, then `.venv\Scripts\python.exe
+-m transcript_shelf`. The first open walks through first setup. Details, what Windows shows for an unsigned app, the
+phone route and the detours that cost time are in [docs/SETUP.md](docs/SETUP.md) and [docs/PHONE.md](docs/PHONE.md).
 
 ## How it's tested
 Run every check in one call: `.venv\Scripts\python.exe scripts\check.py` (the tests, a secret scan of the git
@@ -52,8 +53,9 @@ open-source software inside it (Qt and PySide6, Python, PyYAML and the rest), in
 the program folder; the notices also name what Transcript Shelf downloads or asks you to install (the speech engine, FFmpeg,
 yt-dlp, Git, Deno), which the installer does not contain.
 
-The installer is an unsigned preview: Windows may warn about an unknown publisher, so check its SHA-256 before you run it
-([SECURITY.md](SECURITY.md), and the [setup guide's hash check](docs/SETUP.md#installing-from-the-installer)).
+The installer is an unsigned preview: Windows warns about an unknown publisher, so check its SHA-256 before you run it
+([SECURITY.md](SECURITY.md), the [setup guide's hash check](docs/SETUP.md#installing-from-the-installer), and
+[what Windows shows](docs/SETUP.md#what-windows-shows)).
 
 ## Contributing
 Reports and ideas are welcome as GitHub issues. Code changes are not yet: this is a preview, so pull requests are not

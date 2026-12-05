@@ -70,7 +70,9 @@ In this order, as stops on the same line:
 
 1. **What Windows will show, and why**, before any button. Most PCs: SmartScreen's blue box ("Windows protected your
    PC"), passed with "More info", then "Run anyway". Smart App Control on, or a work PC that blocks unsigned apps: it will
-   not run, with no way past it; wait for the signed release. Why: this early preview is unsigned; signing is being
+   not run, with no way past it; wait for the signed release. A link to the setup guide's "What Windows shows" gives
+   the per-file ways to let this one installer through (Run anyway, Unblock in its Properties, Allow on device in
+   Protection history), never switching SmartScreen off (Ariel, 2026-12-05, Task 6). Why: this early preview is unsigned; signing is being
    applied for (Task 16; the page says only what is true on the day it goes live).
 2. **Download:** the button with the version, the size and the date, and what it needs: Windows 11, 64-bit (x64), tested
    (Windows 10 expected to work, untested); about 4 GB free while setting up; internet for setup and downloads; an NVIDIA

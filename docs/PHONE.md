@@ -3,8 +3,9 @@
 Share a post from your phone (TikTok, Facebook, Instagram or X), and its link waits in a private GitHub inbox until
 Transcript Shelf, running on your laptop, collects it and files the transcript. Nothing else happens on the phone.
 
-This route needs a GitHub account and an Android phone. About 10 minutes, once. Pasting links at the laptop works
-without any of this. How the route fits into first setup is in [SETUP.md](SETUP.md).
+This route is optional. It needs a free GitHub account and an Android phone, and takes about 10 minutes, once. Pasting
+a link or dropping a video file at the laptop works without any of this, and is the main way in. How the route fits
+into first setup is in [SETUP.md](SETUP.md).
 
 How it works, in short: your phone adds one item (a GitHub "issue") to a private repository, the inbox, using the
 **phone key**. Transcript Shelf on the laptop reads the inbox's open items with the **laptop key**, adds each link to its
@@ -65,8 +66,10 @@ from F-Droid. The F-Droid build sends no crash reports. The shortcut file was ma
 
 1. **Get the file.** In Transcript Shelf, Settings, **Set up the phone…**, step 3, **Get the shortcut** shows
    `send-to-transcript-shelf.json` in a folder window. (From source it is `src\transcript_shelf\phone\send-to-transcript-shelf.json`.)
-   While the project's repository is private there is no import link, so send the file to the phone yourself, for
-   example by email to yourself, then open it with HTTP Shortcuts. It contains no key.
+   Send the file to the phone yourself, for example by email to yourself, then open it with HTTP Shortcuts. Or, on the
+   phone, open [the file in the project's repository](https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/src/transcript_shelf/phone/send-to-transcript-shelf.json)
+   and save it with GitHub's **Download raw file** button (or open **Raw** and save the page as a file). It is the same
+   file, and it contains no key.
 2. **Import it.** The app imports one shortcut named **Send to Transcript Shelf** and four variables: `shared_text`,
    `phone_key`, `inbox` and `link`.
 3. **Fill in two values.** `inbox` is the inbox name, `<your-github-name>/transcript-shelf-inbox`. `phone_key` is the

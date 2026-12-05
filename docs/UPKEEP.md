@@ -9,12 +9,13 @@ What updates itself, and what does not (Settings, **Updates**, says the same):
 
 | Part | How it stays current |
 |---|---|
-| Transcript Shelf | Not by itself. Settings, **Check for a new version**, looks at the project's releases page and says "A newer version is out: &lt;version&gt;." or "You have the newest version." You install the newer installer over the old one. |
+| Transcript Shelf | Not by itself. Settings, **Check for a new version**, looks at the project's releases page and says "A newer version is out: &lt;version&gt;." or "You have the newest version." You download the newer installer from [the download page](https://transcript-shelf.arielmaningas.com/download/), check its fingerprint as in [SETUP.md](SETUP.md#installing-from-the-installer), and install it over the old one. |
 | yt-dlp | Updates itself at each start (it is run once per start with its own update option). |
 | The speech engine | Fixed, and checked by SHA-256 fingerprints. A new Transcript Shelf says when it needs a newer engine, and the setup fetches it. It is never replaced silently. |
 | FFmpeg, Git, Deno | Through their own installers (for example `winget upgrade --id Gyan.FFmpeg -e`). Transcript Shelf checks at each start that they are found. |
 
-To install a newer Transcript Shelf: quit it from its tray icon (**Quit**), run the new installer, and open it again. The
+To install a newer Transcript Shelf: quit it from its tray icon (**Quit**), run the new installer (Windows shows the same
+unsigned warning as the first time: see [What Windows shows](SETUP.md#what-windows-shows)), and open it again. The
 installer refuses while Transcript Shelf is open or a `tshelf run` is working (a quick `tshelf add` does not stop
 it), so wait for a run to finish first. It replaces the program and keeps your settings, line, engine and
 transcripts. If a newer version needs a newer speech engine, the board says so and first setup's **Speech engine** step
@@ -96,7 +97,8 @@ Keys are never copied between laptops. The phone needs nothing.
 
 1. **On the old laptop:** let the line empty (or remove what is waiting). Your transcripts folder is the one thing to
    move.
-2. **On the new laptop:** install Transcript Shelf and run first setup ([SETUP.md](SETUP.md)).
+2. **On the new laptop:** download Transcript Shelf from [the download page](https://transcript-shelf.arielmaningas.com/download/),
+   check its fingerprint, install it and run first setup ([SETUP.md](SETUP.md)).
 3. **Bring the transcripts back.**
    - A folder: copy the folder across (a USB drive or any sync you like), then pick it in **Transcripts folder**.
    - A study library with a backup: clone the private backup, `git clone <backup address> <folder>`, then pick that

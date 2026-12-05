@@ -214,6 +214,103 @@ def test_every_relative_link_and_anchor_between_the_docs_resolves():
     assert broken_links_in({path: path.read_text(encoding="utf-8") for path in DOCS}, minimum=11) == {}
 
 
+# ---- the guides a stranger reads from the download page (plan 3 Task 6) --------------------------------------------------
+
+GUIDES = [ROOT / "README.md", ROOT / "docs" / "SETUP.md", ROOT / "docs" / "PHONE.md", ROOT / "docs" / "UPKEEP.md"]
+PAGE = "https://transcript-shelf.arielmaningas.com/"
+REPOSITORY = "https://github.com/sumguywhowantstobuild/transcript-shelf"
+# A real person's folder: a drive's Users folder or a home folder followed by an actual name (a <placeholder> or an
+# environment variable such as %LOCALAPPDATA% is not one), or a path into a maintainer's own projects or notes.
+PRIVATE_PATH = re.compile(r"(?i)(?:[a-z]:[\\/]+users[\\/]+(?!<|%)[^\\/\s`]+|/home/(?!<)[^/\s`]+|~[\\/]projects\b|"
+                          r"[\\/]projects[\\/]notes\b|\.claude[\\/])")
+OUTSIDE_ADDRESS = re.compile(r"https?://[^\s)`\"'\]]+")  # a <placeholder> stays inside the address it belongs to
+
+
+def private_paths_in(texts: dict[str, str]) -> dict[str, list[str]]:
+    """The private-looking paths each guide writes. Fails when it is given no text at all."""
+    assert any(text.strip() for text in texts.values()), "no guide text to read"
+    return {name: found for name, text in texts.items() if (found := PRIVATE_PATH.findall(text))}
+
+
+def outside_addresses_in(texts: dict[str, str]) -> tuple[int, dict[str, list[str]]]:
+    """How many web addresses the guides write, and those that are neither the download page nor the repository (an
+    address holding a <placeholder> is an example, not a link). Fails on finding none."""
+    total, other = 0, {}
+    for name, text in texts.items():
+        for address in OUTSIDE_ADDRESS.findall(text):
+            address = address.rstrip(".,;:")  # the end of a sentence is not part of the address
+            total += 1
+            if "<" in address or address.startswith(PAGE) or address == REPOSITORY or address.startswith(REPOSITORY + "/"):
+                continue
+            other.setdefault(name, []).append(address)
+    assert total, "no web addresses found in the guides"
+    return total, other
+
+
+def test_the_guide_checks_fire_on_a_private_path_and_an_outside_address():
+    assert private_paths_in({"A.md": r"Open C:\Users\Sam\Transcripts"}) == {"A.md": [r"C:\Users\Sam"]}
+    assert private_paths_in({"A.md": "see ~/projects/notes and /home/sam/x"}) == {"A.md": ["~/projects", "/home/sam"]}
+    assert private_paths_in({"A.md": r"%LOCALAPPDATA%\transcript-shelf and C:\Users\<you>\Transcripts"}) == {}
+    with pytest.raises(AssertionError, match="no guide text"):
+        private_paths_in({"A.md": "  "})
+    total, other = outside_addresses_in({"A.md": f"[page]({PAGE}download/) {REPOSITORY}/releases https://example.com/x "
+                                                 "`https://github.com/<owner>/<name>` https://github.com/someone/else"})
+    assert total == 5 and other == {"A.md": ["https://example.com/x", "https://github.com/someone/else"]}
+    with pytest.raises(AssertionError, match="no web addresses"):
+        outside_addresses_in({"A.md": "nothing to open here"})
+
+
+def test_guides_name_no_private_path():
+    assert private_paths_in({path.name: path.read_text(encoding="utf-8") for path in GUIDES}) == {}
+
+
+def test_guides_link_only_the_page_and_the_repository():
+    total, other = outside_addresses_in({path.name: path.read_text(encoding="utf-8") for path in GUIDES})
+    assert other == {}
+    texts = {path.name: path.read_text(encoding="utf-8") for path in GUIDES}
+    for name in ("README.md", "SETUP.md"):
+        assert PAGE in texts[name], f"{name} does not point a reader at the download page"
+
+
+def test_the_setup_guide_tells_the_two_windows_blocks_apart_and_allows_only_this_file():
+    """Ariel, 2026-12-05: say how to let this one app through Windows Security without its warning. Only per-file ways are
+    given (Run anyway, Unblock in the file's Properties, Allow on device in Protection history, each after the fingerprint
+    matches); the guide never tells a reader to switch SmartScreen off or to add an exclusion, and says Smart App Control
+    has no per-app allow."""
+    text = " ".join((ROOT / "docs" / "SETUP.md").read_text(encoding="utf-8").split())
+    for needed in ("Windows protected your PC", "More info", "Run anyway", "Unblock", "Protection history",
+                   "Allow on device", "Smart App Control", "no way past", "signed release", "Windows 11, 64-bit",
+                   "Windows 10", "untested"):
+        assert needed in text, needed
+    assert lowering_advice(text) == []
+
+
+# Advice that lowers protection for everything: SmartScreen or Smart App Control switched off, or a scan exclusion. The one
+# sentence that says the guide never asks for these is taken out first.
+LOWERING = re.compile(r"(?i)\b(?:switch|turn|disabl|deactivat)\w*\s+(?:\w+\s+){0,3}?(?:off\s+)?(?:smartscreen|reputation|"
+                      r"smart app control)|(?:smartscreen|reputation-based protection|smart app control)\w*\s+off\b|"
+                      r"\bexclu(?:de|sion)")
+NEVER_ASKS = re.compile(r"This guide never asks you to [^.]*\.")
+
+
+def lowering_advice(text: str) -> list[str]:
+    """The phrases in ``text`` that advise lowering Windows' protection beyond one file, the disclaimer sentence and the
+    one line that names Smart App Control's off switch only to say the guide does not ask for it left out."""
+    flat = NEVER_ASKS.sub("", " ".join(text.split()))
+    flat = flat.replace("Turning Smart App Control off would switch it off for every app, so this guide does not ask you to",
+                        "")
+    return LOWERING.findall(flat)
+
+
+def test_the_lowering_check_catches_advice_to_switch_protection_off():
+    for wrong in ("Turn SmartScreen off first.", "switch off SmartScreen", "Disable Reputation-based protection.",
+                  "Add a Defender exclusion for the folder.", "Exclude the Downloads folder from scans.",
+                  "turn Smart App Control off", "Set Reputation-based protection off."):
+        assert lowering_advice(wrong), wrong
+    assert lowering_advice("This guide never asks you to switch off SmartScreen or to exclude a folder from scans.") == []
+    assert lowering_advice("Choose More info, then Run anyway.") == []
+
+
 def test_the_phone_pages_guide_buttons_land_on_sections_that_exist():
     """The page opens ``GUIDE_ADDRESS#<section>`` for four sections; each must be a heading in the file the address names."""
     name = phone_screen.GUIDE_ADDRESS.rsplit("/", 1)[1]

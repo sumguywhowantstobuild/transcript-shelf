@@ -1,13 +1,15 @@
 # Setup
 
-How to get Transcript Shelf running from nothing. It is a Windows desktop app: you paste a video link, or share one
-from your phone, and a transcript note lands in a folder you chose. Each step below says what to do, how to see
-that it worked, and when it last passed on a real machine. "Passed" dates come from real runs only; where a step
-has not run on the current screen yet, it says so.
+How to get Transcript Shelf running from nothing, for someone who has just downloaded it from
+[the download page](https://transcript-shelf.arielmaningas.com/). It is a Windows desktop app: you paste a video link, drop
+a video file on its window, or share a post from your phone, and a transcript note lands in a folder you chose. Each
+step below says what to do, what you will see, and when it last passed on a real machine. "Passed" dates come from real
+runs only; where a step has not run on the current screen yet, it says so.
 
 ## Prerequisites
 
-- **Windows 10 or 11, 64-bit.** Owner: you. Transcript Shelf installs for your own user, with no administrator rights.
+- **Windows 11, 64-bit (x64).** This is what it is tested on. Windows 10, 64-bit, is expected to work but untested.
+  Transcript Shelf installs for your own user, with no administrator rights.
 - **Free disk space.** The speech engine is downloaded once. The download is about 1.0 GB for the graphics card
   version and about 512 MB for the processor version. While it sets up it needs more room for a moment: about 4 GB
   free (graphics card) or 3 GB free (processor). The setup refuses to start with less and says so.
@@ -35,7 +37,8 @@ Where things live:
 
 ## Steps
 
-1. **Install Transcript Shelf** (from the installer or from source; both are described right after this list).
+1. **Install Transcript Shelf** (with the installer from the download page, or from source; both are described right
+   after this list, with what Windows shows on the way).
    - Check: it opens a window titled Transcript Shelf. The first time, the window is the setup screen, headed
      **Set up Transcript Shelf**.
    - Passed, on the earlier build (before it was renamed Transcript Shelf on 2026-12-03, so these dates do not cover the
@@ -103,15 +106,19 @@ Where things live:
 
 ### Installing from the installer
 
-1. Download `TranscriptShelf-Setup-<version>.exe` from the project's releases page
-   (`https://github.com/sumguywhowantstobuild/transcript-shelf/releases`). The build writes the installer's SHA-256 in a
-   `.sha256` file beside it. The preview installer is unsigned (Windows may warn about an unknown publisher), and its
-   SHA-256 is published with each release on the releases page. Until the first preview is published there, there is
-   no installer to download: wait for it, or install from source (the "Installing from source" section below).
-2. Check the download against that file. In PowerShell: `Get-FileHash .\TranscriptShelf-Setup-<version>.exe -Algorithm
-   SHA256`. The hash it prints must be the one in the `.sha256` file.
-3. Run it. The installer is **not signed yet**, so Windows SmartScreen may show "Windows protected your PC". Choose
-   **More info**, then **Run anyway**, once you have checked the hash.
+1. **Download** `TranscriptShelf-Setup-<version>.exe` from [the download page](https://transcript-shelf.arielmaningas.com/download/),
+   or from the project's releases page (`https://github.com/sumguywhowantstobuild/transcript-shelf/releases`), where each
+   release also carries the installer's SHA-256 in a `.sha256` file beside it. Until the first preview is published
+   there, there is no installer to download: wait for it, or install from source (the "Installing from source" section
+   below).
+2. **Check its fingerprint before you run it.** Open PowerShell in your Downloads folder (in File Explorer, open
+   Downloads, then type `powershell` in the address bar and press Enter) and run `Get-FileHash
+   .\TranscriptShelf-Setup-<version>.exe -Algorithm SHA256`. The hash it prints must be the one in the `.sha256` file,
+   which is also the fingerprint the download page shows. PowerShell prints it in capital letters and the file and the
+   page use small ones: that difference does not matter, every letter and digit must be the same. **If it doesn't
+   match, stop: don't run it.** Delete the file and download it again from the page.
+3. **Run it.** This early preview is unsigned, so Windows shows a warning about an unknown publisher first. What you will
+   see, and how to let just this file through, is in "What Windows shows" below.
 4. Click through: Welcome, Shortcuts (a desktop shortcut is optional), Ready, Installing, Finished. Leave "Open
    Transcript Shelf now" ticked.
 5. The installer also adds its folder to your own `PATH`, so a new terminal can run `tshelf add`, `tshelf
@@ -120,6 +127,35 @@ Where things live:
 The installer refuses to run while Transcript Shelf is open or a `tshelf run` is working (a quick `tshelf add` does
 not stop it): close the window from its tray icon first (**Quit**), or wait for the run to finish. An upgrade is the same
 installer for a newer version; it replaces the program and keeps your settings, line and engine.
+
+### What Windows shows
+
+The first two ways below let **this one file** through, and the third lets one Defender detection through, each only
+after the file's fingerprint matched. None of them switches Windows' protection off.
+
+- **Most PCs: SmartScreen's blue box, "Windows protected your PC".** It says the app is from an unknown publisher.
+  Choose **More info**, check that the file name is `TranscriptShelf-Setup-<version>.exe`, then choose **Run anyway**.
+  This is the usual way; you answer it once for this file.
+- **To open this file without the box:** right-click the installer in File Explorer, choose **Properties**, and on the
+  **General** tab tick **Unblock**, then **OK**. That removes the "downloaded from the internet" mark from this one file
+  (PowerShell's `Unblock-File` does the same), so Windows no longer asks about it. Only do this after the fingerprint
+  matched.
+- **If Microsoft Defender Antivirus blocks or removes the file:** first make sure the entry is about this installer
+  and that you checked the file's fingerprint before Defender acted; if you could not check it, don't allow it, and
+  report it as [SECURITY.md](../SECURITY.md) says. If you did: open **Windows Security**, **Virus & threat protection**,
+  **Protection history**, select the entry, then **Actions**, **Allow on device**. That allows the detection the entry
+  names on this PC, not only this file, so take it back once Transcript Shelf is installed: **Virus & threat
+  protection**, **Allowed threats**, select it and remove it. If the file had been removed, download it again from the
+  page and check its fingerprint again before running it.
+- **Smart App Control is on, or a work PC's policy blocks unsigned apps:** Windows refuses to run the installer, and
+  there is no way past it for this one app (Smart App Control has no list of allowed apps). Wait for the signed release.
+  Turning Smart App Control off would switch it off for every app, so this guide does not ask you to; on a work PC, ask
+  whoever runs it.
+- **After installing, if Windows blocks the transcripts folder:** that is ransomware protection, and it has its own
+  per-app allow list; see "Windows blocks the transcripts folder" under "Detours".
+
+This guide never asks you to switch off SmartScreen (Windows Security's **Reputation-based protection**) or to exclude
+a folder from scans: those would lower the protection for every file, not just this one.
 
 ### Installing from source
 
@@ -192,7 +228,7 @@ expire. Transcript Shelf's own guide buttons in Settings open that file.
   drives do not support. Pick a folder on your main drive.
 - **A folder inside OneDrive or another Git repository.** It works, but that software may copy your notes too; the
   step says so.
-- **SmartScreen warns about the installer.** Expected until it is signed; see "Installing from the installer".
+- **SmartScreen warns about the installer.** Expected until it is signed; see "What Windows shows".
 - **The installer says Transcript Shelf is running.** Quit it from its tray icon (or let a `tshelf run` finish), then
   run the installer again.
 - **HTTP Shortcuts asks "Text to send" on every share.** An older shortcut left variables with the same names, and
