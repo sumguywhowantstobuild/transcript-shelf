@@ -344,9 +344,11 @@ def section_entries(name: str) -> list[str]:
     return entries
 
 
-def test_an_upgrade_clears_only_the_old_library_folder_before_copying():
-    # A file the old build had and the new one dropped would otherwise stay in _internal and could be loaded.
-    assert section_entries("InstallDelete") == ['Type: filesandordirs; Name: "{app}\\_internal"']
+def test_an_upgrade_clears_only_the_old_library_and_licence_folders_before_copying():
+    # A file the old build had and the new one dropped would otherwise stay in _internal and could be loaded; the licence
+    # texts are rewritten with every build, so one for something that is gone must not stay behind either.
+    assert section_entries("InstallDelete") == ['Type: filesandordirs; Name: "{app}\\_internal"',
+                                                'Type: filesandordirs; Name: "{app}\\licences"']
 
 
 def test_the_uninstall_runs_the_cleanup_first_as_the_frozen_connection_says():

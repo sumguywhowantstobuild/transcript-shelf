@@ -36,12 +36,24 @@ analysis = Analysis(
     binaries=[],
     datas=bundle_files.datas(PACKAGE),
     hiddenimports=[],
+    # PySide6's and shiboken6's own Python files are LGPL parts of those libraries: they are collected as plain .py files
+    # next to the libraries (_internal\PySide6, _internal\shiboken6), never packed into the programs' archive, so a person
+    # can replace them as the notices say.
+    module_collection_mode={"PySide6": "py", "shiboken6": "py"},
     hookspath=[],
     runtime_hooks=[],
     excludes=[],
     noarchive=False,
 )
 pyz = PYZ(analysis.pure)
+
+# PyInstaller's Qt hook also collects libssl-3-x64.dll and libcrypto-3-x64.dll from any folder on the build machine's PATH (the
+# first real build took Git for Windows' copies). The program uses Qt for local sockets only, and Qt falls back to Windows' own
+# TLS without them, so they are left out: the bundle then holds only files packaging\licences.py can name, whichever machine
+# builds it.
+OPENSSL_FROM_THE_BUILD_MACHINE = {"libssl-3-x64.dll", "libcrypto-3-x64.dll"}
+analysis.binaries = [entry for entry in analysis.binaries
+                     if Path(entry[0]).name.lower() not in OPENSSL_FROM_THE_BUILD_MACHINE]
 
 # One analysis, one set of files, one archive: each program gets its own entry script (and the shared start-up hooks).
 app_scripts = [script for script in analysis.scripts if script[0] != CLI_ENTRY]

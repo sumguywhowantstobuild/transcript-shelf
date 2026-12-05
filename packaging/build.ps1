@@ -9,9 +9,13 @@ Builds the Transcript Shelf installer from a clean environment and writes its SH
     3. the program's icon file drawn into build\icon (app_icon.py), then PyInstaller: build\dist\TranscriptShelf holds
        TranscriptShelf.exe and tshelf.exe (both carrying that icon) and _internal\
     4. a smoke test: the built tshelf.exe checks a made-up note (proves the bundle starts and finds its data)
-    5. the installer's background pictures drawn, ISCC.exe found from Inno Setup's install, then the installer compiled
-       into build\installer with its .sha256 beside it (not with -BundleOnly); installer.iss itself refuses any Inno
-       Setup but 7.1.x
+    5. the open-source licence texts (packaging\licences.py): every file of the bundle accounted for, licences\ and
+       THIRD-PARTY-NOTICES.txt written into it, and the Qt libraries checked to be separate files that a replaced copy
+       still starts with (in build\qtswap, made-up data only). Inno Setup is found first (not with -BundleOnly), because
+       its licence text is one of them
+    6. the installer's background pictures drawn, then the installer compiled into build\installer with its .sha256
+       beside it (not with -BundleOnly); installer.iss itself refuses any Inno Setup but 7.1.x, and a bundle without the
+       licence texts
 
 Every step stops the script with an error when it fails. Output stays under build\ (git-ignored).
 
@@ -122,7 +126,7 @@ function Find-Iscc {
 Set-Location $Root
 
 Step 'Clean the build folders'
-foreach ($folder in $Venv, $Work, $Dist, $Installer, (Join-Path $Build 'installer-next'), (Join-Path $Build 'smoke')) {
+foreach ($folder in $Venv, $Work, $Dist, $Installer, (Join-Path $Build 'installer-next'), (Join-Path $Build 'smoke'), (Join-Path $Build 'qtswap')) {
     if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
 }
 New-Item -ItemType Directory -Path $Build -Force | Out-Null
@@ -169,16 +173,35 @@ $Smoke = Join-Path $Build 'smoke'
 $note = Capture $VenvPython @((Join-Path $PSScriptRoot 'smoke_note.py'), $Smoke, $Bundle)
 Run (Join-Path $Bundle 'tshelf.exe') @('check', '--root', $Smoke, $note)
 
+# Inno Setup is found before the licence texts are written, because its own licence text is one of them. A bundle-only
+# build makes no installer, so it neither needs Inno Setup nor writes its text.
+$Iscc = $null
+if (-not $BundleOnly) {
+    Step 'Find Inno Setup'
+    $Iscc = Find-Iscc
+    # Its version is checked by installer.iss itself (ISPP's Ver): the compile stops on anything but 7.1.x. The programs
+    # carry no version resource and the banner prints none, so nothing outside the compiler can read it.
+    Write-Host "Inno Setup at $Iscc (installer.iss refuses any version but 7.1.x)"
+}
+
+Step 'Account for every file of the bundle and write its open-source licence texts'
+$Licences = Join-Path $PSScriptRoot 'licences.py'
+$collectArguments = @($Licences, 'collect', $Bundle)
+$verifyArguments = @($Licences, 'verify', $Bundle)
+if ($Iscc) {
+    $collectArguments += @('--inno', (Split-Path -Parent $Iscc))
+    $verifyArguments += '--installer'
+}
+Run $VenvPython $collectArguments
+Run $VenvPython $verifyArguments
+
+Step 'Check that the Qt libraries stay separate files, and that a replaced one is the one loaded (made-up data, build\qtswap)'
+Run $VenvPython @($Licences, 'qt-check', $Bundle, '--work', (Join-Path $Build 'qtswap'))
+
 if ($BundleOnly) {
     Step "Bundle built (-BundleOnly): $Bundle"
     return
 }
-
-Step 'Find Inno Setup'
-$Iscc = Find-Iscc
-# Its version is checked by installer.iss itself (ISPP's Ver): the compile stops on anything but 7.1.x. The programs
-# carry no version resource and the banner prints none, so nothing outside the compiler can read it.
-Write-Host "Inno Setup at $Iscc (installer.iss refuses any version but 7.1.x)"
 
 Step 'Draw the installer''s background pictures (light and dark, every display scaling)'
 $Art = Join-Path $Build 'art'

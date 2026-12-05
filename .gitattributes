@@ -3,3 +3,6 @@
 src/transcript_shelf/scaffold/* -text
 # The library a 0.2.0 build made (tests/data/library_0_2_0) is compared byte for byte with what the renamed app reads.
 tests/data/library_0_2_0/** -text
+# The licence texts are recorded by their SHA-256 (packaging/licences.py) and shipped as they were fetched, so no checkout may
+# change a line ending in them.
+packaging/licence_texts/** -text

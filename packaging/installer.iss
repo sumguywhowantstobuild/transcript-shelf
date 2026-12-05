@@ -19,6 +19,15 @@
 #ifndef OutputDir
   #error "OutputDir is not defined: compile with packaging\build.ps1."
 #endif
+; The open-source licence texts travel with the program: build.ps1 writes THIRD-PARTY-NOTICES.txt and the licences folder into
+; the bundle (packaging\licences.py) before compiling, and the whole bundle is copied below. The installer is never compiled
+; without them, nor without Inno Setup's own licence text (this installer and its uninstaller are Inno Setup's programs).
+#if !FileExists(BundleDir + "\THIRD-PARTY-NOTICES.txt")
+  #error "THIRD-PARTY-NOTICES.txt is not in the bundle: compile with packaging\build.ps1 (it writes the licence texts)."
+#endif
+#if !FileExists(BundleDir + "\licences\inno-setup\license.txt")
+  #error "Inno Setup's licence text is not in the bundle: compile with packaging\build.ps1 (it writes the licence texts)."
+#endif
 
 [Setup]
 ; A fixed id, never computed: a new installer with the same id replaces the old install in place (an upgrade). It is new
@@ -89,8 +98,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [InstallDelete]
 ; An upgrade first clears the bundle's library folder (PyInstaller's one-folder layout), so a file the old build had and
-; the new one dropped never stays behind to be loaded. The window is closed by then: setup refuses while it runs.
+; the new one dropped never stays behind to be loaded. The window is closed by then: setup refuses while it runs. The same for
+; the licence texts, so the text of something the new build no longer holds does not stay behind as a promise.
 Type: filesandordirs; Name: "{app}\_internal"
+Type: filesandordirs; Name: "{app}\licences"
 
 [Files]
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

@@ -53,6 +53,10 @@ All notable changes, newest first. The format follows [Keep a Changelog](https:/
   desktop shortcut and the `tshelf` command on your `PATH`. Uninstalling removes the program, the laptop key and
   the tool's own files by name, and keeps your transcripts. Upgrading installs over the old version. The installer is
   built and installed, upgraded and uninstalled on a clean Windows runner in CI.
+- The installer ships the licence texts of the open-source software it contains (`licences\` and `THIRD-PARTY-NOTICES.txt`
+  in the program folder), says where the matching Qt and PySide6 source is, and names what is downloaded or installed
+  by you and not in the installer. The build stops, naming the file, when a file has no licence text; the Qt libraries
+  stay separate files that can be replaced.
 - Guides: `docs/SETUP.md` (install, first setup, the two ways to keep transcripts, the processor, captions),
   `docs/PHONE.md` (the inbox, both keys, HTTP Shortcuts, renewing, a lost phone), `docs/UPKEEP.md` (updates, making a
   folder a library, a new laptop, stopping use) and `docs/TESTING.md` (the checks, the requirements-to-tests table and

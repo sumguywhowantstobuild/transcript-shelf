@@ -251,6 +251,12 @@ function Test-Installed([string]$AtVersion) {
     $count = Get-PathCount (Get-UserPath) $App
     Report 'the PATH entry is there once' ($count -eq 1) "found $count"
     Report 'the Start menu shortcut is there' (Test-Path -LiteralPath $Shortcut)
+    # The open-source licence texts travel with the program (packaging\licences.py writes them into the bundle): the notices
+    # file, Inno Setup's own text (this installer is its program), and the folder of the rest.
+    $licenceFiles = @(Get-ChildItem -LiteralPath (Join-Path $App 'licences') -Recurse -File -ErrorAction SilentlyContinue)
+    $present = (Test-Path -LiteralPath (Join-Path $App 'THIRD-PARTY-NOTICES.txt') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $App 'licences\inno-setup\license.txt') -PathType Leaf) -and ($licenceFiles.Count -ge 20)
+    Report 'the third-party notices are installed with their licence texts' $present "found $($licenceFiles.Count) licence files"
 }
 
 function New-MadeUpState([string]$Transcripts) {
