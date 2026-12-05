@@ -222,6 +222,10 @@ account with no such entry (the copy then makes its own, to be deleted afterward
 5. **Upgrade.** Build the next patch version (`packaging\build.ps1 -NextVersion` makes it in `build\installer-next`)
    and install it over the open app. *See:* the installer refuses and tells
    you to close it; after **Quit**, it installs; the settings, line and engine are kept; one entry in Installed apps.
+   Then, on the older of the two installs while a newer release is published (the release's own check, as the first
+   release has nothing newer to find): Settings, **Check for a new version**. *See:* "A newer version is out: vX.Y.Z." and,
+   under it, **Open the download page**; pressing it opens the page's download screen in your browser (the button shows
+   only in this state, and the unit tests stand in for the opener, so this is the one real press of it).
 6. **A stray file and an uninstall during `tshelf run`.** Put a made-up file in the working folder, start
    `tshelf run <link>`, then start the uninstall. *See:* the uninstaller refuses because Transcript Shelf is running
    (the run holds the same lock as the window); nothing changes. When the run ends, uninstall again. *See, in front of

@@ -1140,6 +1140,41 @@ def test_version_check_says_what_it_found(make, qtbot, routes, words):
     assert github.calls == [("GET", net.RELEASES_PATH, None, None)]  # no key
 
 
+def test_the_download_page_button_shows_only_when_a_newer_version_is_out(make, qtbot):
+    github = FakeGitHub(release("v0.3.0"))
+    screen = make("", github=github)
+    button = screen.versionDownload
+    assert button.text() == "Open the download page" and not button.isVisible()  # nothing checked yet
+    shown = []
+    for routes, expected in [
+        (release("v0.3.0"), True),
+        (release("v0.2.0"), False),
+        (release("v0.3.0"), True),
+        (release("v0.1.0"), False),
+        (release("v0.3.0"), True),
+        ({("GET", net.RELEASES_PATH): response(404, NOT_FOUND)}, False),
+        (release("v0.3.0"), True),
+        (release("nightly"), False),
+        (release("v0.3.0"), True),
+        ({("GET", net.RELEASES_PATH): net.NetError("The connection to the server failed.")}, False),
+        (release("v0.3.0"), True),
+        ({("GET", net.RELEASES_PATH): response(500)}, False),
+    ]:
+        github.routes = dict(routes)
+        screen.versionCheck.click()
+        assert not button.isVisible()  # while checking, whatever the last answer was
+        settle(qtbot, screen)
+        assert button.isVisible() is expected, routes
+        shown.append(expected)
+    assert shown.count(True) == 6 and shown.count(False) == 6  # the comparison saw both states
+
+
+def test_the_download_page_button_names_its_purpose_and_is_reached_by_keyboard(make):
+    screen = make("")
+    assert screen.versionDownload.accessibleName() == "Open the download page for the newer version in your browser"
+    assert screen.versionDownload.focusPolicy() == Qt.FocusPolicy.StrongFocus
+
+
 def test_the_screen_says_how_each_part_stays_current(make):
     screen = make("")
     words = text_of(screen, "staysCurrent")

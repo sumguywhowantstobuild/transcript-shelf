@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QApplication, QFrame, QLabel, QLineEdit, QPushButt
 from test_theme import contrast
 from test_window import Clock, wait_for
 
-from transcript_shelf import credential, net, phone_screen, resources, settings_screen, theme
+from transcript_shelf import credential, net, opener, phone_screen, proc, resources, settings_screen, theme
 from transcript_shelf.background import Background
 from transcript_shelf.inbox import InboxChecks
 from transcript_shelf.linestore import LineStore
@@ -713,6 +713,197 @@ def test_a_guide_that_cannot_be_opened_says_so(make, link, error):
     link.open_error = error
     click(page, "phoneGuide1")
     assert text_of(page, "phoneReply") == "› The guide could not be opened."
+
+
+# ---- the fixed addresses the guides and the update link open (plan 3, Task 9) ---------------------------------------------
+
+UPDATE_PAGE = "https://transcript-shelf.arielmaningas.com/download/"
+# The four buttons of Phone setup and Renew keys, in the order they are pressed below, then the shortcut's import link (behind
+# REPO_IS_PUBLIC, which the test turns on) and, last, the update link. Written out here, not built from the module's own names.
+GUIDE_PRESSED = [
+    f"{GUIDE}#making-the-phone-key",
+    f"{GUIDE}#installing-http-shortcuts",
+    f"{GUIDE}#importing-the-shortcut",  # Get the shortcut, once the repository is public
+    f"{GUIDE}#renewing-keys",
+]
+
+
+def test_the_guide_and_update_links_are_the_pages_fixed_https_addresses():
+    from urllib.parse import urlsplit
+    assert settings_screen.DOWNLOAD_ADDRESS == UPDATE_PAGE
+    assert phone_screen.GUIDE_ADDRESS == GUIDE
+    assert phone_screen.GUIDE_SECTIONS == ("making-the-phone-key", "installing-http-shortcuts", "importing-the-shortcut",
+                                           "renewing-keys")
+    guides = [phone_screen.guide_address(section) for section in phone_screen.GUIDE_SECTIONS]
+    assert guides == [f"{GUIDE}#{s}" for s in ("making-the-phone-key", "installing-http-shortcuts", "importing-the-shortcut",
+                                                "renewing-keys")]
+    for address in [*guides, UPDATE_PAGE]:
+        parts = urlsplit(address)
+        assert parts.scheme == "https" and parts.query == "" and parts.username is None and parts.password is None
+        assert parts.port is None and parts.hostname == parts.netloc  # no user part, no port
+        assert address.isascii() and address == address.strip() and " " not in address
+    assert {urlsplit(a).netloc for a in guides} == {"github.com"}
+    assert {urlsplit(a).path for a in guides} == {"/sumguywhowantstobuild/transcript-shelf/blob/main/docs/PHONE.md"}
+    update = urlsplit(UPDATE_PAGE)
+    assert (update.netloc, update.path, update.fragment) == ("transcript-shelf.arielmaningas.com", "/download/", "")
+    assert phone_screen.REPO_IS_PUBLIC is False  # the shortcut's import link stays behind its flag until Task 15
+
+
+def test_only_the_fixed_addresses_are_handed_to_the_opener_in_the_source():
+    """Every call that hands something to the window's opener from these two screens, read from the source: the update link is
+    the module's constant, and the guide buttons give a ``guide_address`` of a fixed section or the shortcut's folder."""
+    import re
+    root = Path(settings_screen.__file__).parent
+    settings_source = (root / "settings_screen.py").read_text(encoding="utf-8")
+    assert re.findall(r"\.open_outside\(([^)]*)\)", settings_source) == ["DOWNLOAD_ADDRESS"]
+    phone_source = (root / "phone_screen.py").read_text(encoding="utf-8")
+    assert re.findall(r"\.open_outside\(([^)]*)\)", phone_source) == ["target"]  # the one wrapper, ``_open``
+    assert re.findall(r"self\._open\(([^\n]*)\)", phone_source) == ['guide_address(section)', "shortcut.parent",
+                                                                     'guide_address("renewing-keys")']
+    assert re.findall(r"self\.open_guide\(([^\n]*)\)", phone_source) == ['self.sender().property("section")',
+                                                                         '"importing-the-shortcut"']
+
+
+def answered(tag_and_more):
+    return {("GET", net.RELEASES_PATH): response(200, tag_and_more)}
+
+
+NEWER = {"tag_name": "v9.9.9"}
+# Release answers that carry an address or odd text in their fields: only the made-up ``MU-`` values are ever used.
+ODD_NEWER = {"tag_name": "v9.9.9", "name": "MU-name https://evil.invalid/MU-name", "html_url": "https://evil.invalid/MU-release",
+             "body": "Download from https://evil.invalid/MU-body", "assets": [{"browser_download_url": "https://evil.invalid/MU-a"}]}
+ODD_TAGS = ["https://evil.invalid/MU-tag", "v9.9.9/../MU", "v9.9.9\nhttps://evil.invalid/MU", "javascript:MU", "v9.9.9?MU=1",
+            "..\\..\\MU", "", None, 9, ["v9.9.9"]]
+
+
+def press_every_guide_and_the_update_control(make, qtbot, link, github, text=""):
+    """Drive the real screens: the four guide buttons (the shortcut's import link on, as after the go-public), then the version
+    check and, when it is shown, the update control. Returns what the opener got, in order."""
+    screen = make(text, github=github)
+    page = phone(screen)
+    for name in ("phoneGuide1", "phoneGuide2", "phoneGuide3"):
+        click(page, name)
+    page.backButton.click()
+    page = renew(screen)
+    click(page, "renewGuide1")
+    page.backButton.click()
+    screen.versionCheck.click()
+    settle(qtbot, screen)
+    if screen.versionDownload.isVisible():
+        screen.versionDownload.click()
+    return list(link.opened)
+
+
+def test_the_opener_gets_only_those_fixed_addresses(make, qtbot, link, monkeypatch):
+    monkeypatch.setattr(phone_screen, "REPO_IS_PUBLIC", True)
+    # a newer version: the four guides, then the download page
+    github = FakeGitHub(answered(ODD_NEWER))
+    assert press_every_guide_and_the_update_control(make, qtbot, link, github) == [*GUIDE_PRESSED, UPDATE_PAGE]
+    # settings that hold other addresses and names change nothing
+    link.opened.clear()
+    text = "INBOX_REPO=MU-owner/MU-inbox\nTRANSCRIPTS_REMOTE=https://evil.invalid/MU.git\nTHEME=Light\n"
+    assert press_every_guide_and_the_update_control(make, qtbot, link, FakeGitHub(answered(NEWER)), text) == [
+        *GUIDE_PRESSED, UPDATE_PAGE]
+    # a tag that is not a version, in any shape: no update control at all, the guides unchanged
+    for tag in ODD_TAGS:
+        link.opened.clear()
+        got = press_every_guide_and_the_update_control(make, qtbot, link, FakeGitHub(answered({"tag_name": tag})))
+        assert got == GUIDE_PRESSED, tag
+    for other in ({"tag_name": "v0.2.0"}, {"tag_name": "v0.1.0"}, "not a release", ["v9.9.9"], None):
+        link.opened.clear()
+        got = press_every_guide_and_the_update_control(make, qtbot, link, FakeGitHub(answered(other)))
+        assert got == GUIDE_PRESSED, other
+
+
+@pytest.mark.parametrize("sneak", [
+    lambda screen: f"{settings_screen.DOWNLOAD_ADDRESS}{screen.versionResult.text().split(': ')[1].rstrip('.')}",  # the tag in it
+    lambda screen: screen.versionResult.text(),  # the shown words as the address
+])
+def test_the_fixed_address_test_fires_when_the_tag_is_put_into_the_link(make, qtbot, link, monkeypatch, sneak):
+    """The check above is not vacuous: with the update control planted to open an address built from the tag, the list it
+    compares is no longer the fixed one."""
+    monkeypatch.setattr(phone_screen, "REPO_IS_PUBLIC", True)
+
+    def planted(self):
+        self._page_link().open_outside(sneak(self))
+
+    monkeypatch.setattr(SettingsScreen, "_open_download_page", planted)
+    got = press_every_guide_and_the_update_control(make, qtbot, link, FakeGitHub(answered(NEWER)))
+    assert len(got) == 5 and got != [*GUIDE_PRESSED, UPDATE_PAGE] and "v9.9.9" in got[-1]
+
+
+def test_the_download_page_control_opens_the_page_and_says_so_when_it_cannot(make, qtbot, link):
+    screen = make("", github=FakeGitHub(answered(NEWER)))
+    screen.versionCheck.click()
+    settle(qtbot, screen)
+    assert text_of(screen, "versionResult") == "A newer version is out: v9.9.9." and screen.versionDownload.isVisible()
+    assert not screen.versionOpenResult.isVisible()
+    screen.versionDownload.click()
+    assert link.opened == [UPDATE_PAGE] and not screen.versionOpenResult.isVisible()
+    for error in (OSError("no app"), ValueError("not one the tool opens")):
+        link.open_error = error
+        screen.versionDownload.click()
+        assert text_of(screen, "versionOpenResult") == "The download page could not be opened." and screen.versionOpenResult.isVisible()
+        assert text_of(screen, "versionResult") == "A newer version is out: v9.9.9."  # the answer is still said
+        link.open_error = None
+        screen.versionCheck.click()  # the next check clears the message
+        assert not screen.versionOpenResult.isVisible()
+        settle(qtbot, screen)
+    assert link.opened == [UPDATE_PAGE]
+
+
+def test_a_later_successful_open_takes_the_could_not_be_opened_line_away(make, qtbot, link):
+    screen = make("", github=FakeGitHub(answered(NEWER)))
+    screen.versionCheck.click()
+    settle(qtbot, screen)
+    link.open_error = OSError("no app")
+    screen.versionDownload.click()
+    assert screen.versionOpenResult.isVisible() and link.opened == []
+    link.open_error = None
+    screen.versionDownload.click()
+    assert link.opened == [UPDATE_PAGE] and not screen.versionOpenResult.isVisible()  # it opened: no complaint stays
+
+
+def test_the_real_opener_path_accepts_the_fixed_addresses_and_hands_them_to_the_helper(make, qtbot, link, monkeypatch):
+    """The window gives the screens ``proc.open_outside``, which asks ``opener.allowed`` and starts the helper that calls the
+    shell. Here the screens' link is that real function, with only the two calls that would start a program replaced by
+    recorders: the download page and the four guide sections are accepted and reach the helper's own shell call."""
+    started, shell = [], []
+    monkeypatch.setattr(proc, "start_outside", started.append)
+    monkeypatch.setattr(opener, "_shell_open", lambda target: shell.append(target) or True)
+    monkeypatch.setattr(phone_screen, "REPO_IS_PUBLIC", True)
+    for address in [UPDATE_PAGE, *GUIDE_PRESSED]:
+        assert opener.allowed(address) is True, address
+    link.open_outside = proc.open_outside  # what ``MainWindow`` passes on (``app.py``: ``open_outside=open_outside``)
+    assert press_every_guide_and_the_update_control(make, qtbot, link, FakeGitHub(answered(NEWER))) == []  # (nothing recorded by the fake)
+    assert [cmd[-1] for cmd in started] == [*GUIDE_PRESSED, UPDATE_PAGE]
+    assert all(cmd[-2] == "--" for cmd in started)
+    for cmd in started:  # the helper, given what was started
+        assert opener.main(cmd[-2:]) == 0
+    assert shell == [*GUIDE_PRESSED, UPDATE_PAGE]
+
+
+def test_with_no_window_behind_the_screen_the_download_control_opens_nothing(qtbot, tmp_path, home, bg, monkeypatch):
+    """A screen with no window behind it (its link never attached) does nothing when the control is pressed: no helper is
+    started and no shell call is made (both recorded), and no complaint is shown."""
+    started, shell = [], []
+    monkeypatch.setattr(proc, "start_outside", started.append)
+    monkeypatch.setattr(opener, "_shell_open", lambda target: shell.append(target) or True)
+    monkeypatch.setattr(os, "startfile", lambda *a, **k: shell.append(a), raising=False)
+    write_file(home, "")
+    settings = load_settings(home, {"USERPROFILE": str(tmp_path / "profile")})
+    screen = SettingsScreen(home, settings, submit=bg.submit, github=FakeGitHub(answered(NEWER)),
+                            git=lambda *a, **k: Result(128, "", ""), which=lambda name: None, today=lambda: TODAY,
+                            ask_unsaved=lambda parent: "cancel", ask_replace=lambda parent: False,
+                            choose_folder=lambda parent, start: "", poll_ms=10, on_saved=lambda changes: None)
+    qtbot.addWidget(screen)
+    screen.show()
+    screen.versionCheck.click()
+    settle(qtbot, screen)
+    assert text_of(screen, "versionResult") == "A newer version is out: v9.9.9." and screen.versionDownload.isVisible()
+    screen.versionDownload.click()
+    assert not screen.versionOpenResult.isVisible()
+    assert started == [] and shell == []
 
 
 # ---- step 6 and Check now ---------------------------------------------------------------------------------------------

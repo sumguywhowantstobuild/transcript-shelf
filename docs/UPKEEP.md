@@ -9,7 +9,7 @@ What updates itself, and what does not (Settings, **Updates**, says the same):
 
 | Part | How it stays current |
 |---|---|
-| Transcript Shelf | Not by itself. Settings, **Check for a new version**, looks at the project's releases page and says "A newer version is out: &lt;version&gt;." or "You have the newest version." You download the newer installer from [the download page](https://transcript-shelf.arielmaningas.com/download/), check its fingerprint as in [SETUP.md](SETUP.md#installing-from-the-installer), and install it over the old one. |
+| Transcript Shelf | Not by itself. Settings, **Check for a new version**, looks at the project's releases page and says "A newer version is out: &lt;version&gt;." or "You have the newest version." When a newer one is out, **Open the download page** appears under the words and opens the page in your browser. You download the newer installer from [the download page](https://transcript-shelf.arielmaningas.com/download/), check its fingerprint as in [SETUP.md](SETUP.md#installing-from-the-installer), and install it over the old one. |
 | yt-dlp | Updates itself at each start (it is run once per start with its own update option). |
 | The speech engine | Fixed, and checked by SHA-256 fingerprints. A new Transcript Shelf says when it needs a newer engine, and the setup fetches it. It is never replaced silently. |
 | FFmpeg, Git, Deno | Through their own installers (for example `winget upgrade --id Gyan.FFmpeg -e`). Transcript Shelf checks at each start that they are found. |

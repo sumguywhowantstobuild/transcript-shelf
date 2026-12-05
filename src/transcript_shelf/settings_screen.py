@@ -97,6 +97,11 @@ _UNSAVED_QUESTION = "You have unsaved changes in Settings."
 _WORD_LIMIT = 60
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _CHECKING = "Checking…"
+# Where "A newer version is out" sends the person: the page's download screen, which shows the warnings and the installer's
+# fingerprint before the download. A fixed address: nothing the version check reads (the tag, a field of the answer) and no
+# setting ever goes into it (``tests/test_phone_screen.py`` keeps it).
+DOWNLOAD_ADDRESS = "https://transcript-shelf.arielmaningas.com/download/"
+_DOWNLOAD_NOT_OPENED = "The download page could not be opened."
 _BACKUP_NOT_GITHUB = ("That is not a GitHub address. Use https://github.com/owner/name or "
                       "git@github.com:owner/name.git.")
 _BACKUP_WORDS = {
@@ -769,6 +774,15 @@ class SettingsScreen(QWidget):
         self.versionResult = _text("versionResult")
         _show(self.versionResult, "")
         body.addWidget(self.versionResult)
+        self.versionDownload = _button("versionDownload", "Open the download page")  # only while a newer version is out
+        self.versionDownload.setProperty("tone", "accent")
+        self.versionDownload.setAccessibleName("Open the download page for the newer version in your browser")
+        self.versionDownload.clicked.connect(self._open_download_page)
+        self.versionDownload.setVisible(False)
+        body.addLayout(_row(self.versionDownload, stretch=None))
+        self.versionOpenResult = _text("versionOpenResult")
+        _show(self.versionOpenResult, "")
+        body.addWidget(self.versionOpenResult)
         stays = _text("staysCurrent", muted=True)
         ui.plain(stays, _STAYS_CURRENT)
         body.addWidget(stays)
@@ -1489,6 +1503,8 @@ class SettingsScreen(QWidget):
         if not self.versionCheck.isEnabled():
             return
         self._show_version(_CHECKING)
+        self.versionDownload.setVisible(False)  # the last answer no longer stands while a new one is out
+        _show(self.versionOpenResult, "")
         self.versionCheck.setEnabled(False)
         github = self._github
         self._start("version", lambda: net.check_release(_version.__version__, github), "_version_checked")
@@ -1512,6 +1528,16 @@ class SettingsScreen(QWidget):
             "unreadable": "The newest release has a name this version cannot read.",
         }[answer.state]
         self._show_version(words, "ok" if answer.state == "update" else "")
+        self.versionDownload.setVisible(answer.state == "update")
+
+    def _open_download_page(self) -> None:
+        """The download page, in the person's own browser, through the same opener the phone buttons use. The address is the
+        module's constant, never built from the answer."""
+        _show(self.versionOpenResult, "")  # a complaint from an earlier press does not outlive a press that works
+        try:
+            self._page_link().open_outside(DOWNLOAD_ADDRESS)
+        except (OSError, ValueError):
+            _show(self.versionOpenResult, _DOWNLOAD_NOT_OPENED, "bad")
 
     # ---- the narrow layout ------------------------------------------------------------------------------------------
 
