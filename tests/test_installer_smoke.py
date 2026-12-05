@@ -239,32 +239,45 @@ def upkeep_going_back() -> str:
 def test_upkeep_describes_the_way_back_that_passed():
     """``upkeep_describes_the_way_back_that_passed``: the guide's way back is the one the script checks (the older installer run
     over the newer install), says plainly that uninstalling first is no way back, and names no restore of a copy as the way back
-    (the script does not check one). A plain copy of the working folder before going back is a safety step, so it is allowed,
-    and pinned: it comes before the download. Step 2 picks a release not marked withdrawn and checks its SHA-256."""
+    (the script does not check one). A plain copy of the working folder is a safety step, so it is allowed, and pinned: it is
+    its own step after Quit (a copy taken while the app writes its line can be broken) and before the download. Putting the
+    copy back is named only for the case the step back did not work, after the newer installer is run again. The release to
+    pick is the newest full release (not a pre-release) older than the one you have, not marked withdrawn, with its SHA-256
+    checked before it is run."""
     section = upkeep_going_back().lower()
     script = SMOKE.read_text(encoding="utf-8")
     assert "-StepBack" in script and "the step back" in script  # the way the guide describes is the mode the script has
     assert "older installer" in section and "over" in section and "in place" in section
     assert "uninstall" in section and "working folder" in section and "key" in section  # why uninstalling is not the way back
     assert "keeps your settings, line, key" in section.replace("\n", " ")
-    def names_a_restore_way(text: str) -> bool:
-        """A restore of a copy as the way back: the word itself, or the copy put back."""
-        return bool(re.search(r"restor|put (?:the|your) copy back|copy it back", text))
-
-    assert not names_a_restore_way(section)
-    # The check fires: a guide that says to uninstall, copy the folder and restore it describes a way the script does not run,
-    # and so does one that puts the copy back by other words; the safety copy alone is not one.
-    assert names_a_restore_way("uninstall, copy the working folder, install the older one, then restore the copy")
-    assert names_a_restore_way("uninstall, install the older one, then copy it back")
-    assert not names_a_restore_way("copy the working folder somewhere safe first, then run the older installer over the newer one")
-    # The safety copy: said in plain words, before the steps that download and run the older installer.
     section = re.sub(r"\s+", " ", section)  # the guide's lines are wrapped
-    copy_at = section.index("copy the folder")
-    assert "first" in section[copy_at:copy_at + 200] and copy_at < section.index("1. quit")
-    # Step 2: a release not marked withdrawn (a pre-release with a withdrawn line), and its SHA-256 checked before it is run.
-    step_two = re.search(r"2\. (.*?) 3\. ", section).group(1)
-    assert "not marked withdrawn" in step_two and "pre-release" in step_two and "withdrawn line" in step_two
-    assert "sha-256" in step_two and "release page" in step_two and step_two.index("sha-256") < step_two.index("run its installer")
+
+    def restore_ways(text: str) -> list[str]:
+        """Each sentence that puts a copy back as the way back: the word itself, or the copy put back by other words, in a
+        sentence that does not first run the newer installer again (that one undoes a step back that did not work)."""
+        sentences = re.split(r"(?<=[.:])\s+", text)
+        return [s for s in sentences if re.search(r"restor|put (?:the|your) copy back|copy it back", s)
+                and "newer installer again" not in s]
+
+    assert restore_ways(section) == []
+    assert "newer installer again" in section and re.search(r"put (?:the|your) copy back", section)  # how to use the copy
+    # The check fires: a guide that says to uninstall, copy the folder and restore it describes a way the script does not run,
+    # and so does one that puts the copy back by other words; the safety copy alone is not one, nor the undo after a failed
+    # step back.
+    assert restore_ways("uninstall, copy the working folder, install the older one, then restore the copy.") != []
+    assert restore_ways("uninstall, install the older one, then copy it back.") != []
+    assert restore_ways("copy the working folder somewhere safe, then run the older installer over the newer one.") == []
+    assert restore_ways("if it does not open, run the newer installer again, then put the copy back.") == []
+    # The safety copy is its own step, after Quit and before the step that downloads and runs the older installer.
+    quit_at = section.index("1. quit")
+    copy_at = section.index("copy the folder", quit_at)
+    download_at = section.index("releases page", quit_at)
+    assert quit_at < copy_at < download_at and re.search(r"2\. copy the folder", section)
+    # The release step: the newest full release older than yours, not marked withdrawn, its SHA-256 checked before it is run.
+    step = re.search(r"3\. (.*?) 4\. ", section).group(1)
+    assert "newest full release (not a pre-release) older than the one you have" in step
+    assert "withdrawn line" in step  # a withdrawn release is a pre-release with a withdrawn line, so it is never the pick
+    assert "sha-256" in step and "release page" in step and step.index("sha-256") < step.index("run its installer")
     # The guide's claim of what stays is the script's list (the settings, the line and the key are each checked by name).
     for name in ("settings.env", "line.db"):
         assert f"'{name}'" in script

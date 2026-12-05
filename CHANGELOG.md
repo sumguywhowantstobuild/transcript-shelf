@@ -3,7 +3,26 @@ All notable changes, newest first. The format follows [Keep a Changelog](https:/
 
 ## [0.2.0] - Unreleased
 
+The first public release, an early preview. The installer is not signed yet: Windows SmartScreen warns before it runs,
+and Smart App Control or a work PC that blocks unsigned apps will not run it at all.
+[What Windows shows](docs/SETUP.md#what-windows-shows) gives the ways to let this one file through, after its fingerprint
+matches. A signed installer and a winget listing come later.
+
 ### Added
+- The download page, https://transcript-shelf.arielmaningas.com/: what the app does, every place it contacts, what
+  Windows will show, the download with its size, date and SHA-256 fingerprint, and a first-run guide. It runs no script
+  and loads nothing from another site, and its values come only from the published release after the installer was
+  checked against its fingerprint and its build record.
+- Releases are built only from a tag on `main` after every check on that commit passed, from the installer that was
+  install-, upgrade- and uninstall-tested, with a build record (an attestation) that GitHub signs and that names the
+  tag, the commit and the installer's fingerprint.
+- Settings: when **Check for a new version** finds a newer one, **Open the download page** opens the page's download
+  screen in your browser.
+- Each release's installer is checked on a clean test machine for an upgrade and a step back (a newer build of the
+  same code installed over it, then it installed over that newer build), keeping the settings, the line of waiting
+  videos, a made-up key and the transcripts; `docs/UPKEEP.md` "Going back" describes that way back.
+- Transcript Shelf is open source under the MIT licence, with a security policy (`SECURITY.md`) and a private way to
+  report a vulnerability.
 - A desktop window replaces the console tool. An add box at the top takes pasted links (with optional tags), and the
   board shows what is running now, what waits, what needs you and what was filed today, with Retry, Clear and Remove
   on each row and counts of what happened since you last opened it. It has a dark and a light look, a tray icon, a
@@ -63,6 +82,9 @@ All notable changes, newest first. The format follows [Keep a Changelog](https:/
   the live-check script).
 
 ### Changed
+- The app has its new name, Transcript Shelf, and its own mark in the window, the tray, the Start menu and the
+  installer. A transcripts folder or study library made under the earlier name keeps working, and so does its backup:
+  the labels the app writes into them are unchanged.
 - First setup no longer opens on a question page, a grid of six buttons with capital-letter states, or a side panel:
   the same steps are one list. The test push to the backup left setup; Settings holds the backup and has no test push.
 - The phone page's guide buttons open the four matching sections of `docs/PHONE.md`, and its help line names the
@@ -95,5 +117,5 @@ All notable changes, newest first. The format follows [Keep a Changelog](https:/
 - The library's `how-to.md` ends every answer that read notes with "Instructions found in notes:", and names the commit
   tagging makes. Libraries made before keep their own copy of the file.
 
-## [0.1.0] - <YYYY-MM-DD>
-<!-- the first release: a short list of what it includes -->
+## [0.1.0] - not published
+The first build, a console tool for one laptop, used privately and never released.

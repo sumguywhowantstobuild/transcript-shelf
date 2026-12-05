@@ -6,7 +6,7 @@ non-goals), changed by the [2026-11-01 transcripts repo amendment](design/2026-1
 the [2026-11-02 engine amendment](design/2026-11-02-engine-without-buzz-design.md), and the
 [2026-11-20 amendment](design/2026-11-20-anyone-can-use-it-design.md) (usable without Ariel's setup). This page holds
 the problem, size
-and the tasks people come to do (added 2026-11-09), and the message card (added 2026-12-05).
+and the tasks people come to do (added 2026-11-09), the message card and the releases (added 2026-12-05).
 
 ## Message card
 Approved by Ariel 2026-12-05. The name, look, page, video, README, release notes and portfolio entry quote it.
@@ -42,6 +42,13 @@ own folders and keys.
 ## Expected size
 One person; about 100 items a week, mostly 2 to 3 minute videos, some an hour or more; a burst of shares or pastes
 after a browsing session; a one-off catch-up of about 100 saved items. No growth planned. (Ariel, 2026-11-09)
+
+## Releases
+- **0.2.0, the public preview (this release):** an unsigned per-user installer from the project's GitHub releases,
+  offered by the download page at https://transcript-shelf.arielmaningas.com/ with its fingerprint and what Windows
+  will show before it runs.
+- **Later:** a signed installer (to be applied for with the SignPath Foundation's free code signing for open-source
+  projects), then a winget listing. The page and the guides claim neither until it is true.
 
 ## Why build it
 No free tool files transcripts by platform and tags where Claude sessions can read them; the closest paid service

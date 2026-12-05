@@ -320,3 +320,66 @@ def test_the_phone_pages_guide_buttons_land_on_sections_that_exist():
     anchors = anchors_of(guide.read_text(encoding="utf-8"))
     assert len(phone_screen.GUIDE_SECTIONS) == 4
     assert [s for s in phone_screen.GUIDE_SECTIONS if s not in anchors] == []
+
+
+# ---- the 0.2.0 release documents --------------------------------------------------------------------------------------
+
+def changelog_section(version: str) -> str:
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    start = text.index(f"\n## [{version}]")
+    following = re.search(r"\n## \[", text[start + 1:])
+    return text[start:start + 1 + following.start()] if following else text[start:]
+
+
+def test_the_changelog_holds_no_template_placeholder():
+    """The changelog is published with the repository: no template stub such as a ``<YYYY-MM-DD>`` date or an HTML comment
+    left from the project kit. The check is shown to fire on the kit's own stub."""
+    def placeholders(text: str) -> list[str]:
+        return re.findall(r"<YYYY-MM-DD>|<!--|\[Unreleased\]: <", text)
+
+    assert placeholders("## [0.1.0] - <YYYY-MM-DD>\n<!-- the first release -->") != []
+    assert placeholders((ROOT / "CHANGELOG.md").read_text(encoding="utf-8")) == []
+
+
+def test_the_0_2_0_entry_stays_unreleased_and_says_what_is_unsigned():
+    """``[0.2.0]`` stays "Unreleased" until the release is promoted, when its date is written in the same place (so either
+    is accepted, and nothing else), and says plainly that the installer is not signed and that Windows warns about it,
+    with the per-file ways past in SETUP. It names this release's public pieces: the new name, the MIT licence, the
+    security policy, the download page, the build record and the download link in Settings."""
+    section = changelog_section("0.2.0")
+    flat = re.sub(r"\s+", " ", section)
+    heading = re.compile(r"\n## \[0\.2\.0\] - (?:Unreleased|20\d\d-[01]\d-[0-3]\d)\n")
+    assert heading.match(section)
+    assert heading.match("\n## [0.2.0] - 2026-12-20\n") and not heading.match("\n## [0.2.0] - soon\n")
+    assert "not signed" in flat and "Windows" in flat and "SmartScreen" in flat
+    assert "docs/SETUP.md#what-windows-shows" in flat
+    for piece in ("new name", "MIT", "SECURITY.md", "transcript-shelf.arielmaningas.com", "build record",
+                  "Open the download page"):
+        assert piece in flat, piece
+
+
+def test_the_prd_names_this_release_and_what_comes_later():
+    """The PRD's releases: 0.2.0 is the public preview (an unsigned installer from GitHub's releases and the download page);
+    a signed installer and a winget listing come later, and the page claims neither until they are true."""
+    text = (ROOT / "docs" / "PRD.md").read_text(encoding="utf-8")
+    start = text.index("\n## Releases\n")
+    following = re.search(r"\n## ", text[start + 1:])
+    section = re.sub(r"\s+", " ", text[start:start + 1 + following.start()] if following else text[start:])
+    now, _, later = section.partition("Later")
+    assert later, "the section names what comes later"
+    assert "0.2.0" in now and "public preview" in now and "unsigned" in now and "download page" in now
+    assert "signed" in later and "SignPath" in later and "winget" in later
+
+
+def test_the_live_press_of_the_download_button_is_one_this_release_can_run():
+    """TESTING's live press of **Open the download page** names a check this release can run: after the release is
+    published, a build with a lower version (made locally, never published) in a spare Windows account, not "the older of
+    two installs" after a newer release, which the first release never has."""
+    text = re.sub(r"\s+", " ", (ROOT / "docs" / "TESTING.md").read_text(encoding="utf-8"))
+    at = text.index("**Open the download page**")
+    around = text[max(0, at - 700):at + 400]
+    assert "older of the two installs" not in text
+    assert "lower version" in around and "never published" in around and "spare" in around
+    # The app's check reads GitHub's newest full release, so the press waits until the release is promoted.
+    assert "promoted to a full release" in around and "pre-release" in around
+    assert "__version__" in around and "build.ps1" in around  # how to make the lower-version build

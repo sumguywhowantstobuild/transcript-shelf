@@ -559,11 +559,23 @@ def test_hanging_git_stopped_at_limit(pushing, monkeypatch, tmp_path):
     monkeypatch.setattr(commit, "PUSH_SECONDS", 1)
     pids = tmp_path / "pids"
     monkeypatch.setenv("FAKE_GIT_PIDS", str(pids))
-    hang = Spy(lambda cmd, kw: run([sys.executable, str(FAKE_GIT_HANG)], **kw) if "push" in cmd else None)
-    started = time.monotonic()
-    result = push_backup(pushing, git=hang)
-    elapsed = time.monotonic() - started
-    assert result.state == "pending" and result.ahead == 1 and elapsed < 8
+    # The limit is timed on the push itself: the backup's other git calls (status, counting what is ahead) are ordinary and
+    # slow down when every core is busy, so timing the whole call failed twice under the full parallel run (8.5 s, 9.2 s
+    # against 8 s, 2026-12-05) while the hang was stopped on time.
+    pushes: list[float] = []
+
+    def hanging_push(cmd, kw):
+        if "push" not in cmd:
+            return None
+        began = time.monotonic()
+        try:
+            return run([sys.executable, str(FAKE_GIT_HANG)], **kw)
+        finally:
+            pushes.append(time.monotonic() - began)
+
+    result = push_backup(pushing, git=Spy(hanging_push))
+    assert result.state == "pending" and result.ahead == 1
+    assert len(pushes) == 1 and pushes[0] < 6  # stopped near its 1 s limit, never left to hang (the fake sleeps far longer)
     parent, child = open_listed(pids)  # each None once ended (and not mistaken for a process given its number since)
     try:
         assert parent is None or wait_until_gone(parent, 3)  # the program and what it started are both ended

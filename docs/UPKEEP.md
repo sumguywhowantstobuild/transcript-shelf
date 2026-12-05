@@ -27,14 +27,20 @@ retried.
 
 ## Going back
 
-To go back to an older Transcript Shelf, run the older installer over the newer one, in place. As a safety step, copy the
-folder `%LOCALAPPDATA%\transcript-shelf` somewhere safe first, so that if the older version cannot read what the newer one
-saved, your files are still there.
+To go back to an older Transcript Shelf, run the older installer over the newer one, in place.
 
 1. Quit Transcript Shelf from its tray icon (**Quit**) and let any `tshelf run` finish.
-2. From the project's releases page, pick the last release that is not marked withdrawn (a pre-release with a withdrawn
-   line), check its SHA-256 against the release page, then run its installer. Do not uninstall first.
-3. Open Transcript Shelf again.
+2. Copy the folder `%LOCALAPPDATA%\transcript-shelf` somewhere safe, as a safety step, so that your files are still
+   there if the older version cannot read what the newer one saved. Make the copy now, after Quit: a copy made while
+   the app is still writing its line of waiting videos can be broken.
+3. From the project's releases page, pick the newest full release (not a pre-release) older than the one you have; a
+   withdrawn release is marked as a pre-release with a withdrawn line, so it is never that one. Check its SHA-256
+   against the release page, then run its installer. Do not uninstall first.
+4. Open Transcript Shelf again.
+
+If the older version does not open or cannot read your line, quit it, run the newer installer again (the one you had,
+from its release page, with its SHA-256 checked), then put the copy back in place of `%LOCALAPPDATA%\transcript-shelf`
+before you open Transcript Shelf. The first public release, 0.2.0, has no older release to go back to.
 
 The older installer replaces the program and keeps your settings, line, key, engine and transcripts, as a newer one does
 over an older one. Uninstalling first is not a way back: the uninstall removes the working folder and the laptop key (see
