@@ -15,7 +15,8 @@ name: Release
 #              main's, the tag is a plain release tag whose commit is on main, the tag and the app's version at that commit are
 #              the same, and every job of CI's push run on main for that commit succeeded on its latest attempt.
 #   build      read-only. The reusable workflow CI runs on every pull request and push to main: it builds the installer from the
-#              tag's commit and runs the install, upgrade and uninstall checks on those exact bytes.
+#              tag's commit and runs the install, upgrade, step back and uninstall checks on those exact bytes (the step back,
+#              the older installer over the newer install, is on for the release and off for a push or a pull request).
 #   inspect    no rights. The installer is the file the build output (its digest), named for the tag's version, with that
 #              version inside it.
 #   attest     signs, no checkout. The installer's digest, by digest: GitHub's build provenance, and a second statement that
@@ -100,6 +101,7 @@ jobs:
     uses: ./.github/workflows/build-installer.yml
     with:
       source: ${{ needs.authorize.outputs.source }}
+      step_back: true # the release is where the way back is proved: always on, never decided by the event
 
   inspect:
     name: Inspect the built installer

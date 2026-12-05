@@ -5,15 +5,20 @@ Installs, upgrades and uninstalls the real Transcript Shelf installer on a clean
 did and did not touch.
 
 .DESCRIPTION
-  installer_smoke.ps1 -Installer <TranscriptShelf-Setup-N.exe> -Upgrade <TranscriptShelf-Setup-N+1.exe> -SmokeRoot <folder>
+  installer_smoke.ps1 -Installer <TranscriptShelf-Setup-N.exe> -Upgrade <TranscriptShelf-Setup-N+1.exe> -SmokeRoot <folder> [-StepBack]
   installer_smoke.ps1 -SelfTest
 
 1. Install N silently: both programs, one Installed apps entry at N, the PATH entry once, the Start menu shortcut, and the
    installed tshelf.exe checking the build's made-up note in -SmokeRoot (build.ps1's smoke folder).
 2. Plant a made-up working folder (settings naming a made-up transcripts folder outside it, line, a run folder, a marked
    engine, marked captions; the inbox key under its real target, on the runner only) and a stray file in _internal.
-3. Install N+1 over it: one entry at N+1, the PATH entry once, the stray file gone, the planted files unchanged.
-4. Uninstall silently, waiting at most $UninstallSeconds for it to finish: a box nobody can see would hold it, and fails
+3. Install N+1 over it: one entry at N+1, the PATH entry once, the stray file gone, the planted files unchanged and the key
+   still stored.
+4. With -StepBack: install N again over N+1 (the way back; Inno Setup does not refuse an older installer over a newer
+   install): one entry at N, the PATH entry once, a stray file of the newer build gone, the program running, the planted
+   files unchanged and the key still stored. The release and a start by hand run it; the routine checks of a push or a
+   pull request leave it out.
+5. Uninstall silently, waiting at most $UninstallSeconds for it to finish: a box nobody can see would hold it, and fails
    here. Then the program folder, entry, PATH entry, shortcut, working folder and key are gone, and the made-up
    transcripts folder is unchanged.
 
@@ -29,6 +34,7 @@ param(
     [string]$Installer = '',
     [string]$Upgrade = '',
     [string]$SmokeRoot = '',
+    [switch]$StepBack,
     [switch]$SelfTest
 )
 
@@ -91,6 +97,18 @@ function Get-KeyState([string]$Listing, [string]$Target) {
     return 'unreadable'
 }
 
+# Whether version $A is lower than $B (both N.N.N), compared as numbers: 0.2.10 is higher than 0.2.9, which a text comparison
+# would get the other way round.
+function Test-IsOlder([string]$A, [string]$B) {
+    return ([version]$A) -lt ([version]$B)
+}
+
+# Whether the file $Name is in both Get-TreeHashes results with the same digest. A file in neither is not "kept" (two empty
+# snapshots must never compare as the same).
+function Test-FileKept([hashtable]$Before, [hashtable]$After, [string]$Name) {
+    return $Before.ContainsKey($Name) -and $After.ContainsKey($Name) -and ($Before[$Name] -eq $After[$Name])
+}
+
 # True as soon as $Condition holds, false once $Seconds have passed without it.
 function Wait-Until([scriptblock]$Condition, [int]$Seconds) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -119,12 +137,14 @@ function Invoke-SelfTest {
         Report 'a hidden file is compared too' ($before.ContainsKey('.hidden-marker'))
 
         Set-Content -LiteralPath (Join-Path $right 'sub\b.txt') -Value 'MU-b changed' -Encoding ascii
-        $changed = Compare-Trees $before (Get-TreeHashes $right)
+        $changedTree = Get-TreeHashes $right
+        $changed = Compare-Trees $before $changedTree
         Report 'a changed file is found' ($changed.Count -eq 1 -and $changed[0] -eq 'changed: sub\b.txt') ($changed -join '; ')
 
         Remove-Item -LiteralPath (Join-Path $right 'a.txt')
         Set-Content -LiteralPath (Join-Path $right 'sub\b.txt') -Value 'MU-b' -Encoding ascii
-        $missing = Compare-Trees $before (Get-TreeHashes $right)
+        $missingTree = Get-TreeHashes $right
+        $missing = Compare-Trees $before $missingTree
         Report 'a missing file is found' ($missing.Count -eq 1 -and $missing[0] -eq 'missing: a.txt') ($missing -join '; ')
 
         Set-Content -LiteralPath (Join-Path $right 'a.txt') -Value 'MU-a' -Encoding ascii
@@ -151,6 +171,16 @@ function Invoke-SelfTest {
         $never = 'MU-never-stored-' + [guid]::NewGuid().ToString('N')
         $listing = & cmdkey.exe "/list:$never" | Out-String  # reads only
         Report 'cmdkey''s own listing of a target never stored is no stored key' (-not (Test-KeyListed $listing $never)) $listing.Trim()
+
+        Report 'a lower version is older' (Test-IsOlder '0.2.1' '0.2.2')
+        Report 'a higher version is not older' (-not (Test-IsOlder '0.2.2' '0.2.1'))
+        Report 'the same version is not older' (-not (Test-IsOlder '0.2.1' '0.2.1'))
+        Report 'versions are compared as numbers (0.2.9 is older than 0.2.10)' ((Test-IsOlder '0.2.9' '0.2.10') -and -not (Test-IsOlder '0.2.10' '0.2.9'))
+
+        Report 'a file kept is the same file' (Test-FileKept $before (Get-TreeHashes $left) 'a.txt')
+        Report 'a changed file is not kept' (-not (Test-FileKept $before $changedTree 'sub\b.txt'))
+        Report 'a missing file is not kept' (-not (Test-FileKept $before $missingTree 'a.txt'))
+        Report 'a file in neither folder is not kept' (-not (Test-FileKept @{} @{} 'a.txt'))
 
         $clock = [Diagnostics.Stopwatch]::StartNew()
         $gaveUp = -not (Wait-Until { $false } 1)
@@ -213,6 +243,12 @@ $Version = Get-SetupVersion $Installer
 $NextVersion = Get-SetupVersion $Upgrade
 if (-not $Version -or -not $NextVersion -or $Version -eq $NextVersion) {
     Write-Host "Refused: the two installers must be TranscriptShelf-Setup-<version>.exe at two versions (got '$Version' and '$NextVersion')."
+    exit 2
+}
+# The second installer must be the higher version: an "upgrade" to a lower one would be a step back, and the step back below
+# goes from the higher one to the first.
+if (-not (Test-IsOlder $Version $NextVersion)) {
+    Write-Host "Refused: -Upgrade must be a higher version than -Installer (got $NextVersion over $Version)."
     exit 2
 }
 
@@ -312,10 +348,23 @@ function Invoke-Uninstall {
     }
 }
 
-try {
-    $Transcripts = Join-Path $env:RUNNER_TEMP 'MU-transcripts'
-    Invoke-Setup $Installer $Version
-    Test-Installed $Version
+# What an install over the planted state must leave alone, checked after the upgrade and again after the step back: the working
+# folder as planted (the settings and the line each by name, then every file), the key still stored, and the made-up
+# transcripts folder. $When names the install in each check.
+function Test-StateKept([string]$When) {
+    $after = Get-TreeHashes $Work
+    foreach ($name in 'settings.env', 'line.db') {
+        Report "$When kept $name" (Test-FileKept $plantedBefore $after $name)
+    }
+    $changed = Compare-Trees $plantedBefore $after
+    Report "$When left the working folder as it was" ($changed.Count -eq 0) ($changed -join '; ')
+    Report "$When left the key stored" (Test-Key)
+    $notesChanged = Compare-Trees $notesBefore (Get-TreeHashes $Transcripts)
+    Report "$When left the transcripts folder as it was" ($notesChanged.Count -eq 0) ($notesChanged -join '; ')
+}
+
+# The installed tshelf.exe checks the build's made-up note: the program runs, from the folder the installer wrote.
+function Test-ProgramChecksNote([string]$What) {
     # Listed from the resolved folder, so every note's full path starts with exactly $rootFull.
     $rootFull = (Resolve-Path -LiteralPath $SmokeRoot).Path.TrimEnd('\')
     $note = @(Get-ChildItem -LiteralPath $rootFull -Filter *.md -File -Recurse | Where-Object { $_.FullName -notmatch '\\\.git\\' })
@@ -327,10 +376,17 @@ try {
         $output = & (Join-Path $App 'tshelf.exe') check --root $rootFull $relative 2>&1 | Out-String
         $checked = $LASTEXITCODE
         $ErrorActionPreference = 'Stop'
-        Report 'the installed tshelf.exe checks the made-up note' ($checked -eq 0) $output.Trim()
+        Report $What ($checked -eq 0) $output.Trim()
     } else {
         Report 'the smoke folder holds one made-up note' $false "found $($note.Count)"
     }
+}
+
+try {
+    $Transcripts = Join-Path $env:RUNNER_TEMP 'MU-transcripts'
+    Invoke-Setup $Installer $Version
+    Test-Installed $Version
+    Test-ProgramChecksNote 'the installed tshelf.exe checks the made-up note'
 
     # The uninstaller's clean-up is the windowed program's own route (TranscriptShelf.exe --cleanup). With a word after the flag
     # the clean-up refuses before it touches anything and ends with exit 1; if the route were missing the program would open
@@ -352,8 +408,21 @@ try {
     Invoke-Setup $Upgrade $NextVersion
     Test-Installed $NextVersion
     Report 'the upgrade cleared the old build''s stray file' (-not (Test-Path -LiteralPath $stray))
-    $changed = Compare-Trees $plantedBefore (Get-TreeHashes $Work)
-    Report 'the upgrade left the working folder as it was' ($changed.Count -eq 0) ($changed -join '; ')
+    Test-StateKept 'the upgrade'
+
+    if ($StepBack) {
+        # The way back: the first installer over the newer install, in place. Uninstalling first is no way back (the uninstall
+        # removes the working folder and the key by design). A file only a newer build would leave in the library folder must
+        # be cleared too, so one is planted.
+        $newerStray = Join-Path $App '_internal\MU-stale-from-the-newer-build.txt'
+        Set-Content -LiteralPath $newerStray -Value 'MU-stale' -Encoding ascii
+        $BackLabel = "$Version-step-back"
+        Invoke-Setup $Installer $BackLabel
+        Test-Installed $Version
+        Report 'the step back cleared the newer build''s stray file' (-not (Test-Path -LiteralPath $newerStray))
+        Test-StateKept 'the step back'
+        Test-ProgramChecksNote 'the older program, installed over the newer one, checks the made-up note'
+    }
 
     Invoke-Uninstall
     Report 'the program folder is gone' (-not (Test-Path -LiteralPath $App))

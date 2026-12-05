@@ -24,6 +24,25 @@ Housekeeping you do not need to do: after a link is filed, its run folder in the
 start, run folders older than 7 days that no listed link uses are removed. A failed link's folder stays so it can be
 retried.
 
+## Going back
+
+To go back to an older Transcript Shelf, run the older installer over the newer one, in place. As a safety step, copy the
+folder `%LOCALAPPDATA%\transcript-shelf` somewhere safe first, so that if the older version cannot read what the newer one
+saved, your files are still there.
+
+1. Quit Transcript Shelf from its tray icon (**Quit**) and let any `tshelf run` finish.
+2. From the project's releases page, pick the last release that is not marked withdrawn (a pre-release with a withdrawn
+   line), check its SHA-256 against the release page, then run its installer. Do not uninstall first.
+3. Open Transcript Shelf again.
+
+The older installer replaces the program and keeps your settings, line, key, engine and transcripts, as a newer one does
+over an older one. Uninstalling first is not a way back: the uninstall removes the working folder and the laptop key (see
+[Stopping use](#stopping-use)), so you would set up again from the start.
+
+Each release is checked this way before it is offered: its installer goes over the newer build of the same code, and the
+settings, the line, a made-up key and the transcripts folder must all be exactly as they were. That check uses two builds of
+the same code, so it cannot show whether an older release can read a file a newer one saved.
+
 ## Making a folder a study library
 
 If you chose **A folder** and later want the history, the optional backup and the Obsidian table:

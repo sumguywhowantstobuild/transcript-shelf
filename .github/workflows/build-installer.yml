@@ -1,7 +1,7 @@
 name: Build installer
 
-# Builds the Windows installer from one source commit, runs the install, upgrade and uninstall checks against those exact
-# bytes on the same clean runner, and hands back the installer and its SHA-256 sidecar (an artifact) with the installer's
+# Builds the Windows installer from one source commit, runs the install, upgrade, (when asked) step back and uninstall checks
+# against those exact bytes on the same clean runner, and hands back the installer and its SHA-256 sidecar (an artifact) with the installer's
 # digest. Nothing here publishes anything: the workflow is read-only and holds no secret. CI's `installer` job calls it, and
 # the release workflow calls it after its own checks, so the installer that ships is the one that was tested.
 
@@ -12,6 +12,11 @@ on:
         description: The commit to build, as a full commit hash
         required: true
         type: string
+      step_back:
+        description: Also install the first installer again over the upgraded install (the way back). The release and a start by hand turn it on; a push or a pull request leaves it off.
+        required: false
+        type: boolean
+        default: false
     outputs:
       sha256:
         description: SHA-256 of the installer that was smoke-tested
@@ -94,13 +99,16 @@ jobs:
           "sidecar=$sidecar" >> $env:GITHUB_OUTPUT
           "sha256=$hash" >> $env:GITHUB_OUTPUT
           "$hash  $($installers[0].Name)"
-      # This runner is the clean machine: install, made-up state, upgrade, uninstall, each checked, on the very file that was
-      # hashed above. Before the upload, so an installer that fails any of them is never kept.
+      # This runner is the clean machine: install, made-up state, upgrade, (with step_back) the way back, uninstall, each checked,
+      # on the very file that was hashed above. Before the upload, so an installer that fails any of them is never kept. The way
+      # back is one more install (about the time of the upgrade), so it runs where a release is decided: the release's call and a
+      # start by hand. Anything but the text 'true' leaves it off.
       - name: Install, upgrade and uninstall on this clean runner
         shell: pwsh
         env:
           INSTALLER: ${{ steps.digest.outputs.path }}
-        run: ./packaging/installer_smoke.ps1 -Installer $env:INSTALLER -Upgrade (Get-Item build/installer-next/TranscriptShelf-Setup-*.exe).FullName -SmokeRoot build/smoke
+          STEP_BACK: ${{ inputs.step_back }}
+        run: ./packaging/installer_smoke.ps1 -Installer $env:INSTALLER -Upgrade (Get-Item build/installer-next/TranscriptShelf-Setup-*.exe).FullName -SmokeRoot build/smoke -StepBack:($env:STEP_BACK -eq 'true')
       # What was tested is what is offered: the file is hashed again, and must still be the one that was tested.
       - name: Check the installer did not change
         shell: pwsh

@@ -121,6 +121,9 @@ jobs:
     uses: ./.github/workflows/build-installer.yml
     with:
       source: ${{ github.sha }}
+      # The way back (the first installer over the upgraded install) is checked on a start by hand, and always by the release;
+      # a push or a pull request keeps the shorter check.
+      step_back: ${{ github.event_name == 'workflow_dispatch' }}
 
   deps:
     name: Dependency audit

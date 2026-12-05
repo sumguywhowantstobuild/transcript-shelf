@@ -55,6 +55,11 @@ def test_the_installer_smoke_check_refuses_off_a_github_hosted_runner(tmp_path):
         assert ran.returncode == 3, (extra, ran.stdout, ran.stderr)
         assert "GitHub-hosted" in ran.stdout + ran.stderr
         assert "PASS" not in ran.stdout and "Installing" not in ran.stdout
+    # The step back is a switch of the same script, so it is refused off a runner the same way (nothing is installed).
+    ran = run_smoke("-Installer", str(never_run), "-Upgrade", str(never_run), "-SmokeRoot", str(tmp_path), "-StepBack",
+                    env=without_runner(os.environ))
+    assert ran.returncode == 3, (ran.stdout, ran.stderr)
+    assert "GitHub-hosted" in ran.stdout + ran.stderr and "Installing" not in ran.stdout
 
 
 @needs_powershell
@@ -66,7 +71,10 @@ def test_the_installer_smoke_check_proves_its_own_comparisons():
     assert len(lines) >= 8 and all(line.startswith("PASS") for line in lines), ran.stdout
     for proved in ("same files", "a changed file", "a missing file", "an added file", "the PATH entry counted",
                    "the wait gives up at its limit", "a listing that says NONE is no stored key",
-                   "a listing with the entry is a stored key", "a target never stored is no stored key"):
+                   "a listing with the entry is a stored key", "a target never stored is no stored key",
+                   "a lower version is older", "a higher version is not older", "the same version is not older",
+                   "versions are compared as numbers", "a file kept is the same file", "a changed file is not kept",
+                   "a missing file is not kept", "a file in neither folder is not kept"):
         assert any(proved in line for line in lines), (proved, ran.stdout)
 
 
@@ -146,6 +154,8 @@ def test_ci_runs_the_installer_smoke_check_on_this_build_and_the_next():
     assert len(smoke) == 1
     assert "-Installer" in smoke[0] and "-Upgrade" in smoke[0] and "installer-next" in smoke[0]
     assert "-SmokeRoot" in smoke[0]
+    # The step back is on only when the caller asked for it (the input's text, read as an environment variable, is 'true').
+    assert "-StepBack:($env:STEP_BACK -eq 'true')" in smoke[0]
     # Before the upload: an installer that fails install, upgrade or uninstall is never kept as the artifact.
     assert job.index("installer_smoke.ps1") < job.index("upload-artifact")
 
@@ -156,3 +166,106 @@ def test_the_installer_job_can_be_started_by_hand():
     assert re.search(r"(?m)^  workflow_dispatch:", on)
     condition = re.search(r"(?m)^    if: (.+)$", installer_job(ci)).group(1)
     assert "github.event_name == 'workflow_dispatch'" in condition
+
+
+# ---- release plan Task 4: upgrades and a step back --------------------------------------------------------------------------
+
+def live_run(script: str) -> str:
+    """The script's real run: from the first install to the end (the self-test and the guards come before it)."""
+    return script[script.index("    Invoke-Setup $Installer $Version"):]
+
+
+def the_step_back_block(run: str) -> str:
+    """The text of ``if ($StepBack) { ... }`` in the real run, up to its closing brace at the same indent."""
+    start = run.index("    if ($StepBack) {")
+    end = run.index("\n    }\n", start)
+    return run[start:end]
+
+
+def test_the_upgrade_keeps_settings_line_and_key():
+    """``upgrade_keeps_settings_line_and_key``: after the second installer goes over the first, the made-up settings, line and
+    key are checked by name (the whole working folder is compared too), and the program is the new one. The same checks run
+    after the step back, from one function, so the two cannot drift apart."""
+    script = SMOKE.read_text(encoding="utf-8")
+    kept = script[script.index("function Test-StateKept"):script.index("function Test-ProgramChecksNote")]
+    for needle in ("'settings.env'", "'line.db'", "Test-FileKept", "Test-Key", "Compare-Trees $plantedBefore", "Compare-Trees $notesBefore"):
+        assert needle in kept, needle
+    run = live_run(script)
+    upgrade = run.index("Invoke-Setup $Upgrade $NextVersion")
+    assert upgrade < run.index("Test-Installed $NextVersion") < run.index("Test-StateKept 'the upgrade'") < run.index("Invoke-Uninstall")
+    assert run.index("New-MadeUpState $Transcripts") < run.index("$plantedBefore = Get-TreeHashes $Work") < upgrade
+    assert "MU-not-a-real-key" in script  # the key is the made-up one, stored under the test target by New-MadeUpState
+
+
+def test_an_older_version_over_a_newer_one_keeps_everything():
+    """``an_older_version_over_a_newer_one_keeps_everything``: Inno Setup does not refuse an older installer over a newer
+    install (its documentation, "Uninstall Code" topic, says a user may install an older version over a newer one, and
+    ``installer.iss`` has no version check and copies with ``ignoreversion``), so the way back is the first installer run in
+    place over the second. The check runs only with ``-StepBack``, after the upgrade and before the uninstall."""
+    script = SMOKE.read_text(encoding="utf-8")
+    assert re.search(r"\[switch\]\$StepBack", script)
+    run = live_run(script)
+    block = the_step_back_block(run)
+    assert run.index("Test-StateKept 'the upgrade'") < run.index(block) < run.index("Invoke-Uninstall")
+    # The older installer goes over the newer one, and the entry, PATH entry, shortcut and licences are those of the older one.
+    assert re.search(r"Invoke-Setup \$Installer \$\S+", block) and "Test-Installed $Version" in block
+    assert "Test-StateKept 'the step back'" in block and "Test-ProgramChecksNote" in block
+    # A file only a newer build would leave in the program's library folder is cleared by the older installer too.
+    assert "MU-stale-from-the-newer-build" in block and "Test-Path -LiteralPath $newerStray" in block
+    # The routine run is the same as before: the first install is outside the block, and only one install of each file is outside it.
+    assert run.count("Invoke-Setup $Installer $Version") == 1 and "Invoke-Setup $Installer" not in run.replace(block, "").replace("Invoke-Setup $Installer $Version", "")
+    # In place, never by backup and restore: nothing in the run copies the working folder back.
+    assert not re.search(r"Copy-Item|Move-Item|Restore", run)
+
+
+def test_the_script_refuses_two_installers_that_are_not_an_older_and_a_newer():
+    """A step back needs the first installer to be the lower version, compared as numbers; the refusal comes before anything
+    is installed (``-SelfTest`` proves the comparison, including 0.2.10 against 0.2.9)."""
+    script = SMOKE.read_text(encoding="utf-8")
+    refusal = script.index("Test-IsOlder $Version $NextVersion")
+    assert refusal < script.index("Invoke-Setup $Installer $Version")
+    after = script[refusal:refusal + 400]
+    assert "exit 2" in after and "Refused" in after
+    assert "function Test-IsOlder" in script and "[version]" in script
+
+
+def upkeep_going_back() -> str:
+    guide = (ROOT / "docs" / "UPKEEP.md").read_text(encoding="utf-8")
+    start = guide.index("\n## Going back\n")
+    following = re.search(r"\n## ", guide[start + 1:])
+    return guide[start:start + 1 + following.start()] if following else guide[start:]
+
+
+def test_upkeep_describes_the_way_back_that_passed():
+    """``upkeep_describes_the_way_back_that_passed``: the guide's way back is the one the script checks (the older installer run
+    over the newer install), says plainly that uninstalling first is no way back, and names no restore of a copy as the way back
+    (the script does not check one). A plain copy of the working folder before going back is a safety step, so it is allowed,
+    and pinned: it comes before the download. Step 2 picks a release not marked withdrawn and checks its SHA-256."""
+    section = upkeep_going_back().lower()
+    script = SMOKE.read_text(encoding="utf-8")
+    assert "-StepBack" in script and "the step back" in script  # the way the guide describes is the mode the script has
+    assert "older installer" in section and "over" in section and "in place" in section
+    assert "uninstall" in section and "working folder" in section and "key" in section  # why uninstalling is not the way back
+    assert "keeps your settings, line, key" in section.replace("\n", " ")
+    def names_a_restore_way(text: str) -> bool:
+        """A restore of a copy as the way back: the word itself, or the copy put back."""
+        return bool(re.search(r"restor|put (?:the|your) copy back|copy it back", text))
+
+    assert not names_a_restore_way(section)
+    # The check fires: a guide that says to uninstall, copy the folder and restore it describes a way the script does not run,
+    # and so does one that puts the copy back by other words; the safety copy alone is not one.
+    assert names_a_restore_way("uninstall, copy the working folder, install the older one, then restore the copy")
+    assert names_a_restore_way("uninstall, install the older one, then copy it back")
+    assert not names_a_restore_way("copy the working folder somewhere safe first, then run the older installer over the newer one")
+    # The safety copy: said in plain words, before the steps that download and run the older installer.
+    section = re.sub(r"\s+", " ", section)  # the guide's lines are wrapped
+    copy_at = section.index("copy the folder")
+    assert "first" in section[copy_at:copy_at + 200] and copy_at < section.index("1. quit")
+    # Step 2: a release not marked withdrawn (a pre-release with a withdrawn line), and its SHA-256 checked before it is run.
+    step_two = re.search(r"2\. (.*?) 3\. ", section).group(1)
+    assert "not marked withdrawn" in step_two and "pre-release" in step_two and "withdrawn line" in step_two
+    assert "sha-256" in step_two and "release page" in step_two and step_two.index("sha-256") < step_two.index("run its installer")
+    # The guide's claim of what stays is the script's list (the settings, the line and the key are each checked by name).
+    for name in ("settings.env", "line.db"):
+        assert f"'{name}'" in script
+    assert "Test-Key" in script

@@ -110,7 +110,8 @@ def test_later_jobs_get_the_peeled_sha_not_the_tag():
     assert outputs == {"tag": "${{ steps.guard.outputs.tag }}", "source": "${{ steps.guard.outputs.source }}",
                        "version": "${{ steps.guard.outputs.version }}", "guard-sha256": "${{ steps.fingerprint.outputs.sha256 }}"}
     assert jobs["build"]["uses"] == REUSABLE
-    assert jobs["build"]["with"] == {"source": "${{ needs.authorize.outputs.source }}"}  # the commit, never the tag's name
+    # The commit, never the tag's name; and the release always runs the step back (a literal true, not an expression).
+    assert jobs["build"]["with"] == {"source": "${{ needs.authorize.outputs.source }}", "step_back": True}
     # No later job fetches or names anything by the tag: no checkout, no ref, only the guard's own outputs.
     text = RELEASE.read_text(encoding="utf-8")
     assert "refs/tags" not in text and "git fetch" not in text and "git checkout" not in text
@@ -297,7 +298,8 @@ def interpolate(template: str, **context) -> str:
 def test_ci_runs_the_installer_build_on_push_to_main():
     ci = load(CI)
     installer = ci["jobs"]["installer"]
-    assert installer["uses"] == REUSABLE and installer["with"] == {"source": "${{ github.sha }}"}
+    assert installer["uses"] == REUSABLE
+    assert installer["with"] == {"source": "${{ github.sha }}", "step_back": "${{ github.event_name == 'workflow_dispatch' }}"}
     assert "steps" not in installer and "runs-on" not in installer  # the build lives in the one reusable workflow
     condition = installer["if"]
     rows = [
@@ -345,7 +347,11 @@ def test_the_reusable_build_is_read_only_takes_only_a_commit_and_checks_it_out_e
     workflow = load(BUILD)
     assert list(triggers(workflow)) == ["workflow_call"]
     call = triggers(workflow)["workflow_call"]
-    assert list(call["inputs"]) == ["source"] and call["inputs"]["source"]["required"] is True and call["inputs"]["source"]["type"] == "string"
+    assert list(call["inputs"]) == ["source", "step_back"]
+    assert call["inputs"]["source"]["required"] is True and call["inputs"]["source"]["type"] == "string"
+    # The step back is optional and off unless the caller turns it on: a caller that says nothing gets the routine check.
+    assert call["inputs"]["step_back"]["type"] == "boolean" and call["inputs"]["step_back"]["required"] is False
+    assert call["inputs"]["step_back"]["default"] is False
     assert "secrets" not in call and set(call["outputs"]) == {"sha256", "artifact"}
     assert workflow["permissions"] == {"contents": "read"}
     (job,) = workflow["jobs"].values()
@@ -401,6 +407,37 @@ def test_the_shipped_installer_is_the_smoke_tested_one():
             assert step["with"]["subject-name"] == "${{ steps.installer.outputs.name }}"
             assert "subject-path" not in step["with"] and "subject-checksums" not in step["with"]
     assert step_index(attest, "Check the installer is the file the build output") < step_index(attest, "Attest the build provenance")
+
+
+def runs_step_back(caller_with: dict, event: str) -> bool:
+    """Whether the reusable build runs the step back for what a caller passes, on an event (the input is off unless given)."""
+    value = caller_with.get("step_back", False)
+    if isinstance(value, str):
+        value = evaluate(value, event_name=event)
+    return value is True
+
+
+def test_the_step_back_runs_at_the_release_and_on_a_manual_start_only():
+    ci_with = jobs_of(CI)["installer"]["with"]
+    release_with = jobs_of(RELEASE)["build"]["with"]
+    rows = [("push", False), ("pull_request", False), ("workflow_dispatch", True), ("schedule", False)]
+    for event, expected in rows:
+        assert runs_step_back(ci_with, event) is expected, event
+    assert len(rows) == 4
+    assert runs_step_back(release_with, "workflow_dispatch") is True
+    # The check fires: a caller that says nothing, a caller whose condition is another event, and one that says false all leave
+    # the step back off.
+    assert runs_step_back({"source": "x"}, "workflow_dispatch") is False
+    assert runs_step_back({"step_back": "${{ github.event_name == 'push' }}"}, "workflow_dispatch") is False
+    assert runs_step_back({"step_back": False}, "workflow_dispatch") is False
+    # In the build, the one input reaches the script through one environment variable, as text the script compares with 'true'.
+    workflow = load(BUILD)
+    (job,) = workflow["jobs"].values()
+    smoke = steps_of(job)[step_index(job, "Install, upgrade and uninstall on this clean runner")]
+    assert smoke["env"]["STEP_BACK"] == "${{ inputs.step_back }}"
+    assert count_in(workflow["jobs"], "inputs.step_back") == 1
+    assert "-StepBack:($env:STEP_BACK -eq 'true')" in smoke["run"]
+    assert "STEP_BACK" not in json.dumps([s for s in steps_of(job) if s is not smoke])
 
 
 def test_the_built_installer_is_inspected_before_it_is_attested():
