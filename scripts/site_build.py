@@ -1,0 +1,368 @@
+"""Builds the site (``site/``) into one folder of static files, with the release's real values and nothing else.
+
+    python scripts/site_build.py [--site site] [--out build/site]      the token for GitHub's API is read from GITHUB_TOKEN
+
+``site/release.json`` says which release the pages offer. Only when it is exactly ``{"tag": null}`` are the pages built with
+the download, size, date and fingerprint shown as "coming soon". Otherwise it must be exactly ``{"tag": "vX.Y.Z", "sha256":
+"<64 lowercase hex>"}``, and the build then
+
+  * finds that tag's one published release (a pre-release counts, a draft never does) with exactly the installer and its
+    ``.sha256`` sidecar, named as the release workflow names them;
+  * downloads each of the two files once, hashes the installer, and requires its hash to equal both ``release.json``'s and the
+    sidecar's (``release_guard.check_installer``);
+  * runs ``gh attestation verify`` for both attestations on that same file, and requires the release statement to name this tag,
+    this installer and the commit the tag peels to, read from GitHub on its own (``release_guard.verify_attestations``);
+  * fills the link, size, date and fingerprint from that one verified file only.
+
+Any refusal stops the build, and leaves no output at all: not an older build, not a half-made one. The output replaces the
+folder only when every page is written. Every page and the stylesheet are also read for anything that runs or loads from
+another place (a script, an event handler, an address in a source, a font or an import), and any such thing stops the build.
+It uses only Python's own library and ``release_guard.py``.
+
+Exit status: 0 built, 1 refused (the reason on stderr), 2 not understood.
+"""
+
+import argparse
+import html
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from datetime import datetime
+from html.parser import HTMLParser
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # release_guard.py is this folder's other script
+
+import release_guard as guard  # noqa: E402
+from release_guard import Refused  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+REPOSITORY = "sumguywhowantstobuild/transcript-shelf"
+REPO_URL = f"https://github.com/{REPOSITORY}"
+OWNER_URL = "https://github.com/sumguywhowantstobuild"
+
+# The only addresses a page may link to outside itself (a link a person follows, never a load). The download is the fixed
+# address of the installer on the release for its own version, never one GitHub's API returned.
+ALLOWED_LINKS = [re.compile(pattern) for pattern in (
+    re.escape(OWNER_URL),
+    re.escape(REPO_URL),
+    re.escape(REPO_URL) + r"/releases",
+    re.escape(REPO_URL) + r"/releases/tag/v[0-9]+\.[0-9]+\.[0-9]+",
+    re.escape(REPO_URL) + r"/releases/download/v([0-9]+\.[0-9]+\.[0-9]+)/TranscriptShelf-Setup-\1\.exe",
+    re.escape(REPO_URL) + r"/blob/main/SECURITY\.md",
+    re.escape(REPO_URL) + r"/blob/main/LICENSE",
+    re.escape(REPO_URL) + r"/blob/main/docs/SETUP\.md#what-windows-shows",
+    re.escape(REPO_URL) + r"/blob/main/docs/PHONE\.md",
+)]
+
+# What the site folder may hold, by file type (and the two plain names). A script, or anything unknown, is refused.
+PUBLISHED_SUFFIXES = {".html", ".css", ".png", ".svg", ".ttf", ".txt"}
+PUBLISHED_NAMES = {"_headers"}
+SOURCE_ONLY = {"release.json"}  # read by the build, never published
+
+_HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+_PUBLISHED = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", re.ASCII)
+_BLOCK = re.compile(r"<!--(released|soon)-->(.*?)<!--/\1-->", re.DOTALL)
+_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_PLACEHOLDER = re.compile(r"\{\{([A-Z][A-Z0-9_]*)\}\}")
+_ADDRESS = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//)")
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# release.json
+
+def _no_repeated_keys(pairs: list) -> dict:
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("a key is repeated")
+    return dict(pairs)
+
+
+def read_release(path: str | Path) -> dict | None:
+    """None for exactly ``{"tag": null}`` (the download is "coming soon"), or ``{"tag", "sha256"}`` for a complete release;
+    Refused for anything else, a missing or unreadable file included."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise Refused("release.json is missing or cannot be read") from None
+    try:
+        data = json.loads(text, object_pairs_hook=_no_repeated_keys)
+    except ValueError:
+        raise Refused("release.json is not JSON, or repeats a key") from None
+    if isinstance(data, dict) and data == {"tag": None}:
+        return None
+    if not isinstance(data, dict) or set(data) != {"tag", "sha256"}:
+        raise Refused('release.json must be exactly {"tag": null} or {"tag": "vX.Y.Z", "sha256": "<64 lowercase hex>"}')
+    try:
+        guard.parse_tag(data["tag"])
+    except Refused as error:
+        raise Refused(f"release.json: {error}") from None
+    if not isinstance(data["sha256"], str) or _HEX64.fullmatch(data["sha256"]) is None:
+        raise Refused("release.json's sha256 must be 64 lowercase hex digits")
+    return {"tag": data["tag"], "sha256": data["sha256"]}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The release: one published release, one download, every check on those bytes.
+
+def format_size(size: int) -> str:
+    return f"{size / 1_000_000:.1f} MB"
+
+
+def format_date(published: object) -> str:
+    found = _PUBLISHED.fullmatch(published) if isinstance(published, str) else None
+    try:
+        when = datetime(int(found[1]), int(found[2]), int(found[3])) if found else None
+    except ValueError:
+        when = None
+    if when is None:
+        raise Refused("the release has no usable published date")
+    return f"{when.day} {MONTHS[when.month - 1]} {when.year}"
+
+
+def fetch_release(api: "guard.Api", tag: str, sha256: str, run_gh, work: Path) -> dict:
+    """The release's values, from one verified download. ``work`` is a folder of its own where the two files are kept for the
+    checks; the caller removes it."""
+    version = guard.parse_tag(tag)
+    name = guard.installer_name(version)
+    sidecar_name = f"{name}.sha256"
+    found = [r for r in api.list("releases") if isinstance(r, dict) and r.get("tag_name") == tag]
+    if not found:
+        raise Refused(f"no release for {tag} was found among the published releases")
+    if len(found) > 1:
+        raise Refused(f"more than one release has the tag {tag}")
+    release = found[0]
+    if release.get("draft") is not False:
+        raise Refused(f"the release for {tag} is a draft, or does not say it is published")
+    published = format_date(release.get("published_at"))
+    assets = release.get("assets")
+    listed = None
+    if isinstance(assets, list) and all(isinstance(a, dict) and isinstance(a.get("name"), str) for a in assets):
+        listed = sorted(a["name"] for a in assets)
+    wanted = sorted([name, sidecar_name])
+    if listed != wanted:
+        raise Refused(f"the release's assets are {listed}, expected exactly {wanted}")
+    by_name = {a["name"]: a for a in assets}
+    for asset in by_name.values():
+        if asset.get("state") != "uploaded":
+            raise Refused(f"the asset {asset['name']} is not uploaded (state {asset.get('state')!r})")
+    # Each file once. Everything below reads these two files, never the network again.
+    work.mkdir(parents=True, exist_ok=True)
+    (work / name).write_bytes(api.download(by_name[name].get("id")))
+    (work / sidecar_name).write_bytes(api.download(by_name[sidecar_name].get("id")))
+    checked = guard.check_installer(work, version, sha256)
+    path = checked["path"]
+    size = path.stat().st_size
+    if by_name[name].get("size") != size:
+        raise Refused(f"the release lists the installer's size as {by_name[name].get('size')!r}, but {size} bytes were downloaded")
+    digest = by_name[name].get("digest")
+    if digest is not None and digest != checked["digest"]:
+        raise Refused("GitHub's digest for the installer differs from the file that was downloaded")
+    source = guard.peel_tag_api(api, tag)
+    verified = guard.verify_attestations(path, tag=tag, source=source, version=version, repository=REPOSITORY,
+                                         **({"run_gh": run_gh} if run_gh else {}))
+    if verified["sha256"] != checked["sha256"]:
+        raise Refused("the attested file is not the downloaded installer")
+    return {"tag": tag, "version": version, "name": name, "sha256": checked["sha256"], "size": size, "published": published,
+            "source": source}
+
+
+def release_values(release: dict | None) -> dict:
+    """What a page's {{PLACEHOLDER}} is filled with. Without a release only the two that make sense are given."""
+    if release is None:
+        return {"INSTALLER": "TranscriptShelf-Setup-<version>.exe", "NOTES_URL": f"{REPO_URL}/releases"}
+    name = release["name"]
+    return {"INSTALLER": name, "VERSION": release["version"], "SIZE": format_size(release["size"]), "DATE": release["published"],
+            "SHA256": release["sha256"], "DOWNLOAD_URL": f"{REPO_URL}/releases/download/{release['tag']}/{name}",
+            "NOTES_URL": f"{REPO_URL}/releases/tag/{release['tag']}"}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The pages: filled from the values, then read for anything that runs or loads from elsewhere.
+
+def fill(text: str, released: bool, values: dict, name: str) -> str:
+    """Keeps the blocks for this state, fills each {{PLACEHOLDER}} (escaped), and drops the comments. Anything left that looks
+    like a placeholder or a template marker, or a placeholder without a value, is refused."""
+    text = _BLOCK.sub(lambda m: m[2] if (m[1] == "released") == released else "", text)
+
+    def value(match):
+        if match[1] not in values:
+            raise Refused(f"{name} uses {{{{{match[1]}}}}}, which this build has no value for")
+        return html.escape(values[match[1]], quote=True)
+
+    text = _COMMENT.sub("", _PLACEHOLDER.sub(value, text))
+    if "{{" in text or "}}" in text or re.search(r"<!--/?(?:released|soon)", text):
+        raise Refused(f"{name} holds a placeholder or a template marker the build did not fill")
+    return text
+
+
+FORBIDDEN_TAGS = {"script", "iframe", "frame", "frameset", "object", "embed", "applet", "form", "base", "style", "noscript", "audio",
+                  "video", "track"}
+LOADING_ATTRIBUTES = {"src", "srcset", "poster", "data", "action", "formaction", "ping", "manifest", "background", "longdesc"}
+
+
+class _Reader(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tags: list[tuple[str, dict]] = []
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, {key: (value or "") for key, value in attrs}))
+
+    handle_startendtag = handle_starttag
+
+
+def allowed_link(address: str) -> bool:
+    return any(pattern.fullmatch(address) for pattern in ALLOWED_LINKS)
+
+
+def html_problems(text: str) -> list[str]:
+    """What a page (or an SVG) would run or load from anywhere else, or link to outside the short list of allowed addresses."""
+    reader = _Reader()
+    reader.feed(text)
+    reader.close()
+    problems = []
+    for tag, attrs in reader.tags:
+        if tag in FORBIDDEN_TAGS:
+            problems.append(f"<{tag}> is not allowed")
+        if tag == "meta" and "http-equiv" in attrs:
+            problems.append("<meta http-equiv> is not allowed")
+        if tag == "link" and attrs.get("rel", "").lower() not in ("stylesheet", "icon"):
+            problems.append(f"<link rel={attrs.get('rel', '')!r}> is not allowed")
+        for name, value in attrs.items():
+            shown = value.strip()[:80]
+            if name.startswith("on"):
+                problems.append(f"the {name} handler on <{tag}> is not allowed")
+            elif name == "style":
+                problems.append(f"an inline style on <{tag}> is not allowed (the page's rules refuse it, and it would not apply)")
+            elif "javascript:" in value.lower().replace(" ", ""):
+                problems.append(f"javascript: in {name} on <{tag}>")
+            elif name in LOADING_ATTRIBUTES:
+                pieces = [p.strip().split(" ")[0] for p in value.split(",")] if name == "srcset" else [value.strip()]
+                for piece in pieces:
+                    if _ADDRESS.match(piece):
+                        problems.append(f"{name} on <{tag}> names an address ({piece[:80]!r}), not a file of the site")
+            elif name == "href" and tag != "a":
+                if _ADDRESS.match(value.strip()):
+                    problems.append(f"href on <{tag}> names an address ({shown!r}), not a file of the site")
+            elif name == "href" and _ADDRESS.match(value.strip()) and not allowed_link(value.strip()):
+                problems.append(f"the link {shown!r} is not one of the addresses a page may link to")
+    return problems
+
+
+def css_problems(text: str) -> list[str]:
+    problems = []
+    if re.search(r"@import", text, re.IGNORECASE):
+        problems.append("@import is not allowed")
+    for match in re.finditer(r"url\(\s*(['\"]?)(.*?)\1\s*\)", text, re.IGNORECASE | re.DOTALL):
+        if _ADDRESS.match(match[2].strip()):
+            problems.append(f"url({match[2].strip()[:80]}) is not a file of the site")
+    for match in re.finditer(r"(?:image-set|src|expression)\(", text, re.IGNORECASE):
+        problems.append(f"{match[0]} is not allowed")
+    if "javascript:" in text.lower():
+        problems.append("javascript: is not allowed")
+    return problems
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The build.
+
+def _site_files(site: Path) -> list[Path]:
+    files = sorted(path for path in site.rglob("*") if path.is_file())
+    for path in files:
+        if path.name in SOURCE_ONLY and path.parent == site:
+            continue
+        if path.suffix.lower() not in PUBLISHED_SUFFIXES and path.name not in PUBLISHED_NAMES:
+            raise Refused(f"the site holds a file the build does not publish: {path.relative_to(site).as_posix()}")
+    return files
+
+
+def _clear_older_output(site: Path, out: Path) -> None:
+    """An older build is removed before anything else, so that no refusal leaves it to be taken for this one. Only a folder that
+    is empty or holds an index.html is removed, and never the site's own folder, one inside it, or one holding it."""
+    site_path, out_path = site.resolve(), out.resolve()
+    if out_path == site_path or site_path in out_path.parents or out_path in site_path.parents:
+        raise Refused(f"the output folder {out} must be a different folder from the site, not inside it or holding it")
+    if out.is_symlink() or (out.exists() and not out.is_dir()):
+        raise Refused(f"the output {out} is not a folder the build made")
+    if out.exists():
+        if any(out.iterdir()) and not (out / "index.html").is_file():
+            raise Refused(f"the output folder {out} holds files and no index.html, so it is not removed: it does not look like an earlier build")
+        shutil.rmtree(out)
+
+
+def build(site: str | Path, out: str | Path, *, token: str | None = None, transport=None, run_gh=None) -> dict:
+    site, out = Path(site), Path(out)
+    _clear_older_output(site, out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staged = Path(tempfile.mkdtemp(prefix=f"{out.name}.tmp-", dir=out.parent))
+    try:
+        with tempfile.TemporaryDirectory(prefix="site-download-") as scratch:
+            selected = read_release(site / "release.json")
+            release = None
+            if selected is not None:
+                api = guard.Api(token, REPOSITORY, transport=transport)
+                release = fetch_release(api, selected["tag"], selected["sha256"], run_gh, Path(scratch) / "release")
+            values = release_values(release)
+            count = 0
+            for path in _site_files(site):
+                relative = path.relative_to(site)
+                if path.name in SOURCE_ONLY and path.parent == site:
+                    continue
+                target = staged / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                label = relative.as_posix()
+                if path.suffix.lower() == ".html":
+                    text = fill(path.read_text(encoding="utf-8"), release is not None, values, label)
+                    problems = html_problems(text)
+                    target.write_text(text, encoding="utf-8", newline="\n")
+                else:
+                    if path.suffix.lower() in (".css", ".svg"):
+                        problems = (css_problems if path.suffix.lower() == ".css" else html_problems)(path.read_text(encoding="utf-8"))
+                    else:
+                        problems = []
+                    shutil.copyfile(path, target)
+                if problems:
+                    raise Refused(f"site check failed in {label}: {'; '.join(problems[:5])}")
+                count += 1
+        os.replace(staged, out)
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
+    return {"state": "coming-soon" if release is None else "released", "tag": release["tag"] if release else None,
+            "version": release["version"] if release else None, "sha256": release["sha256"] if release else None,
+            "source": release["source"] if release else None, "out": str(out), "files": count}
+
+
+def main(argv: list[str] | None = None, env: dict | None = None, transport=None, run_gh=None) -> int:
+    """Builds the site; returns the exit status. ``transport`` and ``run_gh`` are for tests."""
+    parser = argparse.ArgumentParser(prog="site_build.py", description="Build the site from site/, with the release's values from one verified download.")
+    parser.add_argument("--site", default=str(ROOT / "site"), help="the site's source folder (default: site)")
+    parser.add_argument("--out", default=str(ROOT / "build" / "site"), help="the folder to build into (default: build/site)")
+    try:
+        args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    except SystemExit as stop:
+        return stop.code if isinstance(stop.code, int) else 2
+    env = dict(os.environ) if env is None else env
+    try:
+        summary = build(args.site, args.out, token=env.get("GITHUB_TOKEN"), transport=transport, run_gh=run_gh)
+    except Exception as error:  # a refusal, or anything unexpected: both stop the build, with the reason
+        message = str(error) if isinstance(error, Refused) else f"{type(error).__name__}: {error}"
+        token = env.get("GITHUB_TOKEN")
+        if token:
+            message = message.replace(token, "***")
+        print(f"site-build: {message}", file=sys.stderr)
+        return 1
+    if summary["state"] == "released":
+        print(f"built {summary['files']} files into {summary['out']} for {summary['tag']} (commit {summary['source']}, "
+              f"installer SHA-256 {summary['sha256']})")
+    else:
+        print(f"built {summary['files']} files into {summary['out']} with the download shown as coming soon")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

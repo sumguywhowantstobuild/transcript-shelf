@@ -1,0 +1,1403 @@
+"""Plan 3 Task 7: the pages (site/) and the build that fills them (scripts/site_build.py).
+
+What strangers read before they run an unsigned file: a wrong link or fingerprint sends them something else, and the page
+promises to run nothing and load nothing from elsewhere. So the build takes the release's values from one verified download
+only, and these tests prove each promise: against a local server that stands in for GitHub (real HTTP over 127.0.0.1), against
+the built files, and in a sealed headless Edge (tests/edge_webdriver.py) with axe-core. Every check counts what it found and
+fails on zero, and each is shown to fire on a planted fault.
+"""
+
+import hashlib
+import http.server
+import importlib
+import json
+import re
+import shutil
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from functools import cache
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import unquote, urljoin, urlsplit
+
+import pytest
+
+import edge_webdriver
+
+ROOT = Path(__file__).resolve().parent.parent
+SITE = ROOT / "site"
+SCRIPTS = ROOT / "scripts"
+DESIGN = ROOT / "docs" / "design" / "2026-12-05-download-page"
+AXE = ROOT / "tests" / "data" / "axe-core" / "axe.min.js"
+AXE_SHA256 = "29348999450cdf2849a8e70b7912fc2da85a849da39c0d0d5394f51d4a9ed95c"  # axe-core 4.14.1, checked against the npm registry
+
+REPOSITORY = "sumguywhowantstobuild/transcript-shelf"
+REPO_URL = f"https://github.com/{REPOSITORY}"
+TAG, VERSION = "v0.2.0", "0.2.0"
+NAME = f"TranscriptShelf-Setup-{VERSION}.exe"
+SOURCE = "a" * 40
+TOKEN = "MU-" + "token-" + "x" * 12  # made up at test time; never a real key
+INSTALLER = b"MU-installer bytes " + bytes(range(256)) * 400  # about 100 KB
+OTHER = b"MU-another build of the installer " + bytes(range(255, -1, -1)) * 400
+PAGES = {"index": "index.html", "download": "download/index.html", "guide": "guide/index.html", "not-found": "404.html"}
+
+# The Global Constraints' "The site" line, word for word.
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; "
+                               "form-action 'none'; frame-ancestors 'none'",
+    "Strict-Transport-Security": "max-age=31536000",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+@cache
+def sb():
+    """The build, loaded when a test needs it (so a missing script fails these tests only)."""
+    if str(SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(SCRIPTS))
+    return importlib.import_module("site_build")
+
+
+@cache
+def guard():
+    sb()
+    return importlib.import_module("release_guard")
+
+
+def sha256_of(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+# ---- a stand-in for GitHub: real HTTP on 127.0.0.1 ----------------------------------------------------------------------------
+
+class GitHubFixture:
+    """api.github.com and the storage GitHub redirects downloads to, served from one local port: the first path segment is the
+    host the code asked for. An asset's bytes come from a function of how many times they were fetched, so a test can serve
+    other bytes the second time."""
+
+    def __init__(self) -> None:
+        self.releases: list[dict] = []
+        self.blobs: dict[int, object] = {}  # asset id -> function(n-th fetch, from 1) -> bytes
+        self.fetches: dict[int, int] = {}
+        self.tag_refs: dict[str, dict] = {}
+        self.tag_objects: dict[str, dict] = {}
+        self.unexpected: list[str] = []
+        self.authorized: list[tuple[str, bool]] = []  # (host asked, whether the request carried the token)
+        self._ids = 1000
+        self._lock = threading.Lock()
+        fixture = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                fixture._answer(self)
+
+        self.server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    # -- setting up
+    def next_id(self) -> int:
+        with self._lock:
+            self._ids += 1
+            return self._ids
+
+    def add_asset(self, release: dict, name: str, data, listed: bytes | None = None) -> dict:
+        """An asset on a release; ``data`` is its bytes, or a function of the fetch number; ``listed`` is what the listing's
+        size and digest describe (the first bytes by default)."""
+        function = data if callable(data) else (lambda n, data=data: data)
+        first = listed if listed is not None else function(1)
+        asset = {"id": self.next_id(), "name": name, "size": len(first), "state": "uploaded", "digest": f"sha256:{sha256_of(first)}"}
+        self.blobs[asset["id"]] = function
+        release["assets"].append(asset)
+        return asset
+
+    def add_release(self, tag: str = TAG, installer: bytes = INSTALLER, sidecar: str | None = None, draft: bool = False,
+                    prerelease: bool = False, published_at: str | None = "2026-12-12T09:30:00Z", assets: bool = True) -> dict:
+        version = tag[1:]
+        name = f"TranscriptShelf-Setup-{version}.exe"
+        release = {"id": self.next_id(), "tag_name": tag, "name": f"Transcript Shelf {version}", "draft": draft,
+                   "prerelease": prerelease, "published_at": published_at, "assets": []}
+        if assets:
+            self.add_asset(release, name, installer)
+            line = sidecar if sidecar is not None else f"{sha256_of(installer)}  {name}\n"
+            self.add_asset(release, name + ".sha256", line.encode("utf-8"))
+        self.releases.append(release)
+        return release
+
+    def tag_at(self, tag: str, commit: str = SOURCE) -> None:
+        self.tag_refs[tag] = {"type": "commit", "sha": commit}
+
+    # -- answering
+    def _answer(self, request) -> None:
+        parts = urlsplit(request.path)
+        host, _, path = parts.path.lstrip("/").partition("/")
+        path = "/" + path
+        self.authorized.append((host, request.headers.get("authorization") == f"Bearer {TOKEN}"))
+
+        def send(status: int, body: bytes = b"", headers: dict | None = None) -> None:
+            request.send_response(status)
+            for name, value in (headers or {}).items():
+                request.send_header(name, value)
+            request.send_header("Content-Length", str(len(body)))
+            request.end_headers()
+            request.wfile.write(body)
+
+        def send_json(data, status: int = 200) -> None:
+            send(status, json.dumps(data).encode(), {"Content-Type": "application/json"})
+
+        query = dict(item.split("=", 1) for item in parts.query.split("&") if "=" in item)
+        base = f"/repos/{REPOSITORY}/"
+        if host == "storage.example.invalid":
+            found = re.fullmatch(r"/blob/(\d+)", path)
+            if found and int(found[1]) in self.blobs:
+                asset = int(found[1])
+                with self._lock:
+                    self.fetches[asset] = self.fetches.get(asset, 0) + 1
+                    count = self.fetches[asset]
+                return send(200, self.blobs[asset](count), {"Content-Type": "application/octet-stream"})
+        elif host == "api.github.com" and path.startswith(base):
+            rest = path[len(base):]
+            if rest == "releases":
+                size, number = int(query.get("per_page", 30)), int(query.get("page", 1))
+                return send_json(self.releases[(number - 1) * size:number * size])
+            found = re.fullmatch(r"git/ref/tags/(.+)", rest)
+            if found:
+                ref = self.tag_refs.get(found[1])
+                return send_json({"ref": f"refs/tags/{found[1]}", "object": ref}) if ref else send_json({"message": "Not Found"}, 404)
+            found = re.fullmatch(r"git/tags/([0-9a-f]{40})", rest)
+            if found and found[1] in self.tag_objects:
+                return send_json({"object": self.tag_objects[found[1]]})
+            found = re.fullmatch(r"releases/assets/(\d+)", rest)
+            if found and int(found[1]) in self.blobs:
+                assert request.headers.get("accept") == "application/octet-stream"
+                return send(302, b"", {"Location": f"https://storage.example.invalid/blob/{found[1]}"})
+        self.unexpected.append(request.path)
+        send_json({"message": "Not Found"}, 404)
+
+    def transport(self):
+        """The ``Api`` transport: the same request, sent to this server, with a redirect handed back as the answer."""
+        reply = guard().Reply
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirects)
+
+        def send(method: str, url: str, headers: dict, body: bytes | None):
+            parts = urlsplit(url)
+            assert parts.scheme == "https", url  # the code only ever asks for https; this server answers for it
+            local = f"http://127.0.0.1:{self.port}/{parts.netloc}{parts.path}" + (f"?{parts.query}" if parts.query else "")
+            request = urllib.request.Request(local, data=body, headers=headers, method=method)
+            try:
+                with opener.open(request, timeout=30) as answer:
+                    return reply(answer.status, {k.lower(): v for k, v in answer.headers.items()}, answer.read())
+            except urllib.error.HTTPError as error:
+                with error:
+                    return reply(error.code, {k.lower(): v for k, v in error.headers.items()}, error.read())
+            except (urllib.error.URLError, OSError):
+                raise guard().Refused(f"{method} {parts.path} could not reach GitHub") from None  # as the real transport says it
+
+        return send
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def certificate() -> dict:
+    return {"sourceRepositoryRef": "refs/heads/main", "githubWorkflowTrigger": "workflow_dispatch", "runnerEnvironment": "github-hosted",
+            "buildSignerURI": f"https://github.com/{REPOSITORY}/.github/workflows/release.yml@refs/heads/main",
+            "sourceRepositoryURI": REPO_URL, "issuer": "https://token.actions.githubusercontent.com"}
+
+
+class FakeGh:
+    """A stand-in for ``gh attestation verify``: like the real one it reads the file it is given, and says what it was
+    attested as. ``attested`` is the digest the attestations are for, and ``tag``/``source`` what the release statement binds;
+    it records the digest and size of each file it was asked about."""
+
+    def __init__(self, attested: str | None = None, tag: str = TAG, source: str = SOURCE) -> None:
+        self.attested, self.tag, self.source = attested, tag, source
+        self.seen: list[dict] = []
+
+    def __call__(self, args):
+        g = guard()
+        assert args[:2] == ["attestation", "verify"]
+        path = Path(args[2])
+        data = path.read_bytes()
+        digest = sha256_of(data)
+        self.seen.append({"path": path, "sha256": digest, "size": len(data), "name": path.name})
+        if digest != self.attested:
+            return subprocess.CompletedProcess(args, 1, "", "no attestations found for this digest")
+        binding = args[args.index("--predicate-type") + 1] == g.BINDING_PREDICATE_TYPE
+        predicate = (g.binding_predicate(tag=self.tag, source=self.source, version=self.tag[1:], repository=REPOSITORY,
+                                         name=path.name, sha256=digest) if binding else {"buildDefinition": {}})
+        entry = {"attestation": {"bundle": {}}, "verificationResult": {
+            "signature": {"certificate": certificate()},
+            "statement": {"_type": g.STATEMENT_TYPE, "predicateType": g.BINDING_PREDICATE_TYPE if binding else g.PROVENANCE_TYPE,
+                          "subject": [{"name": path.name, "digest": {"sha256": digest}}], "predicate": predicate}}}
+        return subprocess.CompletedProcess(args, 0, json.dumps([entry]), "")
+
+
+class World:
+    """One build: a copy of site/ whose release.json names a release, the GitHub stand-in, and the attestation stand-in."""
+
+    def __init__(self, tmp_path: Path, tag: str | None = TAG, sha256: str | None = None) -> None:
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        self.github = GitHubFixture()
+        self.site = tmp_path / "site"
+        shutil.copytree(SITE, self.site)
+        self.out = tmp_path / "out" / "site"
+        self.release = self.github.add_release() if tag else None
+        if tag:
+            self.github.tag_at(tag)
+        self.gh = FakeGh(attested=sha256_of(INSTALLER))
+        self.write_release_json({"tag": tag, "sha256": sha256 or sha256_of(INSTALLER)} if tag else {"tag": None})
+
+    def write_release_json(self, value) -> None:
+        text = value if isinstance(value, str) else json.dumps(value)
+        (self.site / "release.json").write_text(text + "\n", encoding="utf-8", newline="\n")
+
+    def build(self, token: str | None = TOKEN) -> dict:
+        return sb().build(self.site, self.out, token=token, transport=self.github.transport(), run_gh=self.gh)
+
+    def refused(self, fragment: str, token: str | None = TOKEN) -> str:
+        """The build is refused with ``fragment`` in its message, and leaves no output at all, not even an older one."""
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "index.html").write_text("an older build", encoding="utf-8")
+        with pytest.raises(guard().Refused) as caught:
+            self.build(token)
+        assert fragment.lower() in str(caught.value).lower(), (fragment, str(caught.value))
+        assert not self.out.exists(), "a refused build left an output folder behind"
+        assert [p.name for p in self.out.parent.iterdir()] == [], "a refused build left a half-made folder beside the output"
+        return str(caught.value)
+
+    def close(self) -> None:
+        self.github.close()
+
+
+@pytest.fixture
+def world(tmp_path):
+    made = []
+
+    def make(**kwargs) -> World:
+        made.append(World(tmp_path / f"world{len(made)}", **kwargs))
+        return made[-1]
+
+    yield make
+    for each in made:
+        each.close()
+
+
+# ---- reading built pages -----------------------------------------------------------------------------------------------
+
+BLOCKS = {"p", "div", "li", "ul", "ol", "h1", "h2", "h3", "h4", "section", "td", "th", "tr", "tbody", "thead", "table", "caption", "br",
+          "main", "header", "footer", "nav", "figure", "figcaption", "pre", "button", "body", "html", "head", "meta", "link"}
+
+
+class Text(HTMLParser):
+    """The text a visitor can read: no script or style; a block starts a new word, an inline tag (a link, bold) does not."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style", "title"):
+            self._skip += 1
+        if tag in BLOCKS:
+            self.parts.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style", "title"):
+            self._skip -= 1
+        if tag in BLOCKS:
+            self.parts.append(" ")
+
+    def handle_data(self, data):
+        if not self._skip:
+            self.parts.append(data)
+
+
+def text_of(html: str) -> str:
+    parser = Text()
+    parser.feed(html)
+    return " ".join("".join(parser.parts).split())
+
+
+class Collect(HTMLParser):
+    """Every tag with its attributes, and every id."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tags: list[tuple[str, dict]] = []
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, {k: (v or "") for k, v in attrs}))
+
+    handle_startendtag = handle_starttag
+
+
+def tags_of(html: str) -> list[tuple[str, dict]]:
+    parser = Collect()
+    parser.feed(html)
+    return parser.tags
+
+
+def built_pages(out: Path) -> dict[str, str]:
+    return {key: (out / rel).read_text(encoding="utf-8") for key, rel in PAGES.items()}
+
+
+ADDRESS_START = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//)")
+
+
+def reaches_elsewhere(html: str) -> list[str]:
+    """What a page, parsed, would run or load from anywhere but its own site. A link a visitor follows (``a href``) may name
+    another site (the link test holds the list); nothing else may carry an address, and nothing may run."""
+    found = []
+    tags = tags_of(html)
+    assert any(tag == "html" for tag, _ in tags), "no page was read"
+    for tag, attrs in tags:
+        if tag in ("script", "iframe", "object", "embed", "form", "base", "style", "noscript", "audio", "video", "track"):
+            found.append(f"<{tag}>")
+        if tag == "meta" and "http-equiv" in attrs:
+            found.append("<meta http-equiv>")
+        if tag == "link" and attrs.get("rel", "").lower() not in ("stylesheet", "icon"):
+            found.append(f"<link rel={attrs.get('rel')!r}>")
+        for name, value in attrs.items():
+            if name.startswith("on"):
+                found.append(f"{name}= on <{tag}>")
+            if name == "style":
+                found.append(f"style= on <{tag}>")
+            if "javascript:" in value.lower():
+                found.append(f"javascript: in {name}")
+            if name in ("src", "srcset", "poster", "data", "action", "formaction", "ping", "manifest", "background", "longdesc"):
+                if any(ADDRESS_START.match(piece.strip().split(" ")[0]) for piece in value.split(",") if piece.strip()):
+                    found.append(f"{name}={value[:80]!r} on <{tag}>")
+            if name == "href" and tag != "a" and ADDRESS_START.match(value.strip()):
+                found.append(f"href={value[:80]!r} on <{tag}>")
+            if name == "href" and tag == "a" and value.strip().startswith("//"):
+                found.append(f"protocol-relative link {value[:80]!r}")
+    return found
+
+
+def css_reaches_elsewhere(css: str) -> list[str]:
+    found = []
+    if re.search(r"@import", css, re.IGNORECASE):
+        found.append("@import")
+    for match in re.finditer(r"url\(\s*(['\"]?)(.*?)\1\s*\)", css, re.IGNORECASE | re.DOTALL):
+        if ADDRESS_START.match(match[2].strip()):
+            found.append(f"url({match[2][:80]})")
+    for match in re.finditer(r"(?:image-set|src)\(\s*(['\"])(.*?)\1", css, re.IGNORECASE):
+        found.append(f"{match[0][:40]}")
+    return found
+
+
+def page_files(out: Path) -> list[Path]:
+    return sorted(p for p in out.rglob("*") if p.is_file())
+
+
+# =============================================================================================================================
+# The build: what comes from the release, and from nothing else.
+# =============================================================================================================================
+
+def test_the_committed_release_file_is_exactly_the_coming_soon_value():
+    text = (SITE / "release.json").read_text(encoding="utf-8")
+    assert json.loads(text) == {"tag": None} and re.fullmatch(r"\{\s*\"tag\"\s*:\s*null\s*\}\s*", text), text
+
+
+def test_site_build_hashes_the_real_installer(world):
+    w = world()
+    summary = w.build()
+    out = w.out
+    sha = sha256_of(INSTALLER)
+    assert summary["sha256"] == sha and summary["tag"] == TAG and summary["version"] == VERSION
+    pages = built_pages(out)
+    download = text_of(pages["download"])
+    assert sha in download  # the fingerprint on the page is the hash of the bytes the server sent
+    assert sha not in text_of(pages["index"])  # (the landing page asks the person to go to the download page for it)
+    assert NAME in download and f"Version {VERSION}" in download
+    assert "12 December 2026" in download  # the release's own date
+    assert f"{len(INSTALLER) / 1_000_000:.1f} MB" in download
+    assert f"Get-FileHash .\\{NAME} -Algorithm SHA256" in download
+    assert NAME in text_of(pages["guide"])
+    # What was checked is what is on the page: the attestation stand-in was asked about the same bytes (twice: two statements).
+    assert [s["sha256"] for s in w.gh.seen] == [sha, sha] and {s["size"] for s in w.gh.seen} == {len(INSTALLER)}
+    # The token goes to GitHub's API and never to the storage a download is handed off to.
+    assert {host for host, _ in w.github.authorized} == {"api.github.com", "storage.example.invalid"}
+    assert all(sent == (host == "api.github.com") for host, sent in w.github.authorized) and w.github.unexpected == []
+    # A fingerprint in no way tied to the bytes would not equal this one: the check can tell.
+    assert sha256_of(OTHER) not in download
+
+
+def test_the_page_is_built_from_the_one_verified_download(world):
+    """The bytes hashed, attested and described are one download; a server that serves other bytes on a second request cannot
+    change the page, and one that serves the other bytes first cannot get them past the check."""
+    w = world()
+    installer_asset = w.release["assets"][0]
+    w.github.blobs[installer_asset["id"]] = lambda n: INSTALLER if n == 1 else OTHER  # the second fetch would be a swap
+    w.build()
+    assert w.github.fetches[installer_asset["id"]] == 1, "the installer was downloaded more than once"
+    assert w.github.fetches[w.release["assets"][1]["id"]] == 1
+    page = text_of((w.out / "download" / "index.html").read_text(encoding="utf-8"))
+    assert sha256_of(INSTALLER) in page and sha256_of(OTHER) not in page
+    assert len({s["path"] for s in w.gh.seen}) == 1 and w.gh.seen[0]["size"] == len(INSTALLER)
+    assert not w.gh.seen[0]["path"].exists(), "the downloaded installer was left behind"
+    assert (w.out / "release.json").exists() is False and not [p for p in w.out.rglob("*") if p.suffix == ".exe"]
+    # The other order: the swapped bytes come first. Nothing fetches a second time to rescue the build.
+    again = world()
+    again.github.blobs[again.release["assets"][0]["id"]] = lambda n: OTHER if n == 1 else INSTALLER
+    again.refused("differs from the digest")
+    assert again.github.fetches[again.release["assets"][0]["id"]] == 1
+
+
+def test_coming_soon_only_from_an_explicit_null(world, tmp_path):
+    w = world(tag=None)
+    summary = w.build(token=None)  # no network, no token: nothing is asked of GitHub
+    assert summary["state"] == "coming-soon" and w.github.authorized == []
+    pages = built_pages(w.out)
+    download = text_of(pages["download"])
+    assert "Coming soon" in download
+    assert not re.search(r"\b[0-9a-f]{64}\b", download) and "releases/download" not in "".join(pages.values())
+    assert not [t for t in tags_of(pages["download"]) if t[0] == "a" and "TranscriptShelf-Setup" in t[1].get("href", "")]
+    assert re.search(r"\{\{|<!--", "".join(pages.values())) is None, "a placeholder or a template marker is left in a page"
+    # Anything but exactly {"tag": null} (or a complete release) stops the build with no output.
+    refusals = 0
+    for label, content in {"empty object": "{}", "an empty tag": '{"tag": ""}', "the word null": '{"tag": "null"}',
+                           "false": '{"tag": false}', "null with a digest": '{"tag": null, "sha256": "' + "0" * 64 + '"}',
+                           "a second key": '{"tag": null, "note": 1}', "a list": "[]", "not json": "tag: null",
+                           "empty file": "", "a tag only": '{"tag": "v0.2.0"}', "a digest only": '{"sha256": "' + "0" * 64 + '"}',
+                           "a number": "5", "a repeated key": '{"tag": null, "tag": "v0.2.0"}'}.items():
+        other = world(tag=None)
+        other.write_release_json(content)
+        other.refused("release.json")
+        refusals += 1
+    missing = world(tag=None)
+    (missing.site / "release.json").unlink()
+    missing.refused("release.json")
+    unreadable = world(tag=None)
+    (unreadable.site / "release.json").unlink()
+    (unreadable.site / "release.json").mkdir()
+    unreadable.refused("release.json")
+    assert refusals == 13
+
+
+def test_a_swapped_or_malformed_release_is_refused(world):
+    refused = 0
+
+    def check(label, fragment, change, token=TOKEN, **make):
+        nonlocal refused
+        w = world(**make)
+        change(w)
+        message = w.refused(fragment, token)
+        assert message, label
+        refused += 1
+
+    other_sha = sha256_of(OTHER)
+    first = lambda w: w.release["assets"][0]
+    second = lambda w: w.release["assets"][1]
+    sidecar_of = lambda w, text: w.github.blobs.__setitem__(second(w)["id"], lambda n, text=text: text.encode())
+
+    # The control: nothing changed, so the same world builds (the refusals below are about the one thing each changes).
+    assert world().build()["tag"] == TAG
+    check("a sidecar for other bytes", "sidecar says", lambda w: sidecar_of(w, f"{other_sha}  {NAME}\n"))
+    check("a hash that differs from release.json's", "differs from the digest", lambda w: w.write_release_json({"tag": TAG, "sha256": other_sha}))
+    check("installer and sidecar swapped together", "differs from the digest", lambda w: (
+        w.github.blobs.__setitem__(first(w)["id"], lambda n: OTHER), sidecar_of(w, f"{other_sha}  {NAME}\n")))
+    for bad in ("0" * 63, "A" * 64, "g" * 64, " " + "0" * 64, "0" * 65, ""):
+        check(f"release.json hash {bad[:6]!r}", "64 lowercase", lambda w, bad=bad: w.write_release_json({"tag": TAG, "sha256": bad}))
+    check("a non-text hash", "64 lowercase", lambda w: w.write_release_json({"tag": TAG, "sha256": 7}))
+    sha = sha256_of(INSTALLER)
+    for label, text in {"capitals": f"{sha.upper()}  {NAME}\n", "one space": f"{sha} {NAME}\n", "a wrong file name": f"{sha}  Other.exe\n",
+                        "the name of another version": f"{sha}  TranscriptShelf-Setup-0.2.1.exe\n", "a second line": f"{sha}  {NAME}\n{sha}  {NAME}\n",
+                        "extra words": f"{sha}  {NAME} extra\n", "no name": f"{sha}\n", "empty": "", "a path": f"{sha}  .\\{NAME}\n"}.items():
+        check(f"a sidecar with {label}", "sidecar", lambda w, text=text: sidecar_of(w, text))
+    check("two installers", "assets", lambda w: w.github.add_asset(w.release, "TranscriptShelf-Setup-0.2.1.exe", INSTALLER))
+    check("the same installer twice", "assets", lambda w: w.github.add_asset(w.release, NAME, INSTALLER))
+    check("an extra file", "assets", lambda w: w.github.add_asset(w.release, "notes.txt", b"x"))
+    check("a wrong tag: no such release", "no release", lambda w: w.write_release_json({"tag": "v0.3.0", "sha256": sha}))
+    check("a tag of another shape", "release tag", lambda w: w.write_release_json({"tag": "v0.2.0-rc1", "sha256": sha}))
+    check("a tag without v", "release tag", lambda w: w.write_release_json({"tag": "0.2.0", "sha256": sha}))
+    check("a draft", "draft", lambda w: w.release.update(draft=True))
+    check("a release that is not marked a draft either way", "draft", lambda w: w.release.pop("draft"))
+    check("no publication date", "published", lambda w: w.release.update(published_at=None))
+    check("a date of another shape", "published", lambda w: w.release.update(published_at="12/12/2026"))
+    check("the sidecar is missing", "assets", lambda w: w.release["assets"].pop())
+    check("the installer is missing", "assets", lambda w: w.release["assets"].pop(0))
+    check("an upload that never finished", "uploaded", lambda w: first(w).update(state="starter"))
+    check("two releases for the tag", "more than one", lambda w: w.github.add_release())
+    check("a size that differs from the download", "size", lambda w: first(w).update(size=first(w)["size"] + 1))
+    check("a digest that differs from the download", "digest", lambda w: first(w).update(digest=f"sha256:{other_sha}"))
+    check("an attestation for another digest", "gh attestation verify failed", lambda w: setattr(w.gh, "attested", other_sha))
+    check("a statement for another tag", "tag", lambda w: setattr(w.gh, "tag", "v0.1.9"))
+    check("a statement for another commit", "sourceCommit", lambda w: setattr(w.gh, "source", "b" * 40))
+    check("a tag that moved to another commit", "sourceCommit", lambda w: w.github.tag_at(TAG, "c" * 40))
+    check("a tag that does not exist on GitHub", "not found", lambda w: w.github.tag_refs.clear())
+    check("no token", "token", lambda w: None, token=None)
+    check("GitHub unreachable", "could not reach", lambda w: w.github.close())
+    assert refused == 42, refused
+    # A pre-release counts as published; a published one with an annotated tag is read through to its commit.
+    pre = world()
+    pre.release.update(prerelease=True)
+    assert pre.build()["tag"] == TAG
+    annotated = world()
+    annotated.github.tag_refs[TAG] = {"type": "tag", "sha": "d" * 40}
+    annotated.github.tag_objects["d" * 40] = {"type": "commit", "sha": SOURCE}
+    assert annotated.build()["source"] == SOURCE
+
+
+def test_the_build_refuses_a_site_that_runs_or_loads_anything_from_elsewhere(world):
+    """The build's own gate, on the source pages: each planted fault stops it, with nothing written."""
+    planted = {
+        "a script": ("index.html", "</body>", '<script>alert(1)</script></body>'),
+        "a script file": ("index.html", "</body>", '<script src="/x.js"></script></body>'),
+        "an on-handler": ("index.html", "<a class=\"skip\"", '<a onclick="x()" class="skip"'),
+        "javascript:": ("index.html", "<a class=\"skip\" href=\"#main\"", '<a class="skip" href="javascript:alert(1)"'),
+        "an outside image": ("index.html", "</main>", '<img src="https://example.invalid/a.png" alt=""></main>'),
+        "a protocol-relative image": ("index.html", "</main>", '<img src="//example.invalid/a.png" alt=""></main>'),
+        "an outside srcset": ("index.html", "</main>", '<img src="/shots/read-dark.png" srcset="https://example.invalid/a.png 2x" alt=""></main>'),
+        "an outside stylesheet": ("index.html", "</head>", '<link rel="stylesheet" href="https://example.invalid/a.css"></head>'),
+        "a preload": ("index.html", "</head>", '<link rel="preload" href="/fonts/IBMPlexSans-Regular.ttf" as="font"></head>'),
+        "a preconnect": ("index.html", "</head>", '<link rel="preconnect" href="https://example.invalid"></head>'),
+        "an inline style element": ("index.html", "</head>", '<style>body{color:red}</style></head>'),
+        "an inline style attribute": ("index.html", "<main id=\"main\">", '<main id="main" style="color:red">'),
+        "an iframe": ("index.html", "</main>", '<iframe src="/x"></iframe></main>'),
+        "a form": ("index.html", "</main>", '<form action="/x"></form></main>'),
+        "a refresh": ("index.html", "</head>", '<meta http-equiv="refresh" content="0;url=https://example.invalid"></head>'),
+        "an outside font": ("styles.css", "/* ---------- Base", '@font-face { font-family: X; src: url("https://example.invalid/x.woff2"); }\n/* ---------- Base'),
+        "an @import": ("styles.css", "/* ---------- Base", '@import "/other.css";\n/* ---------- Base'),
+        "a protocol-relative url()": ("styles.css", "/* ---------- Base", 'a { background: url(//example.invalid/x.png); }\n/* ---------- Base'),
+        "a data: url()": ("styles.css", "/* ---------- Base", 'a { background: url("data:image/png;base64,AAAA"); }\n/* ---------- Base'),
+        "a script file in the site": ("app.js", None, "alert(1)"),
+        "a file of a kind the site does not hold": ("page.php", None, "<?php ?>"),
+    }
+    for label, (name, marker, replacement) in planted.items():
+        w = world()
+        target = w.site / name
+        if marker is None:
+            target.write_text(replacement, encoding="utf-8")
+        else:
+            text = target.read_text(encoding="utf-8")
+            assert marker in text, (label, marker)
+            target.write_text(text.replace(marker, replacement, 1), encoding="utf-8", newline="\n")
+        w.refused("site")
+    assert len(planted) == 21
+    # Unplanted, the same copy builds, so each refusal above is about its one fault.
+    assert world().build()["tag"] == TAG
+
+
+def test_the_build_writes_nothing_until_everything_passed_and_replaces_an_older_output(world):
+    w = world()
+    w.out.mkdir(parents=True)
+    (w.out / "index.html").write_text("an older build", encoding="utf-8")
+    (w.out / "stale.html").write_text("older", encoding="utf-8")
+    w.build()
+    assert not (w.out / "stale.html").exists() and (w.out / "index.html").is_file()
+    assert [p.name for p in w.out.parent.iterdir()] == ["site"], "a temporary folder was left beside the output"
+    assert sorted(p.relative_to(w.out).as_posix() for p in w.out.rglob("*") if p.is_file()) == sorted(
+        p.relative_to(w.site).as_posix() for p in w.site.rglob("*") if p.is_file() and p.name != "release.json")
+    # The files are the source's, byte for byte, apart from the filled pages.
+    for path in w.site.rglob("*"):
+        if path.is_file() and path.suffix not in (".html", ".json"):
+            assert (w.out / path.relative_to(w.site)).read_bytes() == path.read_bytes(), path
+
+
+def test_the_build_removes_only_a_folder_that_looks_like_an_earlier_build(world, tmp_path):
+    """A wrong --out must never delete anything else: the site itself, a folder around it or inside it, or any folder that holds
+    files and no index.html."""
+    w = world(tag=None)
+    precious = tmp_path / "precious"
+    precious.mkdir()
+    (precious / "notes.txt").write_text("keep me", encoding="utf-8")
+    refusals = 0
+    for label, target in {"the site itself": w.site, "a folder inside the site": w.site / "fonts", "the folder holding the site": w.site.parent,
+                          "a folder of other files": precious}.items():
+        before = sorted(p.relative_to(target).as_posix() for p in target.rglob("*")) if target.exists() else []
+        with pytest.raises(guard().Refused):
+            sb().build(w.site, target, run_gh=w.gh)
+        after = sorted(p.relative_to(target).as_posix() for p in target.rglob("*")) if target.exists() else []
+        assert before == after and before, label  # nothing was deleted or added, and there was something to lose
+        refusals += 1
+    assert refusals == 4 and (precious / "notes.txt").read_text(encoding="utf-8") == "keep me"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert sb().build(w.site, empty)["state"] == "coming-soon" and (empty / "index.html").is_file()
+
+
+def test_the_build_command_reads_its_token_from_the_environment_and_says_why_it_refused(world, capsys):
+    w = world()
+    argv = ["--site", str(w.site), "--out", str(w.out)]
+    assert sb().main(argv, env={"GITHUB_TOKEN": TOKEN}, transport=w.github.transport(), run_gh=w.gh) == 0
+    assert "built" in capsys.readouterr().out and (w.out / "index.html").is_file()
+    w.write_release_json({"tag": TAG, "sha256": sha256_of(OTHER)})
+    assert sb().main(argv, env={"GITHUB_TOKEN": TOKEN}, transport=w.github.transport(), run_gh=w.gh) == 1
+    seen = capsys.readouterr()
+    assert "differs from the digest" in seen.err and TOKEN not in seen.err + seen.out and not w.out.exists()
+    assert sb().main(argv, env={}, transport=w.github.transport(), run_gh=w.gh) == 1  # a release but no token
+    assert sb().main(["--nonsense"], env={}) == 2
+
+
+def test_the_build_runs_as_a_program_from_any_folder(tmp_path):
+    out = tmp_path / "out"
+    done = subprocess.run([sys.executable, "-I", str(SCRIPTS / "site_build.py"), "--site", str(SITE), "--out", str(out)],
+                          cwd=tmp_path, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    assert done.returncode == 0, done.stderr
+    assert (out / "download" / "index.html").is_file() and "Coming soon" in text_of((out / "download" / "index.html").read_text(encoding="utf-8"))
+
+
+# =============================================================================================================================
+# The pages, built.
+# =============================================================================================================================
+
+@pytest.fixture(scope="module")
+def soon_site(tmp_path_factory):
+    """The committed site, built as it is today: the download shown as "coming soon"."""
+    out = tmp_path_factory.mktemp("soon") / "site"
+    sb().build(SITE, out)
+    return out
+
+
+@pytest.fixture(scope="module")
+def released_site(tmp_path_factory):
+    """The same pages with a release filled in from the local stand-in for GitHub."""
+    tmp = tmp_path_factory.mktemp("released")
+    w = World(tmp)
+    try:
+        w.build()
+    finally:
+        w.close()
+    return w.out
+
+
+def test_the_site_holds_only_the_files_the_pages_need():
+    names = sorted(p.relative_to(SITE).as_posix() for p in SITE.rglob("*") if p.is_file())
+    assert names == sorted([
+        "404.html", "_headers", "download/index.html", "favicon.svg", "fonts/IBMPlexMono-Medium.ttf", "fonts/IBMPlexMono-Regular.ttf",
+        "fonts/IBMPlexSans-Medium.ttf", "fonts/IBMPlexSans-Regular.ttf", "fonts/OFL.txt", "guide/index.html", "index.html",
+        "release.json", "shots/board-dark.png", "shots/board-light.png", "shots/read-dark.png", "shots/read-light.png",
+        "shots/setup-dark.png", "styles.css"]), names
+    fonts = ROOT / "src" / "transcript_shelf" / "fonts"
+    for font in (SITE / "fonts").iterdir():
+        assert font.read_bytes() == (fonts / font.name).read_bytes(), f"{font.name} is not the app's own file"
+    assert "SIL OPEN FONT LICENSE" in (SITE / "fonts" / "OFL.txt").read_text(encoding="utf-8").upper()
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_site_loads_nothing_from_elsewhere_in_the_files(state, soon_site, released_site):
+    out = soon_site if state == "soon" else released_site
+    html_files = [p for p in page_files(out) if p.suffix == ".html"]
+    css_files = [p for p in page_files(out) if p.suffix == ".css"]
+    assert len(html_files) == 4 and len(css_files) == 1
+    for path in html_files:
+        assert reaches_elsewhere(path.read_text(encoding="utf-8")) == [], path.name
+    for path in css_files:
+        css = path.read_text(encoding="utf-8")
+        assert css_reaches_elsewhere(css) == [] and css.count("url(") == 4, "the stylesheet loads its four font files and nothing else"
+    # The source files too (the build refuses a fault, but the committed pages must hold none to begin with).
+    for path in (SITE / "index.html", SITE / "download" / "index.html", SITE / "guide" / "index.html", SITE / "404.html"):
+        assert reaches_elsewhere(path.read_text(encoding="utf-8")) == [], path
+    # The checks above can fail: each fault is found by them.
+    for planted, expect in [("<script>x</script>", "<script>"), ('<img src="https://example.invalid/a.png">', "src="),
+                            ('<img src="//example.invalid/a.png">', "src="), ('<img srcset="https://example.invalid/a.png 2x">', "srcset="),
+                            ('<link rel="preload" href="/x">', "preload"), ('<a onclick="x()">', "onclick"),
+                            ('<link rel="stylesheet" href="https://example.invalid/a.css">', "href="),
+                            ('<a href="javascript:x()">', "javascript:"), ('<p style="color:red">', "style=")]:
+        assert expect in " ".join(reaches_elsewhere(f"<html><body>{planted}</body></html>")), planted
+    for planted in ('@import "x.css";', "a{background:url(https://example.invalid/x.png)}", "a{background:url(//example.invalid/x)}"):
+        assert css_reaches_elsewhere(planted), planted
+    assert reaches_elsewhere('<html><body><a href="https://github.com/x">y</a><img src="/shots/a.png"></body></html>') == []
+    with pytest.raises(AssertionError):
+        reaches_elsewhere("no page here")
+
+
+def test_site_headers_are_exact():
+    text = (SITE / "_headers").read_text(encoding="utf-8")
+    lines = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    assert lines[0] == "/*", "the headers are not for every path"
+    parsed = {}
+    for line in lines[1:]:
+        assert line.startswith("  ") and not line.startswith("   "), line
+        name, _, value = line.strip().partition(": ")
+        assert name not in parsed, f"{name} is set twice"
+        parsed[name] = value
+    assert parsed == HEADERS
+    assert list(parsed) == list(HEADERS), "the order of the headers changed"
+    assert "\r" not in text and "unsafe" not in text and "*." not in text
+    # The check can fail: a looser policy, a missing header and a header for one path only are each caught.
+    assert {**HEADERS, "Content-Security-Policy": HEADERS["Content-Security-Policy"] + " script-src 'self'"} != parsed
+    assert {k: v for k, v in HEADERS.items() if k != "Referrer-Policy"} != parsed
+
+
+DRAWN = {"index": DESIGN / "index.html", "download": DESIGN / "download" / "index.html", "guide": DESIGN / "guide" / "index.html",
+         "not-found": DESIGN / "404.html"}
+
+# What each page says, from the approved design (docs/design/2026-12-05-download-page-design.md and its drawing), word for word.
+SAID = {
+    "index": [
+        "From your phone or your laptop, into text notes.",
+        "Early preview: unsigned. Windows will warn you.",
+        "Go to the download page",
+        "Three things to know",
+        "Filed for you", "Transcribed on your laptop", "Free and open source",
+        "Share from your phone or paste a link, and the transcript is filed for you.",
+        "The transcribing runs on your own laptop: your videos and notes are never sent to the app's maker or any service, unless you choose to back up your notes to your own GitHub.",
+        "It needs no graphics card or Git, and there's nothing to sign up for to paste links or drop files; sharing from the phone uses your own free GitHub account.",
+        "Start on your laptop", "Start on your phone", "Both meet on your laptop",
+        "The route never passes through a server of the app's maker, because there isn't one",
+        "Every place the app contacts",
+        "There is no server run by the app's maker, no analytics counting how you use it, and no account to sign up for to paste links or drop files.",
+        "For personal study of videos you're allowed to watch, keeping to each site's rules.",
+        "Windows only.",
+    ],
+    "download": [
+        "Early preview: unsigned. Windows will warn you, so read the first stop before you press the button.",
+        "What Windows will show, and why",
+        "This preview isn't signed yet, so Windows doesn't recognise it.",
+        "Most PCs: SmartScreen's blue box",
+        "Windows protected your PC", "More info", "Run anyway",
+        "Smart App Control on, or a work PC that blocks unsigned apps",
+        "It will not run, and there is no way past it, so wait for the signed release rather than trying to work around it.",
+        "Tested on Windows 11, 64-bit, x64",
+        "Windows 11, 64-bit (x64), tested. Windows 10 is expected to work, untested.",
+        "About 4 GB free while setting up.",
+        "For setup and for downloading videos.",
+        "Optional; an NVIDIA card makes it faster.",
+        "Optional, only for the study library.",
+        "Not needed, because it installs for you only.",
+        "Check the fingerprint",
+        "The fingerprint shows the file is the one that was released, unchanged.",
+        "If it doesn't match, stop: don't run it.",
+        "Then run the installer",
+        "What happens to your transcripts",
+        "Nothing of yours is touched; you pick a folder at first setup.",
+        "Your settings, the line of waiting videos, the phone key, the speech engine and your transcripts all stay.",
+        "Removes the program, its working folder's own files and the phone key, but never your transcripts folder.",
+        "More about this release",
+    ],
+    "guide": [
+        "From download to first transcript, stop by stop",
+        "Download it and check the fingerprint",
+        "Run the installer past the warning",
+        "First setup",
+        "Paste a first link, or drop a file, and read it",
+        "The phone", "Optional",
+        "Uninstalling, and what stays",
+        "This early preview is unsigned, so Windows warns you first.",
+        "If it doesn't match, stop: don't run it.",
+        "it will not run and there is no way past it, so stop here and wait for the signed release.",
+        "3 of 3 needed steps done",
+        "Uninstalling removes the program, its working folder's own files and the phone key.",
+    ],
+    "not-found": [
+        "Page not found: this stop isn't on the line",
+        "The page you asked for doesn't exist here or has moved, so pick the route up again from either stop below.",
+        "Back to the home page", "Go to the download page",
+    ],
+}
+
+# The official-source line is not in the approved drawing (it has none; the build added it, and the wording goes to Ariel), so it is
+# pinned here word for word against the built page only, for each state.
+OFFICIAL = {
+    "soon": "This is the official download page. The first release isn't published yet; when it is, the installer will be on the "
+            "project's GitHub releases page and nowhere else.",
+    "released": "This is the official download page. The button goes straight to this release on the project's GitHub page, and the "
+                "fingerprint below was checked against that file, and against its build record on GitHub, when this page was built.",
+}
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_the_official_source_line_is_pinned_word_for_word(state, soon_site, released_site):
+    out = soon_site if state == "soon" else released_site
+    download = text_of(built_pages(out)["download"])
+    assert OFFICIAL[state] in download
+    other = "released" if state == "soon" else "soon"
+    assert OFFICIAL[other] not in download  # each state says its own sentence only
+    assert text_of(DRAWN["download"].read_text(encoding="utf-8")).count("official") == 0  # the drawing has none
+    assert OFFICIAL[state].replace("official", "unofficial") not in download  # a one-word change is not the same sentence
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_pages_say_what_the_design_says(state, soon_site, released_site):
+    out = soon_site if state == "soon" else released_site
+    pages = {key: text_of(html) for key, html in built_pages(out).items()}
+    drawn = {key: text_of(path.read_text(encoding="utf-8")) for key, path in DRAWN.items()}
+    checked = 0
+    for key, lines in SAID.items():
+        for line in lines:
+            assert line in pages[key], (key, line)
+            assert line in drawn[key], f"{line!r} is not in the approved drawing of {key}"
+            checked += 1
+    assert checked == sum(len(v) for v in SAID.values()) and checked >= 60
+    # Five stops, each said once; the table of places lists the eleven the design names.
+    landing = built_pages(out)["index"]
+    rows = re.findall(r'<th scope="row">', landing)
+    assert len(rows) == 11, len(rows)
+    for place in ("YouTube, TikTok, Instagram, Facebook, X", "publish.x.com", "pypi.org", "files.pythonhosted.org", "huggingface.co",
+                  "developer.download.nvidia.com", "Check for a new version", "your own backup repository"):
+        assert place in pages["index"], place
+    # The line the design's drawing marked as a made-up sample is gone, and so is a claim the page cannot back.
+    for text in pages.values():
+        assert "Sample version" not in text and "(sample)" not in text and "sample for this drawing" not in text
+    # The drawn phone and paste box are pictures with a label, and every picture has a description.
+    tags = tags_of(landing)
+    labelled = [a for t, a in tags if a.get("role") == "img" and a.get("aria-label", "").strip()]
+    assert len(labelled) >= 3, labelled
+    images = [a for t, a in tags if t == "img"]
+    assert len(images) >= 4 and all(a.get("alt", "").strip() for a in images)
+    # The page's own address for the Windows-shows guide.
+    assert f"{REPO_URL}/blob/main/docs/SETUP.md#what-windows-shows" in "".join(built_pages(out)["download"].split())
+
+
+def test_the_download_page_differs_by_state_only_where_it_should(soon_site, released_site):
+    soon = text_of(built_pages(soon_site)["download"])
+    released = text_of(built_pages(released_site)["download"])
+    assert "Coming soon" in soon and "Coming soon" not in released
+    for needed in ("Download for Windows", NAME, f"Version {VERSION}", sha256_of(INSTALLER), "12 December 2026"):
+        assert needed in released and needed not in soon, needed
+    assert "The first release isn't published yet" in soon
+
+
+def test_download_link_is_the_fixed_github_release_address(world, soon_site, released_site):
+    expected = f"{REPO_URL}/releases/download/{TAG}/{NAME}"
+    for out, wanted in ((released_site, 1), (soon_site, 0)):
+        links = []
+        for key, html in built_pages(out).items():
+            links += [a["href"] for t, a in tags_of(html) if t == "a" and "releases/download" in a.get("href", "")]
+        assert links == ([expected] * wanted if wanted else []), links
+    # A URL the API returned is never the link: the release lists an installer whose address is another one.
+    w = world()
+    w.release["assets"][0]["browser_download_url"] = "https://example.invalid/evil/" + NAME
+    w.release["html_url"] = "https://example.invalid/evil"
+    w.release["url"] = "https://example.invalid/evil"
+    w.build()
+    html = "".join(built_pages(w.out).values())
+    assert "example.invalid" not in html and expected in html
+    notes = {a["href"] for t, a in tags_of(built_pages(released_site)["download"]) if t == "a" and "/releases/tag/" in a.get("href", "")}
+    assert notes == {f"{REPO_URL}/releases/tag/{TAG}"}, notes
+
+
+ALLOWED_OUTSIDE = [
+    re.escape(REPO_URL),
+    re.escape(REPO_URL) + r"/releases",
+    re.escape(REPO_URL) + r"/releases/tag/v\d+\.\d+\.\d+",
+    re.escape(REPO_URL) + r"/releases/download/v(\d+\.\d+\.\d+)/TranscriptShelf-Setup-\1\.exe",
+    re.escape(REPO_URL) + r"/blob/main/SECURITY\.md",
+    re.escape(REPO_URL) + r"/blob/main/LICENSE",
+    re.escape(REPO_URL) + r"/blob/main/docs/SETUP\.md#what-windows-shows",
+    re.escape(REPO_URL) + r"/blob/main/docs/PHONE\.md",
+    re.escape("https://github.com/sumguywhowantstobuild"),
+]
+
+
+def resolve_internal(out: Path, page_url: str, href: str) -> tuple[Path | None, str]:
+    """The built file an internal link lands on, and its fragment. Pages are served the way Cloudflare Pages serves them: a
+    folder's index.html, and no .html needed."""
+    target = urlsplit(urljoin(page_url, href))
+    path = unquote(target.path)
+    candidates = [out / path.lstrip("/")] if not path.endswith("/") else []
+    candidates.append(out / path.lstrip("/") / "index.html")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate, target.fragment
+    return None, target.fragment
+
+
+def repository_file_of(address: str) -> tuple[Path, str] | None:
+    """The file in this repository (and the fragment) that a link to ``REPO_URL/blob/main/<path>`` opens; None for other links."""
+    found = re.fullmatch(re.escape(REPO_URL) + r"/blob/main/([^#]+)(?:#(.*))?", address)
+    return (ROOT / found[1], found[2] or "") if found else None
+
+
+def heading_slugs(path: Path) -> set[str]:
+    """The anchors GitHub gives the headings of a markdown file: lower case, punctuation dropped, spaces to hyphens."""
+    slugs = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        heading = re.match(r"#{1,6}\s+(.*?)\s*#*\s*$", line)
+        if heading:
+            text = re.sub(r"[`*_]", "", heading[1]).lower()
+            slugs.add(re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", text)))
+    return slugs
+
+
+def page_url(rel: str) -> str:
+    return "https://page.invalid/" + rel.removesuffix("index.html")
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_every_link_resolves(state, soon_site, released_site):
+    out = soon_site if state == "soon" else released_site
+    ids: dict[Path, set[str]] = {}
+    for path in out.rglob("*.html"):
+        ids[path] = {a["id"] for t, a in tags_of(path.read_text(encoding="utf-8")) if "id" in a}
+    internal = outside = fragments = repo_files = repo_fragments = 0
+    for path in sorted(ids):
+        rel = path.relative_to(out).as_posix()
+        for tag, attrs in tags_of(path.read_text(encoding="utf-8")):
+            for name in ("href", "src", "srcset"):
+                value = attrs.get(name)
+                if value is None:
+                    continue
+                for piece in [p.strip().split(" ")[0] for p in value.split(",")] if name == "srcset" else [value.strip()]:
+                    assert piece and piece != "#", f"{rel}: an empty link in <{tag} {name}>"
+                    if re.match(r"https://", piece):
+                        assert tag == "a", f"{rel}: <{tag} {name}> reaches another site: {piece}"
+                        assert any(re.fullmatch(pattern, piece) for pattern in ALLOWED_OUTSIDE), f"{rel}: {piece} is not an allowed address"
+                        outside += 1
+                        repo_file = repository_file_of(piece)
+                        if repo_file is not None:
+                            repo_files += 1
+                            assert repo_file[0].is_file(), f"{rel}: {piece} names {repo_file[0]}, which is not in the repository"
+                            if repo_file[1]:
+                                assert repo_file[1] in heading_slugs(repo_file[0]), f"{rel}: {piece} names no heading #{repo_file[1]}"
+                                repo_fragments += 1
+                        continue
+                    assert not ADDRESS_START.match(piece), f"{rel}: {piece}"
+                    target, fragment = resolve_internal(out, page_url(rel) if rel != "404.html" else "https://page.invalid/", piece)
+                    assert target is not None, f"{rel}: {piece} resolves to no built file"
+                    internal += 1
+                    if fragment:
+                        assert fragment in ids[target], f"{rel}: {piece} names no element #{fragment}"
+                        fragments += 1
+    assert internal >= 40 and outside >= 25 and fragments >= 5, (internal, outside, fragments)  # (50, 32 and 7 when written)
+    # Links into the repository's own files land on a file that exists and on a heading that exists in it (a renamed heading in
+    # SETUP.md would otherwise drop a reader at the top of the guide).
+    assert repo_files >= 8 and repo_fragments >= 1, (repo_files, repo_fragments)
+    setup = repository_file_of(f"{REPO_URL}/blob/main/docs/SETUP.md#what-windows-shows")
+    assert setup[0].is_file() and "what-windows-shows" in heading_slugs(setup[0])
+    assert "no-such-heading" not in heading_slugs(setup[0])  # the check can fail
+    assert not repository_file_of(f"{REPO_URL}/blob/main/docs/NO-SUCH-FILE.md")[0].is_file()
+    assert repository_file_of(f"{REPO_URL}/releases/tag/{TAG}") is None
+    # The 404 page is served at any path, so its links are root-relative: they must not depend on where it is shown.
+    for tag, attrs in tags_of((out / "404.html").read_text(encoding="utf-8")):
+        for name in ("href", "src"):
+            value = attrs.get(name, "")
+            if value and not value.startswith(("#", "https://")):
+                assert value.startswith("/") and not value.startswith("//"), f"404.html: {name}={value}"
+    # The check fires: a link to a page that does not exist, a missing fragment and an address off the list are each found.
+    assert resolve_internal(out, page_url("download/index.html"), "/nowhere/")[0] is None
+    assert "no-such-id" not in ids[out / "index.html"]
+    assert not any(re.fullmatch(p, "https://example.invalid/") for p in ALLOWED_OUTSIDE)
+    assert not any(re.fullmatch(p, f"{REPO_URL}/releases/download/v0.2.0/TranscriptShelf-Setup-0.3.0.exe") for p in ALLOWED_OUTSIDE)
+    assert not any(re.fullmatch(p, f"{REPO_URL}-other") for p in ALLOWED_OUTSIDE)
+
+
+def test_every_page_has_one_h1_a_language_a_title_and_a_skip_link(soon_site):
+    for key, html in built_pages(soon_site).items():
+        tags = tags_of(html)
+        names = [t for t, _ in tags]
+        assert names.count("h1") == 1, key
+        assert [a.get("lang") for t, a in tags if t == "html"] == ["en"], key
+        assert names.count("title") == 1 and names.count("main") == 1, key
+        assert any(t == "a" and a.get("class") == "skip" and a.get("href") == "#main" for t, a in tags), key
+        assert any(t == "meta" and a.get("name") == "viewport" for t, a in tags), key
+        for t, a in tags:
+            if t == "img":
+                assert a.get("alt", "").strip() and a.get("width") and a.get("height"), (key, a)
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_one_click_on_the_hash_command_selects_exactly_the_command(state, browser, served):
+    """Pasted into PowerShell, a copied prompt would run something else: the prompt is drawn by the stylesheet (generated text is
+    never part of a selection), and a real click selects the command and nothing more."""
+    name = NAME if state == "released" else "TranscriptShelf-Setup-<version>.exe"
+    command = f"Get-FileHash .\\{name} -Algorithm SHA256"
+    for width, height in SIZES:
+        load(browser, served[state], "download", width, height, "dark")
+        browser.execute("getSelection().removeAllRanges()")
+        assert browser.execute("return getSelection().toString()") == ""  # nothing is selected before the click
+        browser.click(".code-block pre")
+        selected = browser.execute("return getSelection().toString()")
+        assert selected.strip() == command, repr(selected)
+        assert "PS>" not in selected
+        shown = browser.execute("return getComputedStyle(document.querySelector('.code-block pre'), '::before').content")
+        assert shown == '"PS> "', shown  # the prompt is still drawn for the reader
+    # The check can fail: with the prompt as real text inside the block, the same click would copy it.
+    assert "PS>" not in (served[state].root / "download" / "index.html").read_text(encoding="utf-8").split('<pre>')[1].split("</pre>")[0]
+
+
+def test_the_download_command_is_one_click_to_select_and_there_is_no_copy_button(soon_site):
+    css = (SITE / "styles.css").read_text(encoding="utf-8")
+    assert re.search(r"\.code-block pre\s*\{[^}]*user-select:\s*all", css)
+    download = built_pages(soon_site)["download"]
+    assert "Copy" not in text_of(download) and "<button" not in download and "data-copy" not in download
+    assert 'class="code-block"' in download
+
+
+# ---- colour: from the stylesheet's own tokens -------------------------------------------------------------------------------
+
+def parse_tokens(css: str, theme: str) -> dict[str, str]:
+    root = re.search(r":root\s*\{([^}]*)\}", css)
+    tokens = dict(re.findall(r"(--[a-z0-9-]+):\s*([^;]+);", root[1]))
+    if theme == "light":
+        block = re.search(r"@media \(prefers-color-scheme: light\)\s*\{\s*:root\s*\{([^}]*)\}", css)
+        assert block, "no light theme in the stylesheet"
+        tokens.update(re.findall(r"(--[a-z0-9-]+):\s*([^;]+);", block[1]))
+    return {k: v.strip() for k, v in tokens.items()}
+
+
+def luminance(color: str) -> float:
+    assert re.fullmatch(r"#[0-9A-Fa-f]{6}", color), color
+    channels = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def contrast(a: str, b: str) -> float:
+    high, low = sorted((luminance(a), luminance(b)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_the_line_and_the_drawn_parts_keep_their_contrast_in_both_themes():
+    """AA (4.5) for text and 3:1 for the line and the drawn parts, each against every background it sits on, both themes, from
+    the stylesheet's own tokens. A pair for each part that shows a state: the route (current page, markers, rings, rail, buttons'
+    labels), the dashed off-route outline, the focus ring and the ok tick."""
+    css = (SITE / "styles.css").read_text(encoding="utf-8")
+    backgrounds = ("--page", "--panel", "--panel-2", "--warn-bg")
+    text_pairs = [(fg, bg) for fg in ("--text", "--muted", "--accent-text", "--ok") for bg in backgrounds]
+    text_pairs += [("--on-accent", "--accent")]
+    graphic_pairs = [("--route", bg) for bg in backgrounds] + [("--off-route", "--page"), ("--off-route", "--panel"),
+                                                                ("--accent-text", "--page"), ("--muted", "--page"),
+                                                                ("--muted", "--panel"), ("--ok", "--page")]
+    checked = 0
+    for theme in ("dark", "light"):
+        tokens = parse_tokens(css, theme)
+        for fg, bg in text_pairs:
+            assert contrast(tokens[fg], tokens[bg]) >= 4.5, (theme, fg, bg, tokens[fg], tokens[bg], contrast(tokens[fg], tokens[bg]))
+            checked += 1
+        for fg, bg in graphic_pairs:
+            assert contrast(tokens[fg], tokens[bg]) >= 3.0, (theme, fg, bg, tokens[fg], tokens[bg], contrast(tokens[fg], tokens[bg]))
+            checked += 1
+    assert checked == 2 * (len(text_pairs) + len(graphic_pairs)) == 54
+    # The check can fail: the light amber of a button fill against white is a line that is too faint (2.2), and a wrong
+    # background is a different number.
+    assert contrast("#E8A23A", "#FFFFFF") < 3.0 and contrast("#E8A23A", "#FFFFFF") != contrast("#E8A23A", "#F6F7F9")
+    # The line is amber in both themes (the same colour family as the buttons), never grey.
+    assert parse_tokens(css, "dark")["--route"].upper() == "#F2A93B"
+
+
+def test_the_stylesheet_follows_the_system_theme_and_motion_setting_with_no_script():
+    css = (SITE / "styles.css").read_text(encoding="utf-8")
+    assert "prefers-color-scheme: light" in css and "data-theme" not in css and "?theme" not in css
+    assert "prefers-reduced-motion: reduce" in css and ":focus-visible" in css
+    assert re.search(r"prefers-reduced-motion: reduce\)\s*\{.*?animation:\s*none", css, re.DOTALL)
+    for page in ("index.html", "download/index.html", "guide/index.html", "404.html"):
+        html = (SITE / page).read_text(encoding="utf-8")
+        assert "data-theme" not in html and "theme=" not in html and "URLSearchParams" not in html
+
+
+# =============================================================================================================================
+# The pages in a sealed Edge, with the headers the site is served with, and axe.
+# =============================================================================================================================
+
+TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml",
+         ".ttf": "font/ttf", ".txt": "text/plain; charset=utf-8", "": "text/plain; charset=utf-8"}
+
+
+class SiteServer:
+    """A built site served from 127.0.0.1 the way Cloudflare Pages serves it: a folder's index.html, the 404 page with a 404
+    status for anything missing, and ``_headers`` applied to every answer (``headers=None`` leaves them off, to show what the
+    browser would then do). Every request is recorded."""
+
+    def __init__(self, root: Path, headers: dict | None = None) -> None:
+        self.root, self.headers, self.requests = Path(root), headers, []
+        site = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                site._serve(self)
+
+        self.server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.origin = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+    def _serve(self, request) -> None:
+        path = unquote(urlsplit(request.path).path)
+        self.requests.append(path)
+        target = (self.root / path.lstrip("/")).resolve()
+        status = 200
+        if target.is_dir():
+            target = target / "index.html"
+        if not target.is_file() or self.root.resolve() not in target.parents:
+            target, status = self.root / "404.html", 404
+        body = target.read_bytes()
+        request.send_response(status)
+        request.send_header("Content-Type", TYPES.get(target.suffix, "application/octet-stream"))
+        request.send_header("Content-Length", str(len(body)))
+        for name, value in (self.headers or {}).items():
+            request.send_header(name, value)
+        request.end_headers()
+        request.wfile.write(body)
+
+
+def axe_source() -> str:
+    data = AXE.read_bytes()
+    if sha256_of(data) != AXE_SHA256:
+        pytest.fail(f"tests/data/axe-core/axe.min.js is not axe-core 4.14.1 (its SHA-256 is {sha256_of(data)}); it is not run")
+    return data.decode("utf-8")
+
+
+RUN_AXE = """
+var done = arguments[arguments.length - 1];
+axe.run(document, {resultTypes: ['violations', 'incomplete', 'inapplicable', 'passes']}).then(function (r) {
+  var slim = function (list) { return list.map(function (v) { return {id: v.id, impact: v.impact, nodes: v.nodes.slice(0, 5).map(function (n) {
+      return {target: n.target, html: n.html.slice(0, 160), why: (n.any.concat(n.all, n.none)[0] || {}).message};
+    })}; }); };
+  done({version: axe.version, violations: slim(r.violations), incomplete: slim(r.incomplete), inapplicable: r.inapplicable.length,
+        passes: r.passes.length});
+}, function (error) { done({error: String(error)}); });
+"""
+
+
+@pytest.fixture(scope="module")
+def browser(tmp_path_factory):
+    """One sealed headless Edge for the module. No Edge driver is a failure with a plain message, never a skip."""
+    try:
+        driver = edge_webdriver.find_driver()
+    except edge_webdriver.DriverMissing as error:
+        pytest.fail(str(error), pytrace=False)
+    with edge_webdriver.Edge(tmp_path_factory.mktemp("edge"), driver) as edge:
+        yield edge
+
+
+@pytest.fixture(scope="module")
+def served(soon_site, released_site):
+    servers = {"soon": SiteServer(soon_site, HEADERS), "released": SiteServer(released_site, HEADERS)}
+    yield servers
+    for server in servers.values():
+        server.close()
+
+
+SIZES = [(1280, 800), (390, 844)]
+THEMES = ["light", "dark"]
+URLS = {"index": "/", "download": "/download/", "guide": "/guide/", "not-found": "/no/such/page/"}
+
+
+def load(edge, server: SiteServer, key: str, width: int, height: int, theme: str, reduced_motion: bool = False) -> dict:
+    """Opens a page at a size and theme with the logs emptied first, and reports what the browser did with it."""
+    edge.set_viewport(width, height)
+    edge.set_theme(theme, reduced_motion)
+    edge.get("about:blank")
+    edge.log("performance"), edge.log("browser")
+    server.requests.clear()
+    edge.get(server.origin + URLS[key])
+    for _ in range(100):
+        if edge.execute("return document.readyState === 'complete' && document.fonts.status === 'loaded'"):
+            break
+        time.sleep(0.1)
+    requests, statuses, console = [], [], []
+    for entry in edge.log("performance"):
+        message = json.loads(entry["message"])["message"]
+        if message["method"] == "Network.requestWillBeSent":
+            requests.append(message["params"]["request"]["url"])
+        elif message["method"] == "Network.responseReceived":
+            statuses.append((message["params"]["response"]["url"], message["params"]["response"]["status"]))
+    for entry in edge.log("browser"):
+        console.append((entry["level"], entry["message"]))
+    return {"requests": requests, "statuses": statuses, "console": console, "served": list(server.requests)}
+
+
+def browser_problems(seen: dict, server: SiteServer, key: str) -> list[str]:
+    """Everything the load did that the page promises it does not: a request to another origin, an answer that is not what
+    the page needed, and any message from the browser (a refused style, script or image)."""
+    problems = [f"a request to {url}" for url in seen["requests"] if not url.startswith(server.origin + "/")]
+    for url, status in seen["statuses"]:
+        if url.startswith(server.origin) and status != (404 if key == "not-found" and urlsplit(url).path == URLS[key] else 200):
+            problems.append(f"{url} answered {status}")
+    own_404 = f"{server.origin}{URLS[key]} - Failed to load resource: the server responded with a status of 404"  # the 404 page itself
+    problems += [f"the browser said: {level} {message[:200]}" for level, message in seen["console"]
+                 if level in ("SEVERE", "WARNING") and not (key == "not-found" and message.startswith(own_404))]
+    if not seen["requests"]:
+        problems.append("the load recorded no request at all")
+    return problems
+
+
+def run_axe(edge) -> dict:
+    result = edge.execute_async(axe_source() + "\n" + RUN_AXE)
+    assert "error" not in result, result
+    assert result["version"] == "4.14.1"
+    return result
+
+
+def test_the_edge_helper_fails_with_a_plain_message_when_there_is_no_driver(tmp_path):
+    with pytest.raises(edge_webdriver.DriverMissing) as caught:
+        edge_webdriver.find_driver(environ={}, root=tmp_path)
+    assert "EDGEWEBDRIVER" in str(caught.value) and "never skipped" in str(caught.value)
+    here = tmp_path / "drivers"
+    here.mkdir()
+    (here / "msedgedriver.exe").write_bytes(b"")
+    assert edge_webdriver.find_driver(environ={"EDGEWEBDRIVER": str(here)}, root=tmp_path) == here / "msedgedriver.exe"
+    assert edge_webdriver.find_driver(environ={"EDGEWEBDRIVER": str(here / "msedgedriver.exe")}, root=tmp_path) == here / "msedgedriver.exe"
+
+
+def test_the_profile_check_reads_the_accounts_a_profile_holds(tmp_path):
+    preferences = tmp_path / "Default" / "Preferences"
+    preferences.parent.mkdir()
+    with pytest.raises(edge_webdriver.BrowserError):  # no Preferences file: nothing was looked at, so it is not "no account"
+        edge_webdriver.signed_in_accounts(tmp_path)
+    preferences.write_text(json.dumps({"account_info": [], "browser": {}}), encoding="utf-8")
+    assert edge_webdriver.signed_in_accounts(tmp_path) == []
+    preferences.write_text(json.dumps({"browser": {}}), encoding="utf-8")
+    assert edge_webdriver.signed_in_accounts(tmp_path) == []
+    preferences.write_text(json.dumps({"account_info": [{"email": "mu@example.invalid", "account_id": "1"}]}), encoding="utf-8")
+    assert len(edge_webdriver.signed_in_accounts(tmp_path)) == 1  # the check fires on a signed-in profile
+    preferences.write_text(json.dumps({"signin": {"allowed": True}, "google": {"services": {"signin": {"email": "x"}}}}), encoding="utf-8")
+    assert edge_webdriver.signed_in_accounts(tmp_path)  # any sign-in record counts, not only account_info
+    preferences.write_text("not json", encoding="utf-8")
+    with pytest.raises(edge_webdriver.BrowserError):
+        edge_webdriver.signed_in_accounts(tmp_path)
+
+
+def test_the_browser_is_private_and_holds_no_signed_in_account(browser, served):
+    """Edge can sign a new profile in with the Windows account by itself; none of a fresh folder, no first run and no sync stops
+    that. So it runs in private mode, and the profile it made is read for any account after pages were loaded."""
+    assert "--inprivate" in browser.arguments and "--disable-sync" in browser.arguments
+    load(browser, served["soon"], "index", 1280, 800, "dark")
+    assert browser.profile.is_dir() and browser.profile != edge_webdriver.ROOT
+    assert browser.profile.is_relative_to(browser.work), "the profile is not inside the test's own folder"
+    assert browser.signed_in_accounts() == []
+
+
+def test_axe_core_is_the_pinned_file_with_its_licence():
+    assert sha256_of(AXE.read_bytes()) == AXE_SHA256
+    assert "Mozilla Public License" in (AXE.parent / "LICENSE").read_text(encoding="utf-8")
+    assert axe_source().startswith("/*! axe v4.14.1")
+    original = AXE.read_bytes()
+    assert sha256_of(original + b" ") != AXE_SHA256  # a changed file is not the pinned one
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_site_loads_nothing_from_elsewhere_in_the_browser(state, browser, served):
+    server = served[state]
+    loaded = 0
+    for key in URLS:
+        for width, height in SIZES:
+            seen = load(browser, server, key, width, height, "dark")
+            assert browser_problems(seen, server, key) == [], (key, width, seen)
+            assert any(url.endswith("/styles.css") for url in seen["requests"]) and any(url.endswith(".ttf") for url in seen["requests"]), key
+            loaded += 1
+    assert loaded == 8
+    # Both screenshots of a page are not downloaded: only the one for the theme is.
+    dark = load(browser, server, "index", 1280, 800, "dark")
+    light = load(browser, server, "index", 1280, 800, "light")
+    assert any("board-dark.png" in u for u in dark["requests"]) and not any("board-light.png" in u for u in dark["requests"])
+    assert any("board-light.png" in u for u in light["requests"]) and not any("board-dark.png" in u for u in light["requests"])
+
+
+def test_the_browser_check_fires_on_a_planted_script_and_an_outside_font(browser, soon_site, tmp_path):
+    """The same load, on a copy of the built site with one outside font and one script planted: found both with the headers
+    applied (the browser refuses them and says so) and without (it tries, and the request is recorded)."""
+    planted = tmp_path / "planted"
+    shutil.copytree(soon_site, planted)
+    css = planted / "styles.css"
+    css.write_text('@font-face { font-family: "Planted"; src: url("https://fonts.example.invalid/x.woff2"); }\n'
+                   + css.read_text(encoding="utf-8") + '\nbody, p { font-family: "Planted", sans-serif !important; }\n', encoding="utf-8")
+    page = planted / "index.html"
+    page.write_text(page.read_text(encoding="utf-8").replace("</body>", '<script>document.title = "x";</script></body>'), encoding="utf-8")
+    for headers, expected in ((HEADERS, "the browser said"), (None, "a request to https://fonts.example.invalid/x.woff2")):
+        server = SiteServer(planted, headers)
+        try:
+            seen = load(browser, server, "index", 1280, 800, "dark")
+            problems = browser_problems(seen, server, "index")
+        finally:
+            server.close()
+        assert any(expected in problem for problem in problems), (headers is None, problems)
+    unplanted = SiteServer(soon_site, HEADERS)
+    try:
+        assert browser_problems(load(browser, unplanted, "index", 1280, 800, "dark"), unplanted, "index") == []
+    finally:
+        unplanted.close()
+    # The static check finds the same two faults.
+    assert css_reaches_elsewhere(css.read_text(encoding="utf-8")) and reaches_elsewhere(page.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_axe_finds_no_violation_on_any_page_at_either_size_in_either_theme(state, browser, served, capsys):
+    server = served[state]
+    rows, failures = [], []
+    for key in URLS:
+        for width, height in SIZES:
+            for theme in THEMES:
+                seen = load(browser, server, key, width, height, theme)
+                assert browser_problems(seen, server, key) == [], (key, width, theme)
+                assert browser.execute("return matchMedia('(prefers-color-scheme: dark)').matches") == (theme == "dark")
+                result = run_axe(browser)
+                rows.append(f"axe {state:8} {key:10} {width}x{height} {theme:5}: violations={len(result['violations'])} "
+                            f"incomplete={len(result['incomplete'])} skipped={result['inapplicable']} passed={result['passes']}"
+                            + (f" incomplete: {sorted({r['id'] for r in result['incomplete']})}" if result["incomplete"] else ""))
+                if result["violations"]:
+                    failures.append((key, width, theme, result["violations"]))
+                assert result["passes"] > 10 and result["inapplicable"] > 10, "axe checked almost nothing"
+    with capsys.disabled():
+        print("\n" + "\n".join(rows))
+    assert len(rows) == 16
+    assert failures == [], json.dumps(failures, indent=1)[:6000]
+
+
+def test_axe_can_fail(browser, tmp_path):
+    """A page with a known fault is reported, so a clean result above means something."""
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "index.html").write_text('<!DOCTYPE html><html><head><title></title></head><body><img src="/x.png"><p style="color:#ccc;background:#fff">faint</p></body></html>', encoding="utf-8")
+    (bad / "404.html").write_text("<!DOCTYPE html><html><body></body></html>", encoding="utf-8")
+    server = SiteServer(bad, None)
+    try:
+        load(browser, server, "index", 1280, 800, "light")
+        found = {v["id"] for v in run_axe(browser)["violations"]}
+    finally:
+        server.close()
+    assert {"image-alt", "color-contrast", "document-title", "html-has-lang"} <= found, found
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_no_sideways_scroll_tap_targets_and_visible_focus(state, browser, served):
+    server = served[state]
+    for key in ("index", "download", "guide", "not-found"):
+        for width, height in SIZES:
+            load(browser, server, key, width, height, "light")
+            wide = browser.execute("return [document.documentElement.scrollWidth, document.body.scrollWidth, innerWidth]")
+            assert wide[0] <= wide[2] and wide[1] <= wide[2], (key, width, wide)
+            small = browser.execute("""
+              return Array.from(document.querySelectorAll('a.btn, .site-nav a, .brand, .foot-links a, .foot-made a, .link-row a'))
+                .filter(function (e) { return e.offsetParent !== null; })
+                .map(function (e) { var r = e.getBoundingClientRect(); return [e.className || e.textContent.trim(), r.width, r.height]; })
+                .filter(function (m) { return m[2] < 43.5; });""")
+            assert small == [], (key, width, small)
+            assert browser.execute("return document.querySelectorAll('a.btn, .site-nav a').length") >= 2
+    # Keyboard focus is drawn: the first stop of the Tab key is the skip link, and it shows an outline of at least 2 px.
+    load(browser, server, "download", 1280, 800, "dark")
+    browser.press_tab()
+    focus = browser.execute("var e = document.activeElement, s = getComputedStyle(e); return [e.className, s.outlineStyle, parseFloat(s.outlineWidth)];")
+    assert focus[0] == "skip" and focus[1] == "solid" and focus[2] >= 2, focus
+    browser.press_tab()
+    focus = browser.execute("var e = document.activeElement, s = getComputedStyle(e); return [e.tagName, s.outlineStyle, parseFloat(s.outlineWidth)];")
+    assert focus[0] == "A" and focus[1] == "solid" and focus[2] >= 2, focus
+
+
+def test_motion_stops_when_the_person_asks_for_less(browser, served):
+    server = served["soon"]
+    load(browser, server, "index", 1280, 800, "dark", reduced_motion=False)
+    moving = browser.execute("return Array.from(document.querySelectorAll('.wire-pulse, .tap')).map(function (e) { return getComputedStyle(e).animationName; })")
+    assert moving and all(name != "none" for name in moving), moving  # the check can tell a moving page from a still one
+    load(browser, server, "index", 1280, 800, "dark", reduced_motion=True)
+    still = browser.execute("return Array.from(document.querySelectorAll('.wire-pulse, .tap')).map(function (e) { return [getComputedStyle(e).animationName, getComputedStyle(e).display]; })")
+    assert still and all(name == "none" for name, display in still), still
+    assert browser.execute("return getComputedStyle(document.documentElement).scrollBehavior") == "auto"

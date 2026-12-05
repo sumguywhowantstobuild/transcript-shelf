@@ -18,7 +18,7 @@ shown, not only said. The line also carries the download and guide pages, which 
 All in `docs/design/2026-12-05-download-page/`, beside this document; open `index.html` in a browser (no server
 needed). The screenshots are of the renamed app on five made-up clips (no real transcripts); the fonts are the app's
 own (`src/transcript_shelf/fonts/`, IBM Plex, SIL OFL). Each page follows the system's light or dark setting, and
-`?theme=light` or `?theme=dark` forces one for review.
+`?theme=light` or `?theme=dark` forces one for review of the drawings only: the built site has no script, so it follows the system setting alone.
 
 | File | Page |
 |---|---|
@@ -79,7 +79,7 @@ In this order, as stops on the same line:
    graphics card optional (faster); Git optional (only for the study library); no administrator rights (it installs for
    you only).
 3. **Check the fingerprint:** the SHA-256, the line `Get-FileHash .\TranscriptShelf-Setup-<version>.exe -Algorithm SHA256`
-   in a code block with a Copy button, and "If it doesn't match, stop: don't run it."
+   in a code block that one click selects whole (the built page has no script, so no Copy button), and "If it doesn't match, stop: don't run it."
 4. **Then run the installer.**
 5. **What happens to your transcripts:** install touches nothing of yours (you pick a folder at first setup); an upgrade
    keeps the settings, the line of waiting videos, the phone key, the engine and the transcripts; an uninstall removes the
@@ -133,7 +133,7 @@ contacts, this table and the page change with it.
 ## Rules for the build (Task 7)
 
 - **No request to any other host:** no web fonts, analytics, outside images or scripts from elsewhere; the fonts and
-  pictures are served with the page. The only scripts are the theme line and the Copy button.
+  pictures are served with the page. No script on any page.
 - **Real values only:** the version, size, date, fingerprint and links come from the published release at build time,
   never typed by hand (Task 7 decides how).
 - **Accessible:** headings in order, alt text on every screenshot, the drawn phone and paste box marked as pictures with

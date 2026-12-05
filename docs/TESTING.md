@@ -47,6 +47,39 @@ motion. Tests never touch your real laptop key: an automatic fixture gives every
 target, and one test checks that it differs from the real one (the target an earlier build used is refused too, for a key
 that has not been moved by hand yet).
 
+### The download page
+
+The page is plain files in `site/` (no script, nothing loaded from another site), built by `scripts/site_build.py` and tested
+in `tests/test_site.py`. Build it into `build\site` (ignored by git) with:
+
+```
+.venv\Scripts\python.exe scripts\site_build.py
+```
+
+With `site/release.json` at `{"tag": null}` (the committed value) it needs nothing and shows the download as "coming soon". With
+a release named there it also needs a GitHub token in the environment, as below, and the `gh` program; it downloads that
+release's installer once, and refuses to build unless the file matches the digest in `release.json`, its sidecar and both
+attestations. Any refusal leaves no output folder.
+
+```
+$env:GITHUB_TOKEN = "<a token that can read the repository>"; .venv\Scripts\python.exe scripts\site_build.py
+```
+
+The page tests load the built pages in Microsoft Edge through its own WebDriver (Python's standard library only, no Selenium),
+with axe-core 4.14.1 (`tests/data/axe-core/`, pinned by its SHA-256; MPL-2.0) at 1280x800 and 390x844, light and dark. The
+browser is always headless and in private mode, with a fresh profile folder inside the test's own folder, no sync and no
+extensions, and is stopped when the test ends. A test reads the profile it made and fails if it holds any signed-in account
+(Edge can sign a new profile in with the Windows account by itself). These tests need the Edge driver, and fail with a plain message (they are
+never skipped) when it is missing:
+
+- **CI:** GitHub's Windows runners set `EDGEWEBDRIVER` to the folder that holds `msedgedriver.exe`; nothing to do.
+- **Your laptop:** download the driver whose version matches your Edge (Edge's own version is under Settings, About) from
+  `https://developer.microsoft.com/microsoft-edge/tools/webdriver/` and put `msedgedriver.exe` at
+  `build\edgedriver\msedgedriver.exe`, or set `EDGEWEBDRIVER` to its folder.
+
+`test_axe_finds_no_violation_on_any_page_at_either_size_in_either_theme` prints one line per page, size and theme with axe's
+violations, incomplete (needs a person's eye) and skipped (did not apply) counts; run it with `-rP` to see them.
+
 ## What they cover
 
 The table maps each thing a person comes to do (the numbered tasks in `docs/PRD.md`, and the later amendments) to
