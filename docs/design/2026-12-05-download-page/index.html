@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script>var t=new URLSearchParams(location.search).get('theme');if(t)document.documentElement.dataset.theme=t;</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transcript Shelf: from your phone or your laptop, into text notes</title>
+<meta name="description" content="A free, open-source Windows app that turns the videos you save into text notes in a folder on your laptop. Paste a link or drop a file on the laptop, or share from your Android phone.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="wrap head-row">
+    <a class="brand" href="index.html">
+      <svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect x="0.5" y="0.5" width="63" height="63" rx="14" fill="#1C1F24" stroke="#30343B"/><rect x="12" y="46" width="40" height="4" rx="2" fill="#E4E6EA"/><rect x="15" y="22" width="6" height="22" rx="1.5" fill="#E4E6EA"/><rect x="15" y="27" width="6" height="2" fill="#1C1F24"/><rect x="23" y="13" width="6" height="31" rx="1.5" fill="#F2A93B"/><rect x="23" y="18" width="6" height="2" fill="#1C1F24"/><rect x="31" y="26" width="6" height="18" rx="1.5" fill="#E4E6EA"/><rect x="39" y="18" width="6" height="26" rx="1.5" fill="#E4E6EA" transform="rotate(14 39 44)"/></svg>
+      <span>Transcript Shelf</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="index.html" aria-current="page">Home</a></li>
+        <li><a href="download/index.html">Download</a></li>
+        <li><a href="guide/index.html">Guide</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- Opening: two starts of equal weight, one line, meeting at the laptop -->
+  <section class="hero" aria-labelledby="title">
+    <div class="wrap">
+      <div class="hero-copy">
+        <h1 id="title">Transcript Shelf</h1>
+        <p class="hero-line">From your phone or your laptop, <em>into text notes.</em></p>
+        <p class="hero-sub">Turns the videos you save into text notes in a folder on your laptop. Paste a link or drop a video file on the laptop, or share from your Android phone.</p>
+        <div class="hero-actions">
+          <a class="btn" href="download/index.html">Go to the download page <span class="arrow" aria-hidden="true">&rarr;</span></a>
+          <a class="btn btn-ghost" href="#route">Follow the route <span class="arrow" aria-hidden="true">&darr;</span></a>
+        </div>
+        <p class="preview-note"><strong>Early preview: unsigned.</strong> Windows will warn you. <a href="download/index.html#windows">See what it shows before you download</a>.</p>
+      </div>
+
+      <figure class="hero-map">
+        <figcaption class="sr-only">Two ways in, one line. Start on your laptop by pasting a link or dropping a video file, with nothing extra to set up. Or start on your Android phone: share the video, it waits in your own inbox (optional setup), then reaches the laptop. Both meet on your laptop, where the video is transcribed and filed.</figcaption>
+
+        <!-- Start: the phone -->
+        <div class="start start-phone">
+          <p class="node-tag" aria-hidden="true"><span class="ring"></span><b>Start on your phone</b><span class="tag-note">optional setup</span></p>
+          <div class="phone" role="img" aria-label="An Android phone with its Share menu open over a video. The option Send to Transcript Shelf is highlighted.">
+            <div class="phone-screen">
+              <div class="phone-status"><span>9:41</span><i></i></div>
+              <div class="phone-video"><span class="play"></span><span class="cap a"></span><span class="cap b"></span></div>
+              <div class="sheet">
+                <span class="sheet-handle"></span>
+                <p class="sheet-title">Share</p>
+                <div class="sheet-apps"><span><i></i>Copy</span><span><i></i>Message</span><span><i></i>Nearby</span></div>
+                <div class="sheet-target">
+                  <svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect x="0.5" y="0.5" width="63" height="63" rx="14" fill="#1C1F24" stroke="#30343B"/><rect x="12" y="46" width="40" height="4" rx="2" fill="#E4E6EA"/><rect x="15" y="22" width="6" height="22" rx="1.5" fill="#E4E6EA"/><rect x="23" y="13" width="6" height="31" rx="1.5" fill="#F2A93B"/><rect x="31" y="26" width="6" height="18" rx="1.5" fill="#E4E6EA"/><rect x="39" y="18" width="6" height="26" rx="1.5" fill="#E4E6EA" transform="rotate(14 39 44)"/></svg>
+                  <span>Send to Transcript Shelf</span>
+                  <span class="tap"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="wire wire-phone" aria-hidden="true">
+          <span class="wire-station"></span>
+          <span class="wire-label"><b>Your own inbox</b>optional setup</span>
+          <span class="wire-pulse"></span>
+        </div>
+
+        <!-- Where both meet: the laptop -->
+        <div class="dest">
+          <div class="laptop">
+            <div class="laptop-lid">
+              <img class="when-dark" src="shots/board-dark.png" width="1300" height="988" loading="eager" alt="The Transcript Shelf window on a laptop: a bar to paste a link or drop a video file, columns for Waiting, Needs you and Filed today, with five notes filed today.">
+              <img class="when-light" src="shots/board-light.png" width="1300" height="988" loading="eager" alt="The Transcript Shelf window on a laptop: a bar to paste a link or drop a video file, columns for Waiting, Needs you and Filed today, with five notes filed today.">
+            </div>
+            <div class="laptop-base"></div>
+          </div>
+          <p class="dest-cap" aria-hidden="true"><b>Both meet on your laptop</b>transcribed, then filed in your folder</p>
+        </div>
+
+        <div class="wire wire-paste" aria-hidden="true">
+          <span class="wire-label"><b>Direct</b>no extra setup</span>
+          <span class="wire-pulse"></span>
+        </div>
+
+        <!-- Start: the laptop's own paste box -->
+        <div class="start start-paste">
+          <p class="node-tag" aria-hidden="true"><span class="ring"></span><b>Start on your laptop</b><span class="tag-note">no extra setup</span></p>
+          <div class="paste-card" role="img" aria-label="The paste box from the Transcript Shelf window: Paste a link, then tags, or drop a video file, with an amber Add button. A video file is being dropped on the window.">
+            <div class="pc-title">
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="2" y="19" width="20" height="2" fill="currentColor"/><rect x="4" y="9" width="3" height="9" fill="currentColor"/><rect x="8" y="4" width="3" height="14" fill="#F2A93B"/><rect x="12" y="11" width="3" height="7" fill="currentColor"/><rect x="16" y="6" width="3" height="12" fill="currentColor"/></svg>
+              <span>Transcript Shelf</span>
+            </div>
+            <div class="pc-bar">
+              <span class="pc-input">Paste a link, then tags &middot; or drop a video file</span>
+              <span class="pc-add">Add</span>
+            </div>
+            <div class="pc-drop">
+              <span class="pc-file"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 2h8l5 5v15H6z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M14 2v5h5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10.5 11.5v6l5-3z" fill="#F2A93B"/></svg>video.mp4</span>
+            </div>
+          </div>
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <!-- The message card, in order, as the map's key -->
+  <section class="legend" aria-labelledby="key">
+    <div class="wrap">
+      <div class="legend-head">
+        <h2 id="key">Three things to know</h2>
+      </div>
+      <ol>
+        <li>
+          <span class="num" aria-hidden="true">1</span>
+          <h3>Filed for you</h3>
+          <p>Share from your phone or paste a link, and the transcript is filed for you.</p>
+        </li>
+        <li>
+          <span class="num" aria-hidden="true">2</span>
+          <h3>Transcribed on your laptop</h3>
+          <p>The transcribing runs on your own laptop: your videos and notes are never sent to the app's maker or any service, unless you choose to back up your notes to your own GitHub.</p>
+        </li>
+        <li>
+          <span class="num" aria-hidden="true">3</span>
+          <h3>Free and open source</h3>
+          <p>It needs no graphics card or Git, and there's nothing to sign up for to paste links or drop files; sharing from the phone uses your own free GitHub account.</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- The route, stop by stop -->
+  <div class="wrap">
+    <div class="line" id="route">
+
+      <section class="stop" aria-labelledby="s1">
+        <span class="marker" aria-hidden="true">1</span>
+        <h2 id="s1">Start on either</h2>
+        <p class="stop-lead">You can start on your laptop or on your phone, and both lead to the same place.</p>
+
+        <div class="branches">
+          <div class="branch branch-phone">
+            <span class="branch-ring" aria-hidden="true"></span>
+            <h3>Share from an Android phone <span class="optional-tag">Optional setup</span></h3>
+            <p>Share the video and pick <strong>Send to Transcript Shelf</strong>. Set up your own inbox first, in your own free GitHub account.</p>
+            <ol class="moves" aria-label="Sharing from the phone, in three moves">
+              <li><span class="chip"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="18" cy="5" r="2.6" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="6" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="18" cy="19" r="2.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.3 10.8l7.4-4.4M8.3 13.2l7.4 4.4" stroke="currentColor" stroke-width="1.8"/></svg>Share</span><span>on the video</span></li>
+              <li class="dash-item" aria-hidden="true"><span class="dash"></span></li>
+              <li><span class="chip hot"><svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect x="0.5" y="0.5" width="63" height="63" rx="14" fill="#1C1F24" stroke="#30343B"/><rect x="12" y="46" width="40" height="4" rx="2" fill="#E4E6EA"/><rect x="15" y="22" width="6" height="22" rx="1.5" fill="#E4E6EA"/><rect x="23" y="13" width="6" height="31" rx="1.5" fill="#F2A93B"/><rect x="31" y="26" width="6" height="18" rx="1.5" fill="#E4E6EA"/><rect x="39" y="18" width="6" height="26" rx="1.5" fill="#E4E6EA" transform="rotate(14 39 44)"/></svg>Send to Transcript Shelf</span><span>in the Share menu</span></li>
+              <li class="dash-item" aria-hidden="true"><span class="dash"></span></li>
+              <li><span class="chip"><span class="tick" aria-hidden="true">&rarr;</span>Your own inbox</span><span>stop 2</span></li>
+            </ol>
+          </div>
+          <div class="branch branch-laptop">
+            <span class="branch-ring" aria-hidden="true"></span>
+            <h3>Paste a link, or drop a video file <span class="optional-tag ok">No extra setup</span></h3>
+            <p>Paste a link into the bar at the top, add tags if you like, and press <strong>Add</strong>. Or drop a video file on the window. It goes straight to stop 3.</p>
+            <figure>
+              <div class="window crop">
+                <img class="when-dark" src="shots/board-dark.png" width="1300" height="988" loading="eager" alt="The top of the Transcript Shelf window: a bar that reads Paste a link, then tags, or drop a video file, and an Add button.">
+                <img class="when-light" src="shots/board-light.png" width="1300" height="988" loading="eager" alt="The top of the Transcript Shelf window: a bar that reads Paste a link, then tags, or drop a video file, and an Add button.">
+              </div>
+              <figcaption>The real window: one bar for links, and the whole window takes a dropped file.</figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section class="stop loop" aria-labelledby="s2">
+        <span class="loop-track" aria-hidden="true"></span>
+        <span class="marker" aria-hidden="true">2</span>
+        <div class="stop-body">
+          <div class="stop-text">
+            <h2 id="s2">Waits in your own inbox <span class="optional-tag">Phone only, optional</span></h2>
+            <p class="stop-lead">A link shared from the phone goes to an inbox in <strong>your own free GitHub account</strong>, not to the app's maker.</p>
+            <p>Your laptop picks it up from there with your own key, while pasted links and dropped files skip this stop.</p>
+          </div>
+          <figure>
+            <div class="inbox">
+              <div class="inbox-head"><b>Your inbox</b><span>your GitHub account</span></div>
+              <ul>
+                <li><span>tiktok.com/@&hellip;/video/&hellip;</span><span class="state">waiting</span></li>
+                <li><span>instagram.com/reel/&hellip;</span><span class="state">waiting</span></li>
+              </ul>
+              <div class="inbox-foot"><span class="dash" aria-hidden="true"></span>Your laptop picks these up next</div>
+            </div>
+            <figcaption>Illustration: two shared links waiting.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="stop" aria-labelledby="s3">
+        <span class="marker" aria-hidden="true">3</span>
+        <div class="stop-body">
+          <div class="stop-text">
+            <h2 id="s3">Downloaded and transcribed on your laptop</h2>
+            <p class="stop-lead">Both ways meet here. For a link, Transcript Shelf fetches the video from its own site; a dropped file is already on your laptop. Either way, the speech is turned into text on your laptop.</p>
+            <p>You don't need a graphics card, though an NVIDIA card makes it faster.</p>
+          </div>
+          <figure>
+            <div class="window">
+              <img class="when-dark" src="shots/board-dark.png" width="1300" height="988" loading="eager" alt="The Transcript Shelf window: the paste bar, Now idle, and columns for Waiting, Needs you and Filed today, with five notes filed today, each with Read and Open note.">
+              <img class="when-light" src="shots/board-light.png" width="1300" height="988" loading="eager" alt="The Transcript Shelf window: the paste bar, Now idle, and columns for Waiting, Needs you and Filed today, with five notes filed today, each with Read and Open note.">
+            </div>
+            <figcaption>The board: what's waiting, what needs you, and what was filed today.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="stop" aria-labelledby="s4">
+        <span class="marker" aria-hidden="true">4</span>
+        <div class="stop-body">
+          <div class="stop-text">
+            <h2 id="s4">Filed in your folder</h2>
+            <p class="stop-lead">Each transcript becomes a text note in the folder you picked at first setup.</p>
+            <p>Read it in the app, copy it, save it as text, or save subtitles timed to the speech; the file stays in your own folder.</p>
+          </div>
+          <figure>
+            <div class="window">
+              <img class="when-dark" src="shots/read-dark.png" width="1300" height="988" loading="eager" alt="A transcript open in Transcript Shelf: the text with a time stamp, details about the video, and buttons to copy it, save it as text, save subtitles, open the file or show it in its folder.">
+              <img class="when-light" src="shots/read-light.png" width="1300" height="988" loading="eager" alt="A transcript open in Transcript Shelf: the text with a time stamp, details about the video, and buttons to copy it, save it as text, save subtitles, open the file or show it in its folder.">
+            </div>
+            <figcaption>A filed transcript, open to read.</figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- Privacy sits on the line -->
+      <section class="stop checkpoint" id="privacy" aria-labelledby="sp">
+        <div class="checkpoint-panel">
+          <h2 id="sp">The route never passes through a server of the app's maker, because there isn't one</h2>
+          <p class="stop-lead">The transcribing runs on your own laptop, and your videos and notes are never sent to the app's maker or any service, unless you choose to back up your notes to your own GitHub.</p>
+
+          <div class="minimap">
+            <p class="off-route"><span class="x" aria-hidden="true">&times;</span><span><b>The app's maker</b> &middot; not on this route</span></p>
+            <ol aria-label="The route, end to end">
+              <li><b>Your laptop or phone</b><span>where you start</span></li>
+              <li><b>Your inbox</b><span>phone only, your GitHub</span></li>
+              <li><b>Your laptop</b><span>transcribes</span></li>
+              <li><b>Your folder</b><span>keeps the notes</span></li>
+            </ol>
+          </div>
+
+          <table class="places">
+            <caption>Every place the app contacts<span>Named in full, as the code does it. GitHub's and Hugging Face's files come from the download servers they hand off to. The app's own calls go over HTTPS with a fixed User-Agent holding nothing personal.</span></caption>
+            <thead>
+              <tr><th scope="col">Place</th><th scope="col">What for</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="rowgroup" colspan="2">Each link you add</th></tr>
+              <tr><th scope="row">The video's own site</th><td>YouTube, TikTok, Instagram, Facebook, X and the others yt-dlp reads: to download that video.</td></tr>
+              <tr><th scope="row">X's embed service <code>publish.x.com</code></th><td>Only for a written X post with no video, to read its words.</td></tr>
+            </tbody>
+            <tbody>
+              <tr><th scope="rowgroup" colspan="2">Each time the app starts</th></tr>
+              <tr><th scope="row">GitHub</th><td>yt-dlp checks for its own update, once.</td></tr>
+            </tbody>
+            <tbody>
+              <tr><th scope="rowgroup" colspan="2">First setup only</th></tr>
+              <tr><th scope="row">GitHub</th><td>yt-dlp and its checksums, in the Programs step.</td></tr>
+              <tr><th scope="row">GitHub</th><td>The speech engine's standalone Python.</td></tr>
+              <tr><th scope="row">Python package index <code>pypi.org</code>, <code>files.pythonhosted.org</code></th><td>The speech engine's packages, each pinned by its hash.</td></tr>
+              <tr><th scope="row">Hugging Face <code>huggingface.co</code></th><td>The speech model, about 0.5 GB, at a pinned revision.</td></tr>
+              <tr><th scope="row">NVIDIA <code>developer.download.nvidia.com</code></th><td>Only if your laptop has an NVIDIA graphics card.</td></tr>
+            </tbody>
+            <tbody>
+              <tr><th scope="rowgroup" colspan="2">Only when you choose</th></tr>
+              <tr><th scope="row">GitHub: the newest release</th><td>Only when you press "Check for a new version". No key.</td></tr>
+              <tr><th scope="row">GitHub, with your own key</th><td>Your phone inbox, only if you set up the phone.</td></tr>
+              <tr><th scope="row">GitHub: your own backup repository</th><td>Your notes themselves are pushed there, only if you choose a study library with a backup.</td></tr>
+            </tbody>
+          </table>
+
+          <p class="not-contacted">There is no server run by the app's maker, no analytics counting how you use it, and no account to sign up for to paste links or drop files.</p>
+          <p class="fig-note">FFmpeg and Deno you install yourself, with a <code>winget</code> command the app shows you; the app doesn't run it.</p>
+        </div>
+        <span class="marker" aria-hidden="true"><span>&#10003;</span></span>
+      </section>
+
+      <!-- Film slot -->
+      <section class="stop" aria-labelledby="sf">
+        <span class="marker" aria-hidden="true">&#9654;</span>
+        <h2 id="sf">The whole route in a short film</h2>
+        <div class="film">
+          <div class="film-cover">
+            <span class="film-end l" aria-hidden="true"></span>
+            <span class="film-end r" aria-hidden="true"></span>
+            <span class="film-word l" aria-hidden="true">Phone or laptop</span>
+            <span class="film-word r" aria-hidden="true">Your folder</span>
+            <button class="play-btn" type="button" aria-label="Play the short film (not available yet)"></button>
+          </div>
+          <p class="film-label"><span>Short film: from phone or laptop to your folder</span><span>Coming soon</span></p>
+        </div>
+      </section>
+
+      <!-- End of the line -->
+      <section class="stop terminus" aria-labelledby="st">
+        <span class="marker" aria-hidden="true"></span>
+        <div class="terminus-box">
+          <div>
+            <h2 id="st">Free and open source, with nothing to sign up for</h2>
+            <p class="stop-lead">You don't need a graphics card or Git, and there's nothing to sign up for to paste links or drop files; sharing from the phone uses your own free GitHub account.</p>
+          </div>
+          <div class="stop-actions">
+            <a class="btn" href="download/index.html">Go to the download page <span class="arrow" aria-hidden="true">&rarr;</span></a>
+            <p class="preview-note"><strong>Early preview: unsigned.</strong> <a href="download/index.html#windows">What Windows will show, and why</a></p>
+          </div>
+        </div>
+        <p class="study-line">For personal study of videos you're allowed to watch, keeping to each site's rules.</p>
+      </section>
+
+    </div>
+  </div>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap foot-grid">
+    <ul class="foot-links">
+      <li><a href="#">Release notes</a></li>
+      <li><a href="#">Older versions</a></li>
+      <li><a href="#">Source code</a></li>
+      <li><a href="#">SECURITY.md</a></li>
+      <li><a href="#">Licence (MIT)</a></li>
+    </ul>
+    <p class="foot-made">Made by Ariel Maningas &middot; <a href="#">GitHub</a></p>
+    <p class="foot-study">Windows only. For personal study of videos you're allowed to watch, keeping to each site's rules.</p>
+  </div>
+</footer>
+</body>
+</html>

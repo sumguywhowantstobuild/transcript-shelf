@@ -6,7 +6,25 @@ non-goals), changed by the [2026-11-01 transcripts repo amendment](design/2026-1
 the [2026-11-02 engine amendment](design/2026-11-02-engine-without-buzz-design.md), and the
 [2026-11-20 amendment](design/2026-11-20-anyone-can-use-it-design.md) (usable without Ariel's setup). This page holds
 the problem, size
-and the tasks people come to do (added 2026-11-09).
+and the tasks people come to do (added 2026-11-09), and the message card (added 2026-12-05).
+
+## Message card
+Approved by Ariel 2026-12-05. The name, look, page, video, README, release notes and portfolio entry quote it.
+
+- **What it is:** a free Windows app that turns the videos you save on your phone into text notes in a folder on your
+  laptop.
+- **Who it is for first:** someone who saves useful videos on TikTok, Instagram, Facebook or X and never goes back to
+  them.
+- **The top three, in order:**
+  1. Share from your phone or paste a link, and the transcript is filed for you.
+  2. The transcribing runs on your own laptop: your videos and notes are never sent to the app's maker or any service,
+     unless you choose to back up your notes to your own GitHub.
+  3. Free and open source, with no graphics card or Git needed, and nothing to sign up for to paste links or drop
+     files (sharing from the phone uses your own free GitHub account).
+- **Tone:** plain, calm, honest.
+- **It never claims:** perfect transcripts; that Microsoft has approved it (the early preview is unsigned); that it
+  works offline (it contacts the video sites and a few named download places); that it gets private videos or gets
+  around a site's rules; that it runs on a Mac or an iPhone.
 
 ## Problem
 Ariel finds useful posts while scrolling on the phone and taps Save in TikTok, Facebook, Instagram and X, then never

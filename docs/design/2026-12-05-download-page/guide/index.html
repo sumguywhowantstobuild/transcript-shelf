@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<script>var t=new URLSearchParams(location.search).get('theme');if(t)document.documentElement.dataset.theme=t;</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>First-run guide: Transcript Shelf</title>
+<meta name="description" content="From the download to your first transcript in six stops, each naming what you'll see.">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="wrap head-row">
+    <a class="brand" href="../index.html">
+      <svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect x="0.5" y="0.5" width="63" height="63" rx="14" fill="#1C1F24" stroke="#30343B"/><rect x="12" y="46" width="40" height="4" rx="2" fill="#E4E6EA"/><rect x="15" y="22" width="6" height="22" rx="1.5" fill="#E4E6EA"/><rect x="15" y="27" width="6" height="2" fill="#1C1F24"/><rect x="23" y="13" width="6" height="31" rx="1.5" fill="#F2A93B"/><rect x="23" y="18" width="6" height="2" fill="#1C1F24"/><rect x="31" y="26" width="6" height="18" rx="1.5" fill="#E4E6EA"/><rect x="39" y="18" width="6" height="26" rx="1.5" fill="#E4E6EA" transform="rotate(14 39 44)"/></svg>
+      <span>Transcript Shelf</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../download/index.html">Download</a></li>
+        <li><a href="index.html" aria-current="page">Guide</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <div class="wrap">
+    <div class="page-head">
+      <h1>From download to first transcript, stop by stop</h1>
+      <p class="lead">Six stops. Your first transcript starts on your laptop, from a link you paste or a file you drop; the phone is an optional branch. Each stop says <strong>what you'll see</strong>.</p>
+    </div>
+
+    <ol class="line page-line">
+
+      <li class="stop">
+        <section aria-labelledby="g1">
+          <span class="marker" aria-hidden="true">1</span>
+          <h2 id="g1">Download it and check the fingerprint</h2>
+          <div class="stop-body single">
+            <div class="stop-text">
+              <p class="stop-lead">On the <a href="../download/index.html">download page</a>, download <span class="cmd">TranscriptShelf-Setup-0.2.0.exe</span>.</p>
+              <p>Open PowerShell in the folder you saved it to and run <span class="cmd">Get-FileHash .\TranscriptShelf-Setup-0.2.0.exe -Algorithm SHA256</span>. Compare the result with the fingerprint on the download page.</p>
+              <p class="see"><b>What you'll see:</b> a line of 64 letters and numbers. If it doesn't match, stop: don't run it.</p>
+            </div>
+          </div>
+        </section>
+      </li>
+
+      <li class="stop">
+        <section aria-labelledby="g2">
+          <span class="marker" aria-hidden="true">2</span>
+          <h2 id="g2">Run the installer past the warning</h2>
+          <div class="stop-body single">
+            <div class="stop-text">
+              <p class="stop-lead">This early preview is unsigned, so Windows warns you first.</p>
+              <p class="see"><b>What you'll see:</b> SmartScreen's blue box: select <b>More info</b>, then <b>Run anyway</b>. It installs for you only, with no administrator rights.</p>
+              <p>On a PC with Smart App Control on, or a work PC whose policy blocks unsigned apps, it will not run and there is no way past it, so stop here and wait for the signed release.</p>
+            </div>
+          </div>
+        </section>
+      </li>
+
+      <li class="stop">
+        <section aria-labelledby="g3">
+          <span class="marker" aria-hidden="true">3</span>
+          <h2 id="g3">First setup</h2>
+          <div class="stop-body">
+            <div class="stop-text">
+              <p class="stop-lead">Transcript Shelf opens on <strong>Set up Transcript Shelf</strong>: three needed steps, then three for when you want them.</p>
+              <ul class="setup-list">
+                <li><b>Programs</b>: fetches yt-dlp and checks it. For FFmpeg and Deno it shows a <span class="cmd">winget</span> command that you run yourself.</li>
+                <li><b>Speech engine</b>: fetches the engine and its speech model (the model is about 0.5 GB). Keep about 4 GB free while it sets up.</li>
+                <li><b>Transcripts folder</b>: pick where your notes go. Nothing of yours is touched before this.</li>
+                <li class="group">When you want them</li>
+                <li class="opt"><b>Try one link</b> (recommended): paste a short public video to show the whole path works.</li>
+                <li class="opt"><b>Phone inbox</b>: optional, for sharing from your phone later. Needs your own free GitHub account (stop 5).</li>
+                <li class="opt"><b>Shortcut</b>: make one if you like.</li>
+              </ul>
+              <p class="see"><b>What you'll see:</b> "3 of 3 needed steps done" and <b>Finish setup</b>.</p>
+            </div>
+            <figure>
+              <div class="window">
+                <img src="../shots/setup-dark.png" width="1300" height="988" loading="eager" alt="The Set up Transcript Shelf screen: Speech engine, Transcripts folder and Programs ticked, 3 of 3 needed steps done; below, under When you want them, Try one link with a paste box, Phone inbox and Shortcut; a Finish setup button at the bottom.">
+              </div>
+              <figcaption>First setup with the three needed steps done.</figcaption>
+            </figure>
+          </div>
+        </section>
+      </li>
+
+      <li class="stop">
+        <section aria-labelledby="g4">
+          <span class="marker" aria-hidden="true">4</span>
+          <h2 id="g4">Paste a first link, or drop a file, and read it</h2>
+          <div class="stop-body">
+            <div class="stop-text">
+              <p class="stop-lead">The main way in, with nothing extra to set up: paste a link into the bar at the top, add tags if you like, and press <strong>Add</strong>. Or drop a video file on the window.</p>
+              <p>It moves from <b>Waiting</b> to <b>Now</b> while it's transcribed, then to <b>Filed today</b>. Anything that needs your answer shows under <b>Needs you</b>.</p>
+              <p class="see"><b>What you'll see:</b> "Filed" with <b>Read</b> and <b>Open note</b>. Press <b>Read</b> for the transcript, with buttons to copy it or save it as text or subtitles.</p>
+            </div>
+            <figure class="pair">
+              <div class="window">
+                <img class="when-dark" src="../shots/board-dark.png" width="1300" height="988" loading="eager" alt="The main window: the paste bar and Add button, Now idle, and columns for Waiting, Needs you and Filed today, with five notes filed today, each with Read and Open note.">
+                <img class="when-light" src="../shots/board-light.png" width="1300" height="988" loading="eager" alt="The main window: the paste bar and Add button, Now idle, and columns for Waiting, Needs you and Filed today, with five notes filed today, each with Read and Open note.">
+              </div>
+              <div class="window">
+                <img class="when-dark" src="../shots/read-dark.png" width="1300" height="988" loading="eager" alt="A transcript open to read: the text with a time stamp, details about the video, and buttons to copy all, save as text, save subtitles, open the file or show it in its folder.">
+                <img class="when-light" src="../shots/read-light.png" width="1300" height="988" loading="eager" alt="A transcript open to read: the text with a time stamp, details about the video, and buttons to copy all, save as text, save subtitles, open the file or show it in its folder.">
+              </div>
+              <figcaption>The board after five notes are filed, and one of them open to read.</figcaption>
+            </figure>
+          </div>
+        </section>
+      </li>
+
+      <li class="stop optional">
+        <section aria-labelledby="g5">
+          <span class="marker" aria-hidden="true">5</span>
+          <h2 id="g5">The phone <span class="optional-tag">Optional</span></h2>
+          <div class="stop-body single">
+            <div class="stop-text">
+              <p class="stop-lead">Share from an Android phone with <strong>Send to Transcript Shelf</strong>, through an inbox in your own GitHub account.</p>
+              <ol class="steps-inline">
+                <li>In setup, open <b>Phone inbox</b>. It needs your own free GitHub account and a key of your own.</li>
+                <li>On your Android phone, share a video and pick <b>Send to Transcript Shelf</b>.</li>
+                <li>The link waits in your inbox; your laptop picks it up and files it like any other.</li>
+              </ol>
+              <p class="see"><b>What you'll see:</b> the shared video arriving under <b>Waiting</b> on your laptop.</p>
+              <p><a href="#">Read the full phone guide</a></p>
+            </div>
+          </div>
+        </section>
+      </li>
+
+      <li class="stop terminus">
+        <section aria-labelledby="g6">
+          <span class="marker" aria-hidden="true"></span>
+          <h2 id="g6">Uninstalling, and what stays</h2>
+          <div class="stop-body single">
+            <div class="stop-text">
+              <p class="stop-lead">Uninstalling removes the program, its working folder's own files and the phone key.</p>
+              <p class="see"><b>What stays:</b> your transcripts folder, which is never deleted.</p>
+              <p>Upgrading keeps everything: your settings, the line of waiting videos, the phone key, the speech engine and your transcripts.</p>
+            </div>
+          </div>
+        </section>
+      </li>
+
+    </ol>
+  </div>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap foot-grid">
+    <ul class="foot-links">
+      <li><a href="#">Release notes</a></li>
+      <li><a href="#">Older versions</a></li>
+      <li><a href="#">Source code</a></li>
+      <li><a href="#">SECURITY.md</a></li>
+      <li><a href="#">Licence (MIT)</a></li>
+    </ul>
+    <p class="foot-made">Made by Ariel Maningas &middot; <a href="#">GitHub</a></p>
+    <p class="foot-study">Windows only. For personal study of videos you're allowed to watch, keeping to each site's rules.</p>
+  </div>
+</footer>
+</body>
+</html>
