@@ -1095,6 +1095,25 @@ def test_programs_found_are_listed_after_a_check_on_the_background_thread(make, 
     assert settings.engine == home / "engine"
 
 
+def test_a_long_program_path_stays_on_one_line_with_the_whole_path_in_its_tip(make, qtbot):
+    # A path with no spaces cannot wrap: it ran past the panel's edge and was cut mid-letter (Task 12, against the
+    # approved Settings drawing, which ends a long path with "...").
+    long_path = ("C:\\Users\\MU-person\\AppData\\Local\\Microsoft\\WinGet\\Packages\\"
+                 "Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-8.0-full_build\\bin\\ffmpeg.EXE")
+    table = dict(PROGRAMS_OK, ffmpeg=long_path)
+    screen = make("", which=lambda name: table.get(name))
+    screen.resize(900, 700)
+    screen.show()
+    qtbot.waitExposed(screen)
+    settle(qtbot, screen)
+    long_row, short_row = screen.program_rows["FFmpeg"][1], screen.program_rows["Git"][1]
+    assert long_row.text() == long_path  # the whole path is still the label's text (and what a screen reader reads)
+    assert long_row.height() == short_row.height()  # one line, like a short path
+    assert long_row.minimumSizeHint().width() == 0  # it never asks for more width than the panel has
+    assert long_row.fontMetrics().horizontalAdvance(long_path) > long_row.width()  # so this one is cut, with "..."
+    assert long_path in long_row.toolTip() and PROGRAMS_OK["git"] in short_row.toolTip()
+
+
 def test_check_again_runs_the_checks_once_more(make, qtbot):
     table = dict(PROGRAMS_OK)
     screen = make("", which=lambda name: table.get(name))

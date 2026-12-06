@@ -89,7 +89,7 @@ from transcript_shelf.settings import (
 from transcript_shelf.startup import programs_found
 from transcript_shelf.switcher import DeviceSwitcher, SwitchRun
 from transcript_shelf.window import (
-    NARROW_BELOW, _draw_tick, _label, _outlined_button, _set_property, _set_text,
+    NARROW_BELOW, _draw_tick, _ElidedLabel, _label, _outlined_button, _set_property, _set_text,
 )
 
 FILE_CHANGED_QUESTION = "The settings file changed since you opened Settings. Replace it with what's on screen?"
@@ -729,7 +729,10 @@ class SettingsScreen(QWidget):
             optional = name == "Deno" or (name == "Git" and self._folder_mode)  # Git: only a library needs it
             ui.plain(name_label, name + (" (optional)" if optional else ""))
             name_label.setFixedWidth(130)
-            where = _text(f"programWhere{re.sub(r'[^A-Za-z]', '', name)}")
+            # One line, cut with "..." where it does not fit and whole in its tip: a path has no spaces to wrap at, so a
+            # wrapping label ran it past the panel's edge, cut mid-letter (the approved drawing ends it with "...").
+            where = _ElidedLabel(f"programWhere{re.sub(r'[^A-Za-z]', '', name)}", theme.sans(13))
+            where.setProperty("role", "settingsText")
             ui.plain(where, _CHECKING)
             self.program_rows[name] = (name_label, where)
             body.addLayout(_row(name_label, where, stretch=1))
@@ -1306,6 +1309,7 @@ class SettingsScreen(QWidget):
             return
         for _, where in self.program_rows.values():
             ui.plain(where, _CHECKING)
+            where.setToolTip("")  # the last answer's path no longer stands
             _tone(where, "")
         self.programsCheck.setEnabled(False)
         settings, which = self._settings, self._which
@@ -1319,7 +1323,9 @@ class SettingsScreen(QWidget):
         for name, (_, where) in self.program_rows.items():
             program = found.get(name)
             missing_words = "Not found" + (f": {program.note}" if program is not None and program.note else "")
-            ui.plain(where, program.where if program is not None and program.where else missing_words)
+            shown = program.where if program is not None and program.where else missing_words
+            ui.plain(where, shown)
+            ui.tip(where, shown)
             missing = program is None or program.where is None
             _tone(where, "bad" if missing and not (program is not None and program.optional) else "")
 
