@@ -19,11 +19,14 @@ It runs side by side, and passes only when all four ran and passed:
   reads commits only, so a key in an uncommitted file is not seen until it is committed.
 - **deps:** an OSV-Scanner audit of every pinned `requirements*.txt`, the engine's included
   (`winget install Google.OSVScanner`).
-- **private:** a search of the whole history (every branch, and the saved copy of each pull request) for the
+- **private:** a search of the whole history (every branch, and the saved copy of each pull request opened from this
+  repository's own branches; a stranger's pull request from a fork is never fetched or searched) for the
   maintainer's private list of things that must never be public: personal addresses, names and paths. The list is a
   file kept outside the repository, and this check runs only where `TRANSCRIPT_SHELF_PRIVATE_MARKERS` names it, which
   is the maintainer's own computer. Anywhere else it shows NOT RUN and the whole run fails, because a search that was
-  skipped must not count as a pass. It fetches the pull requests' saved copies first, then runs one test,
+  skipped must not count as a pass. It asks GitHub which pull requests came from our own branches, so it needs the
+  GitHub command line installed and signed in (`winget install GitHub.cli`, then `gh auth login`); without it the check
+  fails and says why in `.check-logs\private.log`. It fetches those saved copies first, then runs one test,
   `test_history_holds_no_private_marker`. It must pass before the repository is made public. It shows no value from the
   list: a hit is named by where it is and the first three characters and the length of the marker.
 

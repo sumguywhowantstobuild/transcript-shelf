@@ -6,6 +6,7 @@ private markers in it (a list kept outside the repository), no tool files tracke
 every job did. Each check counts what it looked at and is shown to fire on a made-up bad input."""
 
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -606,16 +607,70 @@ def test_a_clean_history_has_no_binary_blobs_and_says_so(tmp_path, git_env):
 
 # ---- the pull-request heads GitHub will show -----------------------------------------------------------------------------------
 
-def remote_pull_heads(repo: Path) -> dict[str, str]:
-    """The pull-request heads on origin, by the local name the check fetches them under (``refs/remotes/pull/<number>``)."""
+def remote_pull_numbers(repo: Path) -> dict[int, str]:
+    """Every pull-request head origin shows, ours and a stranger's: number -> id (git's own list, independent of GitHub's API)."""
     listing = git_out(repo, "ls-remote", "origin", "refs/pull/*/head").decode("utf-8", errors="replace")
     heads = {}
     for line in listing.splitlines():
         sha, _, ref = line.partition("\t")
         found = re.fullmatch(r"refs/pull/([0-9]+)/head", ref.strip())
         if sha and found:
-            heads[f"refs/remotes/pull/{found.group(1)}"] = sha
+            heads[int(found.group(1))] = sha
     return heads
+
+
+def remote_pull_heads(repo: Path, own: "set[int] | list[int]") -> dict[str, str]:
+    """The pull-request heads on origin of this repository's own branches (``own``: their numbers), by the local name the check
+    fetches them under (``refs/remotes/pull/<number>/head``). A stranger's pull request is on origin too, and is never fetched."""
+    return {f"refs/remotes/pull/{number}/head": sha for number, sha in remote_pull_numbers(repo).items() if number in set(own)}
+
+
+def listed_numbers(listing: str) -> set[int]:
+    """Every pull-request number in GitHub's listing (the pages one after the other), whoever opened it."""
+    decoder, at, numbers = json.JSONDecoder(), 0, set()
+    listing = listing.strip()
+    while at < len(listing):
+        page, at = decoder.raw_decode(listing, at)
+        numbers |= {item["number"] for item in page}
+        while at < len(listing) and listing[at].isspace():
+            at += 1
+    return numbers
+
+
+def unlisted_remote_heads(remote: dict[int, str], listing: str) -> list[str]:
+    """The pull-request numbers origin shows that GitHub's listing does not name at all: the listing is empty or cut short, so the
+    own-branch list taken from it cannot be trusted (a fork's pull request is in the listing, so it never counts). Numbers alone are
+    compared."""
+    listed = listed_numbers(listing)
+    return [f"pull request {number} is on origin but not in the listing" for number in sorted(remote.keys() - listed)]
+
+
+def own_listing(own: list[int], forks: tuple[int, ...] | list[int] = (), gone: tuple[int, ...] | list[int] = ()) -> str:
+    """GitHub's pull-request listing, made up: ``own`` opened from this repository's branches, ``forks`` from a fork, ``gone``
+    from a repository that no longer exists (only the keys the check reads)."""
+    base = {"full_name": "MU-owner/MU-repo"}
+    pulls = ([{"number": n, "head": {"repo": dict(base)}, "base": {"repo": base}} for n in own]
+             + [{"number": n, "head": {"repo": {"full_name": "MU-stranger/MU-repo"}}, "base": {"repo": base}} for n in forks]
+             + [{"number": n, "head": {"repo": None}, "base": {"repo": base}} for n in gone])
+    return json.dumps(pulls)
+
+
+def origin_with_pull_heads(tmp_path: Path, env: dict[str, str], marked: dict[int, str]) -> tuple[Path, Path]:
+    """A bare origin whose refs/pull/<n>/head hold, for each number, a commit adding a file with the given line (made up), and a
+    clone of it that holds none of them. Returns (origin, clone)."""
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], env=env, check=True, capture_output=True)
+    work = new_repo(tmp_path, env, "work")
+    commit(work, env, {"a.txt": "one\n"}, "MU: one")
+    git_out(work, "remote", "add", "origin", str(origin), env=env)
+    git_out(work, "push", "-q", "origin", "main", env=env)
+    for number, line in marked.items():
+        git_out(work, "checkout", "-q", "-B", f"proposal-{number}", "main", env=env)
+        commit(work, env, {f"pull-{number}.txt": line + "\n"}, f"MU: pull request {number}")
+        git_out(origin, "fetch", "-q", str(work), f"proposal-{number}:refs/pull/{number}/head", env=env)
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], env=env, check=True, capture_output=True)
+    return origin, clone
 
 
 def local_pull_heads(repo: Path) -> dict[str, str]:
@@ -652,49 +707,229 @@ def test_the_pull_head_comparison_fires_on_each_difference():
 def test_the_checks_fetch_of_the_pull_heads_makes_the_clone_match_origin(tmp_path, git_env):
     """On a local origin (no network): before the fetch the clone lacks the pull heads, and after the check's own fetch
     command it matches origin's, so the search reads them; a head that appears or moves later is a difference again."""
-    origin = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(origin)], env=git_env, check=True, capture_output=True)
-    work = new_repo(tmp_path, git_env, "work")
-    commit(work, git_env, {"a.txt": "one\n"}, "MU: one")
-    first = blob_id(work, "HEAD")
-    commit(work, git_env, {"a.txt": "two\n"}, "MU: two")
-    second = blob_id(work, "HEAD")
-    git_out(work, "remote", "add", "origin", str(origin), env=git_env)
-    git_out(work, "push", "-q", "origin", "main", env=git_env)
-    git_out(origin, "update-ref", "refs/pull/1/head", first, env=git_env)
-    git_out(origin, "update-ref", "refs/pull/2/head", second, env=git_env)
-    clone = tmp_path / "clone"
-    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], env=git_env, check=True, capture_output=True)
-    assert len(remote_pull_heads(clone)) == 2 and local_pull_heads(clone) == {}
-    assert pull_head_problems(remote_pull_heads(clone), local_pull_heads(clone)) != []  # a clone without them fails
-    fetch = check_script().fetch_pull_heads(clone)
-    subprocess.run(fetch, env=git_env, check=True, capture_output=True)
-    assert pull_head_problems(remote_pull_heads(clone), local_pull_heads(clone)) == []
-    assert search_history(clone, ["MU-Marker-One"]).commits == 2
-    git_out(origin, "update-ref", "refs/pull/3/head", second, env=git_env)
-    assert pull_head_problems(remote_pull_heads(clone), local_pull_heads(clone)) != []
-    git_out(origin, "update-ref", "-d", "refs/pull/3/head", env=git_env)
-    git_out(origin, "update-ref", "refs/pull/1/head", second, env=git_env)
-    assert pull_head_problems(remote_pull_heads(clone), local_pull_heads(clone)) != []
+    own, fork, gone = [1, 3], [2], [4]  # pull requests opened from this repository's branches, from a fork, from a deleted fork
+    origin, clone = origin_with_pull_heads(tmp_path, git_env, {n: f"MU: head {n}" for n in (1, 2, 3, 4)})
+    script = check_script()
+    listing = own_listing(own, fork, gone)
+    everything = remote_pull_heads(clone, [1, 2, 3, 4])
+    assert len(everything) == 4 and len(remote_pull_heads(clone, own)) == 2 and local_pull_heads(clone) == {}
+    assert pull_head_problems(remote_pull_heads(clone, own), local_pull_heads(clone)) != []  # a clone without them fails
+    assert script.fetch_own_pull_heads(clone, listing=lambda: listing) == 0
+    assert sorted(local_pull_heads(clone)) == ["refs/remotes/pull/1/head", "refs/remotes/pull/3/head"]  # the stranger's two are not here
+    assert pull_head_problems(remote_pull_heads(clone, own), local_pull_heads(clone)) == []
+    assert pull_head_problems(everything, local_pull_heads(clone)) != []  # compared with every head, the clone would "miss" two
+    assert search_history(clone, ["MU-Marker-One"]).commits == 3  # main and the two own-branch heads
+    second = git_out(origin, "rev-parse", "refs/pull/2/head", env=git_env).decode().strip()
+    git_out(origin, "update-ref", "refs/pull/5/head", second, env=git_env)  # a new own-branch pull request appears
+    assert pull_head_problems(remote_pull_heads(clone, [1, 3, 5]), local_pull_heads(clone)) != []
+    git_out(origin, "update-ref", "-d", "refs/pull/5/head", env=git_env)
+    git_out(origin, "update-ref", "refs/pull/1/head", second, env=git_env)  # an own-branch head moves
+    assert pull_head_problems(remote_pull_heads(clone, own), local_pull_heads(clone)) != []
+    assert script.fetch_own_pull_heads(clone, listing=lambda: listing) == 0  # fetched again: it matches again
+    assert pull_head_problems(remote_pull_heads(clone, own), local_pull_heads(clone)) == []
+    # With no own-branch pull request there is nothing to fetch, and that is not a failure.
+    assert script.fetch_own_pull_heads(clone, listing=lambda: own_listing([], fork, gone)) == 0
+    assert local_pull_heads(clone) == {}
 
 
-def test_the_search_reads_a_fetched_pull_head_that_no_branch_holds(tmp_path, git_env):
-    """A marker only in a pull request's head (no branch holds it) is found once those heads are fetched."""
-    origin = tmp_path / "origin.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(origin)], env=git_env, check=True, capture_output=True)
-    work = new_repo(tmp_path, git_env, "work")
-    commit(work, git_env, {"a.txt": "one\n"}, "MU: one")
-    git_out(work, "remote", "add", "origin", str(origin), env=git_env)
-    git_out(work, "push", "-q", "origin", "main", env=git_env)
-    git_out(work, "checkout", "-q", "-b", "proposal", env=git_env)
-    commit(work, git_env, {"b.txt": "a line with MU-Marker-One\n"}, "MU: a proposal")
-    git_out(origin, "fetch", "-q", str(work), "proposal:refs/pull/7/head", env=git_env)
-    clone = tmp_path / "clone"
-    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], env=git_env, check=True, capture_output=True)
-    assert search_history(clone, ["MU-Marker-One"]).hits == []  # not fetched: not read
-    subprocess.run(check_script().fetch_pull_heads(clone), env=git_env, check=True, capture_output=True)
-    (found,) = search_history(clone, ["MU-Marker-One"]).hits
-    assert found.startswith("blob in b.txt")
+def test_the_search_reads_a_fetched_own_branch_head_that_no_branch_holds_but_never_a_strangers(tmp_path, git_env, capsys):
+    """A marker only in an own-branch pull request's head (no branch holds it) is found once it is fetched; a marker only in a
+    fork's pull request is never fetched, and one left in the clone by an older fetch of every head is removed first."""
+    origin, clone = origin_with_pull_heads(tmp_path, git_env, {7: "a line with MU-Marker-One", 8: "a line with MU-Other-Thing"})
+    script = check_script()
+    assert search_history(clone, TWO).hits == []  # nothing fetched: nothing read
+    # What the old fetch of every pull-request head left behind: the stranger's head (8) is in the clone as a ref.
+    git_out(clone, "fetch", "-q", "--no-tags", "origin", "+refs/pull/8/head:refs/remotes/pull/8", env=git_env)
+    (stale,) = search_history(clone, TWO).hits
+    assert stale.startswith("blob in pull-8.txt") and "(14 characters)" in stale  # the control: that head would have been read
+    listing = own_listing([7], forks=[8])
+    assert script.fetch_own_pull_heads(clone, listing=lambda: listing) == 0
+    assert sorted(local_pull_heads(clone)) == ["refs/remotes/pull/7/head"]
+    (found,) = search_history(clone, TWO).hits
+    assert found.startswith("blob in pull-7.txt") and "(13 characters)" in found  # the own head is read, the stranger's is not
+    assert not any("pull-8" in hit for hit in search_history(clone, TWO).hits)
+    # A later fork's pull request, even one numbered after the own one, is not fetched either.
+    git_out(origin, "update-ref", "refs/pull/9/head", git_out(origin, "rev-parse", "refs/pull/8/head", env=git_env).decode().strip(),
+            env=git_env)
+    assert script.fetch_own_pull_heads(clone, listing=lambda: own_listing([7], forks=[8, 9])) == 0
+    assert sorted(local_pull_heads(clone)) == ["refs/remotes/pull/7/head"]
+    # A listing that cannot be read is a failure with its reason, and fetches and removes nothing.
+    def broken() -> str:
+        raise script.PullListingError("MU: the listing could not be read")
+
+    capsys.readouterr()
+    assert script.fetch_own_pull_heads(clone, listing=broken) == 1
+    assert "MU: the listing could not be read" in capsys.readouterr().out
+    assert sorted(local_pull_heads(clone)) == ["refs/remotes/pull/7/head"]
+    assert script.fetch_own_pull_heads(clone, listing=lambda: "not json") == 1  # an unreadable answer is not "none"
+
+
+def test_the_heads_are_kept_where_a_pull_request_runs_merge_ref_cannot_clash_and_an_old_clone_moves_over(tmp_path, git_env):
+    """On a pull request's own CI run, the checkout holds refs/remotes/pull/<n>/merge for that pull request, and git refuses to
+    create a ref named refs/remotes/pull/<n> next to it. The heads live at refs/remotes/pull/<n>/head, so the fetch works with the
+    merge ref there (the CI step does not remove it), and the laptop's step moves a clone that still holds the old plain
+    refs/remotes/pull/<n> files (what the old fetch of every head left) over to the new names, removing the old ones first."""
+    origin, clone = origin_with_pull_heads(tmp_path, git_env, {1: "MU: head 1", 2: "MU: head 2", 7: "MU: head 7", 8: "MU: head 8"})
+    script = check_script()
+    seven = git_out(origin, "rev-parse", "refs/pull/7/head", env=git_env).decode().strip()
+    git_out(clone, "update-ref", "refs/remotes/pull/7/merge", seven, env=git_env)  # what the checkout of a pull request run holds
+    # CI's way: the fetch command alone, the merge ref left where it is. (The old mapping to refs/remotes/pull/7 fails here.)
+    ci_way = subprocess.run(["git", "-C", str(clone), "fetch", "--quiet", "--no-tags", "origin", *script.pull_head_refspecs([7])],
+                            env=git_env, capture_output=True, text=True)
+    assert ci_way.returncode == 0, ci_way.stderr
+    old_way = subprocess.run(["git", "-C", str(clone), "fetch", "--quiet", "--no-tags", "origin", "+refs/pull/7/head:refs/remotes/pull/7"],
+                             env=git_env, capture_output=True, text=True)
+    assert old_way.returncode != 0 and "could not be updated" in old_way.stderr  # the control: the old name cannot be created here
+    # The laptop's way, in a clone like this laptop's: plain refs/remotes/pull/1 and /2 from the old fetch of every head, the merge ref.
+    git_out(clone, "fetch", "-q", "--no-tags", "origin", "+refs/pull/1/head:refs/remotes/pull/1", "+refs/pull/2/head:refs/remotes/pull/2",
+            env=git_env)
+    assert {"refs/remotes/pull/1", "refs/remotes/pull/2", "refs/remotes/pull/7/head", "refs/remotes/pull/7/merge"} <= set(
+        local_pull_heads(clone))
+    assert script.fetch_own_pull_heads(clone, listing=lambda: own_listing([1, 7], forks=[2, 8])) == 0
+    assert sorted(local_pull_heads(clone)) == ["refs/remotes/pull/1/head", "refs/remotes/pull/7/head"]  # old ones and the merge ref gone
+    assert pull_head_problems(remote_pull_heads(clone, [1, 7]), local_pull_heads(clone)) == []
+    assert script.fetch_own_pull_heads(clone, listing=lambda: own_listing([1, 7], forks=[2, 8])) == 0  # and again: nothing to move
+
+
+def test_a_fetch_that_fails_makes_the_step_fail(tmp_path, git_env):
+    """An own-branch head that origin does not have (a listing ahead of the refs) is a failed fetch, never a pass."""
+    origin, clone = origin_with_pull_heads(tmp_path, git_env, {1: "MU: head 1"})
+    assert check_script().fetch_own_pull_heads(clone, listing=lambda: own_listing([1, 6])) != 0
+
+
+def test_the_step_saves_the_listing_it_used_for_the_marker_test_and_a_failed_step_leaves_none(tmp_path, git_env):
+    """The marker test never calls gh: every test runs with the person's own settings folder (APPDATA) hidden, and gh keeps its
+    sign-in there, so inside a test gh answers as signed out. The step before the test (run outside the tests) saves the listing it
+    used inside the clone's git folder, never a file of the project, and the test reads that copy. A step that fails removes an
+    older copy first, so the test never reads a stale listing."""
+    origin, clone = origin_with_pull_heads(tmp_path, git_env, {1: "MU: head 1", 2: "MU: head 2"})
+    script = check_script()
+    with pytest.raises(script.PullListingError, match=r"scripts\\check\.py"):
+        script.read_saved_pull_listing(clone)  # nothing saved yet: the reason names the command that saves it
+    listing = own_listing([1], forks=[2])
+    assert script.fetch_own_pull_heads(clone, listing=lambda: listing) == 0
+    assert script.read_saved_pull_listing(clone) == listing
+    assert script.saved_pull_listing_path(clone).parent == Path(git_out(clone, "rev-parse", "--absolute-git-dir").decode().strip())
+    assert git_out(clone, "status", "--porcelain", "--ignored") == b""  # inside the git folder: not a file of the project
+
+    def broken() -> str:
+        raise script.PullListingError("MU: the listing could not be read")
+
+    assert script.fetch_own_pull_heads(clone, listing=broken) == 1
+    with pytest.raises(script.PullListingError):
+        script.read_saved_pull_listing(clone)  # the failed listing left no copy behind
+    assert script.fetch_own_pull_heads(clone, listing=lambda: listing) == 0
+    assert script.fetch_own_pull_heads(clone, listing=lambda: own_listing([1, 6])) != 0  # a failed fetch leaves none either
+    with pytest.raises(script.PullListingError):
+        script.read_saved_pull_listing(clone)
+
+
+def test_the_marker_test_reads_the_saved_listing_and_never_calls_gh():
+    source = inspect.getsource(test_history_holds_no_private_marker)
+    assert "read_saved_pull_listing(ROOT)" in source and "list_pull_requests" not in source
+
+
+def test_the_workflow_fetches_only_the_own_branch_heads_before_gitleaks_reads_every_ref():
+    """The scan job lists the pull requests with the job's read-only token (as ``GH_TOKEN``, to this one step), keeps the ones
+    from this repository's own branches with the same script as the laptop's check, and fetches exactly those heads."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(text)
+    scan = workflow["jobs"]["scan"]
+    steps = scan["steps"]
+    fetches = [index for index, step in enumerate(steps) if "git fetch" in step.get("run", "")]
+    scans = [index for index, step in enumerate(steps) if "gitleaks git" in step.get("run", "")]
+    assert len(fetches) == 1 and len(scans) == 1 and fetches[0] < scans[0]
+    fetch = steps[fetches[0]]
+    run = fetch["run"]
+    assert "refs/pull/*" not in run and "refs/pull/*" not in text  # never every head, in the command or in a comment about it
+    assert "--own-pull-refspecs" in run and "scripts/check.py" in run  # the one rule, shared with the laptop's check
+    assert "pulls?state=all&per_page=100" in run and "--paginate" in run  # every state, every page
+    assert "${{" not in run  # the token reaches the commands as environment, not inside the script text
+    assert fetch["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert text.count("github.token") == 1  # no other step or job holds it
+    # Read-only still: the workflow's contents read, and the read scope for pull requests that listing them needs (on a private
+    # repository the contents scope alone is refused); nothing writes.
+    assert workflow["permissions"] == {"contents": "read"}
+    assert scan["permissions"] == {"contents": "read", "pull-requests": "read"}
+    assert steps[0]["uses"].startswith("actions/checkout@") and steps[0]["with"]["persist-credentials"] is False
+    assert "extraheader" in run and "GIT_CONFIG_VALUE_0" in run  # given to the fetch command, never `git config`
+    assert "git config" not in run and "--global" not in run
+    assert "::add-mask::" in run
+    # No fetch without a listing: a failed listing stops the step (bash -e), and the listing goes through a file, not a pipe that
+    # would hide its exit code; no number means no fetch (git fetch with no refspec would fetch something else).
+    assert not re.search(r"gh api[^\n]*\|", run) and not re.search(r"\|[^\n]*scripts/check\.py", run)
+    assert re.search(r'\[\s*"\$\{#refspecs\[@\]\}"\s+-gt\s+0\s*\]', run)
+    assert fetch.get("shell") in (None, "bash")
+
+
+def bash_of_the_runner() -> str:
+    """The bash a Linux runner's ``run:`` step uses (``bash -e``): Git's own on Windows, never the WSL launcher in System32."""
+    if sys.platform == "win32":
+        git = shutil.which("git")
+        homes = [parent for parent in Path(git).resolve().parents if (parent / "usr" / "bin" / "bash.exe").is_file()] if git else []
+        assert homes, "Git for Windows' bash was not found next to git"
+        return str(homes[0] / "usr" / "bin" / "bash.exe")
+    found = shutil.which("bash")
+    if found is None:
+        pytest.skip("no bash on this machine")
+    return found
+
+
+def run_the_fetch_step(tmp_path: Path, listing: str | None, fail: bool = False) -> tuple[subprocess.CompletedProcess, list[str], str]:
+    """The scan job's fetch step, as written in ci.yml, run by bash -e with a made-up token, a pretend ``gh`` that prints the
+    given listing (or fails) and a pretend ``git`` that writes down what it was asked; nothing reaches the network.
+    Returns (the run, the lines the pretend git wrote, the token)."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["scan"]["steps"]
+    (step,) = [step for step in steps if "--own-pull-refspecs" in step.get("run", "")]
+    shell_bin = tmp_path / "fake-bin"
+    shell_bin.mkdir(parents=True)
+    log = tmp_path / "git-asked.txt"
+    scripts = {
+        "gh": 'if [ -n "$FAKE_FAIL" ]; then echo "MU-gh: could not reach the server" >&2; exit 1; fi\ncat "$FAKE_LISTING"\n',
+        "git": 'printf "%s\\n" "$@" >> "$FAKE_LOG"\n[ -n "$GIT_CONFIG_VALUE_0" ] && echo header-given >> "$FAKE_LOG"\nexit 0\n',
+        "python3": f'exec "{Path(sys.executable).as_posix()}" "$@"\n',
+    }
+    for name, body in scripts.items():
+        (shell_bin / name).write_bytes(("#!/bin/sh\n" + body).encode("utf-8"))
+    (tmp_path / "listing.json").write_text(listing or "", encoding="utf-8")
+    (tmp_path / "step.sh").write_bytes(step["run"].encode("utf-8"))
+    token = "MU-" + secrets.token_hex(8)
+    bash = bash_of_the_runner()
+    env = {"PATH": os.pathsep.join([str(shell_bin), str(Path(bash).parent)]), "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
+           "GH_TOKEN": token, "GITHUB_REPOSITORY": "MU-owner/MU-repo", "RUNNER_TEMP": str(tmp_path),
+           "FAKE_LISTING": str(tmp_path / "listing.json"), "FAKE_LOG": str(log)}
+    if fail:
+        env["FAKE_FAIL"] = "1"
+    done = subprocess.run([bash, "-e", str(tmp_path / "step.sh")], cwd=ROOT, env=env, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, timeout=120)
+    return done, (log.read_text(encoding="utf-8").split("\n") if log.exists() else []), token
+
+
+def test_the_workflow_step_fetches_exactly_the_own_branch_heads_and_nothing_when_there_are_none_or_the_listing_fails(tmp_path):
+    done, asked, token = run_the_fetch_step(tmp_path / "a", own_listing([2, 9], forks=[3], gone=[5]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert [line for line in asked if line] == ["fetch", "--no-tags", "origin", "+refs/pull/2/head:refs/remotes/pull/2/head",
+                                                 "+refs/pull/9/head:refs/remotes/pull/9/head", "header-given"]
+    assert "::add-mask::" in done.stdout and token not in done.stdout + done.stderr  # the header is masked; the token is never printed
+    none, asked, _ = run_the_fetch_step(tmp_path / "b", own_listing([], forks=[3], gone=[5]))
+    assert none.returncode == 0 and asked == [] and "nothing to fetch" in none.stdout  # a clean answer of "none": no fetch, no failure
+    for name, bad in {"gh fails": dict(listing="[]", fail=True), "garbage": dict(listing="not json"),
+                      "an empty answer": dict(listing="")}.items():
+        failed, asked, _ = run_the_fetch_step(tmp_path / name.replace(" ", "-"), **bad)
+        assert failed.returncode != 0 and asked == [], name  # the step fails, and no fetch ran
+
+
+def test_a_listing_that_misses_what_origin_shows_is_caught_but_a_forks_pull_request_is_not():
+    """The own-branch list comes from GitHub's listing, so a listing of another repository (``gh`` resolving a different remote) or one
+    cut short would give a list of nothing, and the check would compare nothing with nothing. Git's own list of origin's heads is the
+    second reader: every number it shows must be in the listing, ours or a fork's."""
+    origin = {1: "a" * 40, 2: "b" * 40, 3: "c" * 40}
+    assert unlisted_remote_heads(origin, own_listing([1], forks=[2], gone=[3])) == []  # a fork's, and a gone one's, are listed
+    assert unlisted_remote_heads({}, "[]") == []
+    assert unlisted_remote_heads(origin, "[]") == [f"pull request {n} is on origin but not in the listing" for n in (1, 2, 3)]
+    assert unlisted_remote_heads(origin, own_listing([], forks=[2])) != []  # a listing of another repository, or cut short
+    assert unlisted_remote_heads(origin, own_listing([1, 2]) + own_listing([3])) == []  # pages one after the other
+    assert unlisted_remote_heads(origin, own_listing([1, 2, 4])) == ["pull request 3 is on origin but not in the listing"]
 
 
 @pytest.mark.skipif(not os.environ.get(MARKERS_VARIABLE), reason=(
@@ -702,9 +937,17 @@ def test_the_search_reads_a_fetched_pull_head_that_no_branch_holds(tmp_path, git
 def test_history_holds_no_private_marker():
     path = Path(os.environ[MARKERS_VARIABLE])
     markers = read_markers(path)
-    # The pull-request heads GitHub will show are read too: scripts/check.py's private check fetches them first, and the
-    # clone must hold every one origin lists, at the same id (a clone without them, or an old copy, fails here).
-    behind = pull_head_problems(remote_pull_heads(ROOT), local_pull_heads(ROOT))
+    # The pull-request heads of this repository's own branches are read too (a stranger's are never fetched, and cannot be
+    # changed by us): scripts/check.py's private check fetches them first, and the clone must hold every one origin lists for
+    # them, at the same id (a clone without them, or an old copy, fails here).
+    script = check_script()
+    listing = script.read_saved_pull_listing(ROOT)  # what that step used (gh is never called here: its sign-in is hidden from tests)
+    own = script.own_branch_pull_numbers(listing)
+    # The own-branch list comes from GitHub's listing alone: git's own list of origin's heads is the second reader, and every head it
+    # shows must be in the listing (ours or a fork's), so an empty or cut-off listing fails here. Numbers alone are compared.
+    unlisted = unlisted_remote_heads(remote_pull_numbers(ROOT), listing)
+    assert unlisted == [], "GitHub's listing does not match origin: " + "; ".join(unlisted[:10])
+    behind = pull_head_problems(remote_pull_heads(ROOT, own), local_pull_heads(ROOT))
     assert behind == [], "the pull-request heads are not all fetched (run scripts/check.py): " + "; ".join(behind[:10])
     scan = search_history(ROOT, markers, read_accepted(path))  # (old blobs the maintainer accepted: named markers skipped only)
     count = int(git_out(ROOT, "rev-list", "--all", "--count").decode().strip())
@@ -848,25 +1091,6 @@ def test_ci_reads_every_ref_and_the_whole_history_where_the_history_checks_run()
     checkouts = [step for step in jobs["tests"]["steps"] if step.get("uses", "").startswith("actions/checkout@")]
     assert len(checkouts) == 1
     assert checkouts[0]["with"]["fetch-depth"] == 0 and checkouts[0]["with"]["persist-credentials"] is False
-
-
-def test_ci_scan_fetches_the_pull_request_heads_before_it_scans():
-    """What GitHub shows once the repository is public includes ``refs/pull/*/head``: the scan job fetches them (read-only
-    token, handed to that one command as environment, nothing kept in the clone's config) before gitleaks reads every ref."""
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    scan = workflow["jobs"]["scan"]
-    steps = scan["steps"]
-    fetches = [index for index, step in enumerate(steps) if "refs/pull/*/head:refs/remotes/pull/*" in step.get("run", "")]
-    scans = [index for index, step in enumerate(steps) if "gitleaks git" in step.get("run", "")]
-    assert len(fetches) == 1 and len(scans) == 1 and fetches[0] < scans[0]
-    fetch = steps[fetches[0]]
-    assert "+refs/pull/*/head:refs/remotes/pull/*" in fetch["run"] and "fetch" in fetch["run"]
-    assert "${{" not in fetch["run"]  # the token reaches the command as environment, not inside the script text
-    assert fetch["env"] == {"GITHUB_TOKEN": "${{ github.token }}"}
-    assert workflow["permissions"] == {"contents": "read"} and "permissions" not in scan  # the workflow's read-only token
-    assert steps[0]["uses"].startswith("actions/checkout@") and steps[0]["with"]["persist-credentials"] is False
-    assert "extraheader" in fetch["run"] and "GIT_CONFIG_VALUE_0" in fetch["run"]  # given to this command, never `git config`
-    assert "git config" not in fetch["run"] and "--global" not in fetch["run"]
 
 
 def run_gate_script(needs: str, event: str, tag: str, cwd: Path, base: str = "") -> subprocess.CompletedProcess:

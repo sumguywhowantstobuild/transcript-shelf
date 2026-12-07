@@ -23,6 +23,10 @@ jobs:
     # Linux uses the free Actions minutes at 1x (Windows counts 2x), and the scan needs nothing Windows-specific.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Still read-only: listing the pull requests needs the read scope for them, which the workflow's contents-only token lacks.
+    permissions:
+      contents: read
+      pull-requests: read
     env:
       GITLEAKS_VERSION: 8.30.1
       GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -31,17 +35,26 @@ jobs:
         with:
           fetch-depth: 0 # gitleaks reads the whole git history
           persist-credentials: false
-      # What GitHub shows once the repository is public includes every pull request's head (refs/pull/N/head), which the
-      # checkout does not fetch. The read-only token goes to this one command as environment (the checkout keeps none);
-      # gitleaks below then reads every ref, these included.
-      - name: Fetch the pull request heads
+      # Once the repository is public, anyone can open a pull request from a fork and GitHub shows its head as
+      # refs/pull/N/head here: a stranger's commits, which we cannot change, so only the heads of pull requests opened from
+      # this repository's own branches are fetched (scripts/check.py applies the same rule on the laptop, and its mode
+      # --own-pull-refspecs picks them from the listing). The read-only token goes to this one step as environment (the
+      # checkout keeps none); gitleaks below then reads every ref, these included.
+      - name: Fetch the heads of the pull requests from this repository's own branches
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
-          echo "::add-mask::$header"
-          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$header" \
-            git fetch --no-tags origin '+refs/pull/*/head:refs/remotes/pull/*'
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=all&per_page=100" > "$RUNNER_TEMP/pulls.json"
+          python3 scripts/check.py --own-pull-refspecs < "$RUNNER_TEMP/pulls.json" > "$RUNNER_TEMP/refspecs.txt"
+          mapfile -t refspecs < "$RUNNER_TEMP/refspecs.txt"
+          if [ "${#refspecs[@]}" -gt 0 ]; then
+            header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            echo "::add-mask::$header"
+            GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$header" \
+              git fetch --no-tags origin "${refspecs[@]}"
+          else
+            echo "No pull request from this repository's own branches: nothing to fetch."
+          fi
       - name: Install gitleaks (SHA-256 checked)
         run: |
           tarball="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"

@@ -157,13 +157,155 @@ def test_private_check_runs_only_the_marker_test_after_fetching_the_pull_request
     assert private.unmet == ""
     assert private.cmd[:3] == ["py.exe", "-m", "pytest"] and "-rP" in private.cmd  # the passing summary reaches its log
     assert private.cmd[-1] == "tests/test_public_repo.py::test_history_holds_no_private_marker"  # relative to the repo, where it runs
+    # The step before it fetches the heads of this repository's own pull requests only (the listing and the fetch are in
+    # check.py's own mode, below), never every refs/pull/*/head.
     (fetch,) = private.before
-    assert fetch[:4] == ["git", "-C", str(tmp_path), "fetch"] and "origin" in fetch
-    assert fetch[-1] == "+refs/pull/*/head:refs/remotes/pull/*" and check.fetch_pull_heads(tmp_path) == fetch
+    assert fetch == ["py.exe", str((ROOT / "scripts" / "check.py").resolve()), "--fetch-own-pull-heads", str(tmp_path)]
+    assert not any("refs/pull/*" in part for part in fetch)
     # The tests check leaves that test to this one (it needs the fetch first), and no other check has a step before it.
     tests = next(c for c in check.default_checks(tmp_path, python="py.exe", workers="auto") if c.name == "tests")
     assert "--deselect" in tests.cmd and tests.cmd[tests.cmd.index("--deselect") + 1].endswith("::test_history_holds_no_private_marker")
     assert [c.name for c in check.default_checks(tmp_path, "py.exe", "auto") if c.before] == ["private"]
+
+
+# ---- the pull requests of this repository's own branches only ------------------------------------------------------------------
+
+BASE = "MU-owner/MU-repo"
+
+
+def _pull(number, head_repo, base_repo=BASE, state="closed"):
+    """One item of GitHub's pull-request listing, in the shape its REST answer has (read live on 2026-12-06): the head's
+    repository is an object with a full name, or null when that repository is gone; the base's repository is this one."""
+    return {"number": number, "state": state, "title": "MU: a title",
+            "head": {"ref": "MU-branch", "repo": None if head_repo is None else {"full_name": head_repo}},
+            "base": {"ref": "main", "repo": {"full_name": base_repo}}}
+
+
+def _listing(*pulls, pages=1):
+    import json
+    pulls = list(pulls)
+    size = max(1, -(-len(pulls) // pages))
+    return "".join(json.dumps(pulls[i:i + size]) for i in range(0, max(len(pulls), 1), size))
+
+
+def test_the_own_branch_filter_keeps_only_pull_requests_from_this_repository():
+    listing = _listing(_pull(4, BASE), _pull(5, "MU-stranger/MU-repo"), _pull(6, None), _pull(7, BASE, state="open"))
+    assert check.own_branch_pull_numbers(listing) == [4, 7]  # the fork's and the one whose head repository is gone are left out
+    assert check.own_branch_pull_numbers(_listing(_pull(8, "MU-owner/mu-REPO"))) == [8]  # a repository's name has no case
+    assert check.own_branch_pull_numbers(_listing(_pull(9, "MU-stranger/MU-repo"), _pull(10, None))) == []
+    # A same-named repository of another owner is a fork, whatever its name.
+    assert check.own_branch_pull_numbers(_listing(_pull(11, "MU-stranger/MU-repo"), _pull(12, "MU-owner/MU-repo-2"))) == []
+    # The pages of a paginated answer arrive one after the other; every page counts, in any order, each number once.
+    pages = _listing(_pull(30, BASE), _pull(2, BASE), _pull(20, "MU-stranger/MU-repo"), _pull(2, BASE), pages=4)
+    assert pages.count("][") == 3 and check.own_branch_pull_numbers(pages) == [2, 30]
+
+
+@pytest.mark.parametrize("text", [
+    "", "   \n", "not json", "{}", "[1]", '[{"number": 1}]',
+    '[{"number": "7", "head": {"repo": null}, "base": {"repo": {"full_name": "MU-owner/MU-repo"}}}]',
+    '[{"number": true, "head": {"repo": null}, "base": {"repo": {"full_name": "MU-owner/MU-repo"}}}]',
+    '[{"number": 0, "head": {"repo": null}, "base": {"repo": {"full_name": "MU-owner/MU-repo"}}}]',
+    '[{"number": 3, "head": {}, "base": {"repo": {"full_name": "MU-owner/MU-repo"}}}]',
+    '[{"number": 3, "head": {"repo": {"name": "x"}}, "base": {"repo": {"full_name": "MU-owner/MU-repo"}}}]',
+    '[{"number": 3, "head": {"repo": null}, "base": {"repo": null}}]',
+    '[{"number": 3, "head": {"repo": null}, "base": {"repo": {"full_name": "MU-owner/MU-repo"}}}] trailing',
+])
+def test_a_listing_that_is_not_the_expected_shape_is_refused_never_read_as_none(text):
+    """An answer the filter cannot read must not become "no pull requests": that would leave the check passing on nothing."""
+    with pytest.raises(ValueError):
+        check.own_branch_pull_numbers(text)
+
+
+def test_an_empty_page_list_is_a_real_answer_but_an_empty_text_is_not():
+    assert check.own_branch_pull_numbers("[]") == []  # a repository with no pull requests: nothing to fetch, not a failure
+
+
+def test_the_fetch_asks_for_exactly_the_own_branch_heads_and_for_none_when_there_are_none(tmp_path):
+    # Kept under refs/remotes/pull/<n>/head: a pull request's own CI run checks out refs/remotes/pull/<n>/merge, and git refuses a
+    # ref named refs/remotes/pull/<n> next to it.
+    assert check.pull_head_refspecs([3, 1, 3]) == ["+refs/pull/1/head:refs/remotes/pull/1/head",
+                                                    "+refs/pull/3/head:refs/remotes/pull/3/head"]
+    assert check.pull_head_refspecs([]) == []
+    assert check.fetch_pull_heads(tmp_path, [3, 1]) == [
+        "git", "-C", str(tmp_path), "fetch", "--quiet", "--no-tags", "origin",
+        "+refs/pull/1/head:refs/remotes/pull/1/head", "+refs/pull/3/head:refs/remotes/pull/3/head"]
+    # Without a number there is no command at all: "git fetch origin" alone would fetch something else.
+    assert check.fetch_pull_heads(tmp_path, []) == []
+    assert not any("*" in part for part in check.fetch_pull_heads(tmp_path, [1, 2]))  # never the whole refs/pull/*/head
+
+
+def test_the_listing_is_read_through_gh_with_every_state_and_every_page(tmp_path):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, stdout=b"[]", stderr=b"")
+
+    text = check.list_pull_requests(tmp_path, which=lambda name: "C:/MU-bin/gh.exe", run=run)
+    assert text == "[]"
+    (command, kwargs), = calls
+    assert command[:3] == ["C:/MU-bin/gh.exe", "api", "--paginate"] and len(command) == 4
+    assert command[3] == "repos/{owner}/{repo}/pulls?state=all&per_page=100"  # open, closed and merged, a hundred a page
+    assert kwargs["cwd"] == tmp_path and kwargs["stdin"] == subprocess.DEVNULL and kwargs["timeout"] > 0
+
+
+def test_a_listing_that_cannot_be_read_says_why_and_never_comes_back_empty(tmp_path):
+    with pytest.raises(check.PullListingError, match="gh"):
+        check.list_pull_requests(tmp_path, which=lambda name: None)  # gh is not installed
+
+    def failing(command, **kwargs):
+        return subprocess.CompletedProcess(command, 1, stdout=b"", stderr=b"MU-gh: could not reach the server\n")
+
+    with pytest.raises(check.PullListingError, match="MU-gh: could not reach the server"):
+        check.list_pull_requests(tmp_path, which=lambda name: "gh", run=failing)
+
+    def slow(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, 1)
+
+    with pytest.raises(check.PullListingError, match="did not answer"):
+        check.list_pull_requests(tmp_path, which=lambda name: "gh", run=slow)
+
+    def cannot_start(command, **kwargs):
+        raise OSError("MU: no such program")
+
+    with pytest.raises(check.PullListingError):
+        check.list_pull_requests(tmp_path, which=lambda name: "gh", run=cannot_start)
+
+
+def test_the_refspecs_mode_prints_the_own_branch_heads_for_ci_and_fails_on_a_listing_it_cannot_read(tmp_path):
+    """CI's scan job pipes GitHub's listing into this mode and fetches what it prints: the same rule as the laptop's."""
+    def run_mode(text: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "check.py"), "--own-pull-refspecs"], input=text.encode("utf-8"),
+                              capture_output=True, cwd=tmp_path, timeout=60)
+
+    done = run_mode(_listing(_pull(2, BASE), _pull(3, "MU-stranger/MU-repo"), _pull(5, None), _pull(9, BASE)))
+    assert done.returncode == 0 and done.stdout.decode().split() == [
+        "+refs/pull/2/head:refs/remotes/pull/2/head", "+refs/pull/9/head:refs/remotes/pull/9/head"]
+    none = run_mode(_listing(_pull(3, "MU-stranger/MU-repo")))
+    assert none.returncode == 0 and none.stdout.strip() == b""  # nothing to fetch is not a failure
+    for bad in ("", "not json", '[{"number": 1}]'):
+        failed = run_mode(bad)
+        assert failed.returncode == 1 and failed.stdout.strip() == b"" and failed.stderr.strip(), bad
+
+
+def test_a_private_check_that_cannot_list_the_pull_requests_fails_with_the_reason_and_runs_nothing_else(tmp_path, monkeypatch):
+    """Through the real wiring: with no gh on the path, the private check's step before the marker test fails, the marker test
+    never runs, the run's exit code is 1, and the log says why in plain words."""
+    listing = tmp_path / "list.md"
+    listing.write_text("```markers\nMU-Marker\n```\n", encoding="utf-8")
+    (tmp_path / "requirements-dev.txt").write_text("", encoding="utf-8")
+    real = next(c for c in check.default_checks(tmp_path, python=sys.executable, workers="auto", environ={VARIABLE: str(listing)})
+                if c.name == "private")
+    ran = tmp_path / "ran"
+    mark = _fake(tmp_path, "mark", f"import pathlib; pathlib.Path({str(ran)!r}).write_text('the marker test ran')")
+    wired = check.Check("private", mark, before=real.before)  # the real step before, a stand-in for the marker test
+    empty = tmp_path / "no-programs"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    results = check.run_checks([wired], tmp_path / "logs")
+    assert results[0].state == "failed" and check.exit_code(results) == 1 and not ran.exists()
+    log = (tmp_path / "logs" / "private.log").read_text(encoding="utf-8")
+    assert "gh" in log and "GitHub.cli" in log and "pull request" in log
 
 
 MARKER_TEST = "test_history_holds_no_private_marker"
