@@ -303,6 +303,24 @@ def test_every_requirement_is_pinned_with_hashes():
             assert "--hash=sha256:" in block, block.split("\\")[0]
 
 
+def test_filelock_is_pinned_to_the_clean_version_by_hand():
+    lines = resources.path("engine/requirements-engine.txt").read_text(encoding="utf-8").splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith("filelock==")]
+    assert len(starts) == 1
+    block = [lines[starts[0]]]
+    for line in lines[starts[0] + 1:]:
+        if not line.startswith("    "):
+            break
+        block.append(line)
+    assert block == [
+        "filelock==4.3.0 \\",
+        "    --hash=sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979",
+        "    # via huggingface-hub",
+        "    # moved by hand on 2026-12-07 from 4.2.7 (30 published advisories) to 4.3.0, outside the pip-compile cutoff above",
+    ]
+    assert not [line for line in lines if re.match(r"filelock==4\.2\.7\b", line)]  # the advised version stays out
+
+
 def test_pip_command_and_helper_are_exactly_as_frozen(env):
     go(env, helper=None)
     pip = env.run.pips()[0]
