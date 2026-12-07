@@ -14,7 +14,7 @@ runs only; where a step has not run on the current screen yet, it says so.
   version and about 512 MB for the processor version. While it sets up it needs more room for a moment: about 4 GB
   free (graphics card) or 3 GB free (processor). The setup refuses to start with less and says so.
 - **An internet connection** for the engine download, for yt-dlp, and for fetching each video. Transcribing itself
-  happens on your laptop; nothing you transcribe is sent anywhere.
+  happens on your laptop; nothing you transcribe leaves it, unless you choose to back up your notes to your own GitHub.
 - **An NVIDIA graphics card is optional.** Without one, the speech engine runs on the processor, which is slower
   (see "The processor and its speed" below).
 - **Git is optional.** It is needed only if you keep your transcripts as a study library (see "Two ways to keep

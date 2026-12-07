@@ -28,6 +28,9 @@ a study library, which pushes them to your own private repository.
 ## What goes over the network, and to whom
 
 - **The video sites** (YouTube, TikTok, Facebook, Instagram, X), through yt-dlp, to get the video or post you asked for.
+- **X's embed service**, `publish.x.com`: only for a written X post with no video, to read its words.
+- **yt-dlp's own update**: each time the app starts working, yt-dlp checks GitHub for a newer version of itself and
+  updates itself if there is one.
 - **The speech engine's setup**: its Python runtime from GitHub, its packages from PyPI, the speech model from Hugging
   Face and, for the graphics card version, NVIDIA's libraries from NVIDIA. yt-dlp itself comes from its GitHub releases,
   checked against the SHA-256 it publishes. The engine's packages and downloads are checked against pinned SHA-256

@@ -19,7 +19,8 @@ Useful short videos are easy to watch and hard to keep. To keep one, you have to
 ## How it's built
 Python 3.14 with a PySide6 (Qt) window and PyYAML. yt-dlp downloads the audio and FFmpeg reads it. The speech engine is
 faster-whisper (CTranslate2) running offline in a small helper program, downloaded by first setup and checked against
-pinned SHA-256 fingerprints; nothing you transcribe leaves your laptop. Links wait in a line (SQLite) that survives a
+pinned SHA-256 fingerprints; nothing you transcribe leaves the laptop, unless you choose to back up your notes to your own
+GitHub. Links wait in a line (SQLite) that survives a
 restart. The phone route is an HTTP Shortcuts button that adds the link to a private GitHub inbox repository, which the
 laptop collects with its own key, kept in Windows Credential Manager. Every dependency is pinned with hashes and audited
 in CI. A per-user Windows installer (PyInstaller and Inno Setup) is built and tested on a clean runner in CI.
@@ -33,7 +34,9 @@ phone route and the detours that cost time are in [docs/SETUP.md](docs/SETUP.md)
 
 ## How it's tested
 Run every check in one call: `.venv\Scripts\python.exe scripts\check.py` (the tests, a secret scan of the git
-history, and an audit of every pinned requirements file). The tests alone: `.venv\Scripts\python.exe -m pytest -q -n
+history, and an audit of every pinned requirements file). A fourth check, `private`, runs only on the maintainer's
+computer; anywhere else it shows NOT RUN, so the one-call run reports a failure even when the other three pass (see
+[docs/TESTING.md](docs/TESTING.md)). The tests alone: `.venv\Scripts\python.exe -m pytest -q -n
 auto`. They run the window offscreen with fakes for GitHub, Git and the engine; what they do not cover (the real
 engine, a phone, Windows notifications, the installer on a real PC) is listed with the live-check script in
 [docs/TESTING.md](docs/TESTING.md).

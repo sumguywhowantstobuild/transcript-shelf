@@ -16,8 +16,10 @@ checks first, in the jobs that hold rights (which have no checkout of the reposi
     draft                   one draft release for the tag with the installer and its sidecar, each downloaded again and
                             compared; any failure deletes only the draft this run made
     discard-draft           deletes the draft this run recorded, only while it is still a draft (the job's clean-up)
-    verify                  ``gh attestation verify`` for both statements on a downloaded installer, then the statement's
-                            content: a person runs it before publishing, and the site's deploy runs the same function
+    verify                  the tag's commit read from GitHub through ``gh api`` and equal to SOURCE, then ``gh attestation
+                            verify`` for both statements on a downloaded installer, then the statement's content: a person
+                            runs it before publishing (with gh's own sign-in, no token), and the site's deploy runs the
+                            same function
 
 Exit status: 0 done, 1 refused (the reason on stderr), 2 not understood. No message holds a secret: the token is only ever in a
 request header, and is masked in any message that would hold it.
@@ -852,10 +854,39 @@ def _cmd_discard_draft(env: dict, transport, run_gh) -> None:
     _say("no draft to delete" if deleted is None else f"deleted draft {deleted}")
 
 
+class _GhApi:
+    """Reads the two ref calls ``peel_tag_api`` makes through ``gh api``, so the person who runs ``verify`` uses gh's own sign-in
+    and no token passes through the guard. Any other path is refused; a gh failure is a plain refusal (a 404 keeps its status)."""
+
+    _PATHS = re.compile(r"git/ref/tags/v[0-9]+\.[0-9]+\.[0-9]+|git/tags/[0-9a-f]{40}")
+
+    def __init__(self, repository: object, run_gh) -> None:
+        self.repository = check_repository(repository)
+        self._run_gh = run_gh
+
+    def get(self, path: str):
+        if self._PATHS.fullmatch(path) is None:
+            raise Refused(f"the guard does not ask gh for {_show(path)}")
+        answer = self._run_gh(["api", f"repos/{self.repository}/{path}"])
+        if answer.returncode != 0:
+            said = str(answer.stderr or "").strip()[:300]
+            if "HTTP 404" in said:
+                raise ApiError(f"GitHub answered 404 for {path}", 404)
+            raise Refused(f"gh could not read {path} (exit {answer.returncode}): {said}")
+        try:
+            return json.loads(answer.stdout)
+        except ValueError:
+            raise Refused(f"gh printed no JSON for {path}") from None
+
+
 def _cmd_verify(env: dict, transport, run_gh) -> None:
+    # SOURCE is the person's own input (it may have been copied from the draft's body, which the release run wrote), so the
+    # tag's commit is asked of GitHub here, through gh (the sign-in the person already has), and a SOURCE that differs is
+    # refused before anything is verified, as site_build does.
+    run_gh = run_gh or _default_gh
+    _require_tag(_GhApi(_need(env, "GITHUB_REPOSITORY"), run_gh), _need(env, "TAG"), _need(env, "SOURCE"))
     result = verify_attestations(_need(env, "INSTALLER"), tag=_need(env, "TAG"), source=_need(env, "SOURCE"),
-                                 version=_need(env, "VERSION"), repository=_need(env, "GITHUB_REPOSITORY"),
-                                 **({"run_gh": run_gh} if run_gh else {}))
+                                 version=_need(env, "VERSION"), repository=_need(env, "GITHUB_REPOSITORY"), run_gh=run_gh)
     _say(f"verified {result['name']} ({result['sha256']}) for: {', '.join(result['checked'])}")
 
 

@@ -46,9 +46,10 @@ from transcript_shelf.window import NARROW_BELOW, _draw_tick, _FlowLayout, _labe
 GUIDE_ADDRESS = "https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/docs/PHONE.md"
 GUIDE_SECTIONS = ("making-the-phone-key", "installing-http-shortcuts", "importing-the-shortcut", "renewing-keys")
 SHORTCUT_FILE = "phone/send-to-transcript-shelf.json"
-# The import link for the shortcut is published only once the repository is public; until then the file is sent to the phone
-# by hand (the phone try). Set to True with the repository's go-public, and the button opens the guide instead.
-REPO_IS_PUBLIC = False
+# The import link for the shortcut is published only once the repository is public; while it was private the file was sent to
+# the phone by hand (the phone try). The repository went public on 2026-12-07 (plan 3, Task 12b), so the button opens the
+# guide's import section; False brings back the by-hand path.
+REPO_IS_PUBLIC = True
 STEPS_KEY = "phone_setup_done"  # the line's meta key: "1,3,5", the steps of Phone setup ticked by hand
 _PRIVATE_NOTE = "Send this file to the phone yourself (for example by email), then open it with HTTP Shortcuts."
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")

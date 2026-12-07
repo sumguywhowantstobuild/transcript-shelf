@@ -1161,6 +1161,15 @@ def test_the_security_policy_states_what_the_code_does():
     label = re.search(r'_button\("versionCheck", "([^"]+)"\)', screen).group(1)
     assert f"**{label}**" in security and screen.count("_check_version") == 2  # the definition and the button's connection
     assert len(re.findall(r"\bcheck_release\(", screen)) == 1
+    # The two calls the app makes itself, read from the code: X's embed service (a written post's words) and yt-dlp's own
+    # update, which the line asks for once each time the app starts working (download.update_ytdlp, run by worker_loop).
+    from types import SimpleNamespace
+    from urllib.parse import urlsplit
+    from transcript_shelf import download, xpost
+    embed = xpost.oembed_url("https://x.com/MU_example/status/1234567890")
+    assert urlsplit(embed).hostname == "publish.x.com" and "`publish.x.com`" in security
+    assert download.update_command(SimpleNamespace(ytdlp=["yt-dlp"]))[-1] == "-U"
+    assert "yt-dlp's own update" in flat and "each time the app starts working" in flat
     # The transcripts stay on the computer unless the optional backup is turned on.
     assert "sent anywhere" not in flat
     assert "stay on" in flat and "optional GitHub backup" in flat and "own private repository" in flat

@@ -29,7 +29,7 @@ Approved by Ariel 2026-12-05. The name, look, page, video, README, release notes
 ## Problem
 Ariel finds useful posts while scrolling on the phone and taps Save in TikTok, Facebook, Instagram and X, then never
 goes back to them. Getting what a video says into notes by hand takes about 2 to 3 minutes a video, at about 100 videos
-a week (an estimate, timed at the live check).
+a week (an estimate, never measured).
 
 ## Who it's for
 Ariel first, on Ariel's own laptop and Android phone; Ariel decides. It is also a portfolio piece with its own landing

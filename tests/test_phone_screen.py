@@ -650,15 +650,16 @@ def test_the_guide_buttons_open_the_guide_at_their_section(make, link, button, s
     assert link.opened == [f"{GUIDE}#{section}"]
 
 
-def test_get_the_shortcut_opens_the_guide_section_once_the_repository_is_public(make, link, monkeypatch):
-    monkeypatch.setattr(phone_screen, "REPO_IS_PUBLIC", True)
+def test_get_the_shortcut_opens_the_guide_section_now_the_repository_is_public(make, link):
+    assert phone_screen.REPO_IS_PUBLIC is True  # the shipped value: the repository went public on 2026-12-07
     page = phone(make(""))
     click(page, "phoneGuide3")
     assert link.opened == [f"{GUIDE}#importing-the-shortcut"]
     assert "Send this file to the phone yourself" not in text_of(page, "phoneText3")
 
 
-def test_while_the_repository_is_private_get_the_shortcut_shows_the_file_and_the_step_says_to_send_it(make, link):
+def test_while_the_repository_is_private_get_the_shortcut_shows_the_file_and_the_step_says_to_send_it(make, link, monkeypatch):
+    monkeypatch.setattr(phone_screen, "REPO_IS_PUBLIC", False)  # the private state, which the shipped value no longer is
     page = phone(make(""))
     assert phone_screen.REPO_IS_PUBLIC is False
     assert text_of(page, "phoneText3").endswith("Send this file to the phone yourself (for example by email), then open it "
@@ -746,7 +747,7 @@ def test_the_guide_and_update_links_are_the_pages_fixed_https_addresses():
     assert {urlsplit(a).path for a in guides} == {"/sumguywhowantstobuild/transcript-shelf/blob/main/docs/PHONE.md"}
     update = urlsplit(UPDATE_PAGE)
     assert (update.netloc, update.path, update.fragment) == ("transcript-shelf.arielmaningas.com", "/download/", "")
-    assert phone_screen.REPO_IS_PUBLIC is False  # the shortcut's import link stays behind its flag until Task 15
+    assert phone_screen.REPO_IS_PUBLIC is True  # the repository is public, so the shortcut's import link is the guide's section
 
 
 def test_only_the_fixed_addresses_are_handed_to_the_opener_in_the_source():

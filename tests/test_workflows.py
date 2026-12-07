@@ -735,11 +735,16 @@ def upload_problems(workflow: dict) -> list[str]:
         if not third.get("uses", "").startswith("actions/upload-artifact@") or third.get("with") != {
                 "name": ARTIFACT, "path": "build/site", "if-no-files-found": "error", "retention-days": 7}:
             found.append("the folder is not handed on as the one named artifact, kept seven days")
-    # The upload job: two files of the checkout, a locked install without scripts, the artifact, one deploy step.
+    # The upload job: two files of the checkout, a locked install without scripts, the artifact, the head check again (the
+    # approval can come days after the build job's check, and a withdrawal may have landed since), one deploy step.
     steps = steps_of(jobs["upload"])
-    if len(steps) != 5:
-        return found + [f"the upload job has {len(steps)} steps, expected 5"]
-    checkout, node, install, fetch, deploy = steps
+    if len(steps) != 6:
+        return found + [f"the upload job has {len(steps)} steps, expected 6"]
+    checkout, node, install, fetch, upload_head, deploy = steps
+    if len(build_steps) == 4:
+        if (upload_head.get("env") != HEAD_CHECK_ENV or upload_head.get("name") != HEAD_CHECK_NAME or "if" in upload_head
+                or upload_head.get("continue-on-error") or upload_head.get("run") != build_steps[1].get("run")):
+            found.append("the step before the deploy is not the build job's check that this commit is main's head")
     if not checkout.get("uses", "").startswith("actions/checkout@") or set(checkout.get("with", {})) != {
             "sparse-checkout", "sparse-checkout-cone-mode", "persist-credentials"}:
         found.append("the checkout is not a sparse one without credentials")
@@ -756,8 +761,10 @@ def upload_problems(workflow: dict) -> list[str]:
         found.append("the build's artifact is not downloaded by name into its own folder")
     if deploy.get("run", "").strip() != DEPLOY_COMMAND or deploy.get("working-directory") != "site" or deploy.get("env", {}).get("SITE_DIR") != ARTIFACT_FOLDER:
         found.append("the deploy step is not exactly the locked local wrangler on the downloaded folder")
-    # Nothing in the upload job builds, runs the repository's code or fetches a tool: the only run lines are the install and the deploy.
-    if [text.strip() for text in run_texts(jobs["upload"])] != ["npm ci --ignore-scripts", DEPLOY_COMMAND]:
+    # Nothing in the upload job builds, runs the repository's code or fetches a tool: the only run lines are the install, the
+    # read-only head check (the build job's own script) and the deploy.
+    if len(build_steps) == 4 and [text.strip() for text in run_texts(jobs["upload"])] != [
+            "npm ci --ignore-scripts", build_steps[1]["run"].strip(), DEPLOY_COMMAND]:
         found.append("the upload job runs something else")
     if "site_build" in json.dumps(jobs["upload"]) or "python" in json.dumps(jobs["upload"]):
         found.append("the upload job rebuilds")
@@ -779,15 +786,20 @@ def test_the_build_job_holds_no_token_and_the_upload_job_runs_only_the_pinned_up
         "an install that sees the token": lambda w: w["jobs"]["upload"]["steps"][2].update({"env": {"CLOUDFLARE_API_TOKEN": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}}),
         "no artifact download": lambda w: w["jobs"]["upload"]["steps"].pop(3),
         "another artifact": lambda w: w["jobs"]["upload"]["steps"][3]["with"].update({"name": "other"}),
-        "npx that may download wrangler": lambda w: w["jobs"]["upload"]["steps"][4].update({"run": DEPLOY_COMMAND.replace(" --no-install", "")}),
-        "another project": lambda w: w["jobs"]["upload"]["steps"][4].update({"run": DEPLOY_COMMAND.replace("transcript-shelf-site", "other")}),
-        "another folder deployed": lambda w: w["jobs"]["upload"]["steps"][4]["env"].update({"SITE_DIR": "site"}),
+        "npx that may download wrangler": lambda w: w["jobs"]["upload"]["steps"][5].update({"run": DEPLOY_COMMAND.replace(" --no-install", "")}),
+        "another project": lambda w: w["jobs"]["upload"]["steps"][5].update({"run": DEPLOY_COMMAND.replace("transcript-shelf-site", "other")}),
+        "another folder deployed": lambda w: w["jobs"]["upload"]["steps"][5]["env"].update({"SITE_DIR": "site"}),
         "a rebuild in the upload job": lambda w: w["jobs"]["upload"]["steps"].insert(3, {"run": BUILD_COMMAND}),
+        "no repeated check that the commit is main's head": lambda w: w["jobs"]["upload"]["steps"].pop(4),
+        "the repeated head check without the run's commit": lambda w: w["jobs"]["upload"]["steps"][4]["env"].pop("RUN_SHA"),
+        "the repeated head check may fail": lambda w: w["jobs"]["upload"]["steps"][4].update({"continue-on-error": True}),
+        "the repeated head check only on some runs": lambda w: w["jobs"]["upload"]["steps"][4].update({"if": "github.event_name == 'push'"}),
+        "the repeated head check compares nothing": lambda w: w["jobs"]["upload"]["steps"][4].update({"run": "true"}),
         "a build output of another folder": lambda w: w["jobs"]["build"]["steps"][3]["with"].update({"path": "site"}),
         "the artifact kept one day": lambda w: w["jobs"]["build"]["steps"][3]["with"].update({"retention-days": 1}),
         "no check that the commit is main's head": lambda w: w["jobs"]["build"]["steps"].pop(1),
         "the head check without the run's commit": lambda w: w["jobs"]["build"]["steps"][1]["env"].pop("RUN_SHA"),
-    }, upload_problems) == 19
+    }, upload_problems) == 24
 
 
 def token_problems(workflow: dict) -> list[str]:
@@ -833,11 +845,11 @@ def test_only_the_upload_step_sees_the_token():
         "the token for the whole workflow": lambda w: w.update({"env": {"CLOUDFLARE_API_TOKEN": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}}),
         "the token in the build job": lambda w: w["jobs"]["build"]["steps"][2]["env"].update({"CLOUDFLARE_API_TOKEN": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}),
         "a step after the deploy": lambda w: w["jobs"]["upload"]["steps"].append({"run": "echo done"}),
-        "all secrets handed on": lambda w: w["jobs"]["upload"]["steps"][4]["env"].update({"ALL": "${{ toJSON(secrets) }}"}),
+        "all secrets handed on": lambda w: w["jobs"]["upload"]["steps"][5]["env"].update({"ALL": "${{ toJSON(secrets) }}"}),
         "a second use of the token": lambda w: w["jobs"]["upload"]["steps"][2].update({"run": "echo ${{ secrets.CLOUDFLARE_API_TOKEN }}"}),
         "a step that writes the next step's environment": lambda w: w["jobs"]["upload"]["steps"][2].update({"run": 'echo "X=1" >> "$GITHUB_ENV"'}),
-        "the account number left out": lambda w: w["jobs"]["upload"]["steps"][4]["env"].pop("CLOUDFLARE_ACCOUNT_ID"),
-        "extra environment in the deploy step": lambda w: w["jobs"]["upload"]["steps"][4]["env"].update({"NODE_OPTIONS": "--require ./x.js"}),
+        "the account number left out": lambda w: w["jobs"]["upload"]["steps"][5]["env"].pop("CLOUDFLARE_ACCOUNT_ID"),
+        "extra environment in the deploy step": lambda w: w["jobs"]["upload"]["steps"][5]["env"].update({"NODE_OPTIONS": "--require ./x.js"}),
     }, token_problems) == 10
 
 
@@ -1043,6 +1055,14 @@ def test_the_build_refuses_unless_the_commit_is_still_the_head_of_main(tmp_path)
         assert run != head["run"], label
         assert head_check_problems(run, tmp_path / label.replace(" ", "-")), label
     assert len(faults) == 3
+    # The upload job repeats the check right before the deploy (the approval can come days after the build job's check): the
+    # same script, the same behaviour, and it is the step just before the one that sees the token.
+    upload = steps_of(workflow["jobs"]["upload"])
+    again = upload[step_index(workflow["jobs"]["upload"], HEAD_CHECK_NAME)]
+    assert again["run"] == head["run"] and again["env"] == HEAD_CHECK_ENV and "if" not in again and "continue-on-error" not in again
+    assert upload.index(again) == len(upload) - 2 and upload[-1]["run"].strip() == DEPLOY_COMMAND
+    assert head_check_problems(again["run"], tmp_path / "again") == []
+    assert head_check_problems(again["run"].replace("exit 1", "exit 0"), tmp_path / "again-broken")  # fires on a wrong result
 
 
 # ---- the deploy tool is pinned exactly, with every package's hash --------------------------------------------------------------------------

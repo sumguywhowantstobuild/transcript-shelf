@@ -273,6 +273,33 @@ def test_guides_link_only_the_page_and_the_repository():
         assert PAGE in texts[name], f"{name} does not point a reader at the download page"
 
 
+# The optional backup sends the notes to the person's own GitHub, so no guide may promise that nothing leaves the laptop
+# without that qualifier (the same ban test_public_repo.py puts on SECURITY.md).
+ABSOLUTE_PRIVACY = re.compile(r"(?i)sent\s+anywhere|leaves?\s+your\s+laptop")
+BACKUP_QUALIFIER = "unless you choose to back up your notes to your own GitHub"
+
+
+def absolute_privacy_in(texts: dict[str, str]) -> dict[str, list[str]]:
+    """The absolute 'sent anywhere / leaves your laptop' promises each guide makes. Fails when it is given no text."""
+    assert any(text.strip() for text in texts.values()), "no guide text to read"
+    return {name: found for name, text in texts.items() if (found := ABSOLUTE_PRIVACY.findall(" ".join(text.split())))}
+
+
+def test_the_privacy_ban_fires_on_an_absolute_promise_and_not_on_the_qualified_one():
+    assert absolute_privacy_in({"A.md": "nothing you transcribe leaves your laptop"}) == {"A.md": ["leaves your laptop"]}
+    assert absolute_privacy_in({"A.md": "nothing you transcribe is\nsent anywhere."}) == {"A.md": ["sent anywhere"]}
+    assert absolute_privacy_in({"A.md": f"nothing leaves the laptop {BACKUP_QUALIFIER}."}) == {}
+    with pytest.raises(AssertionError, match="no guide text"):
+        absolute_privacy_in({"A.md": " "})
+
+
+def test_guides_make_no_absolute_privacy_promise_and_the_first_two_carry_the_backup_qualifier():
+    texts = {path.name: path.read_text(encoding="utf-8") for path in GUIDES}
+    assert absolute_privacy_in(texts) == {}
+    for name in ("README.md", "SETUP.md"):
+        assert BACKUP_QUALIFIER in " ".join(texts[name].split()), f"{name} does not qualify what stays on the laptop"
+
+
 def test_the_setup_guide_tells_the_two_windows_blocks_apart_and_allows_only_this_file():
     """Ariel, 2026-12-05: say how to let this one app through Windows Security without its warning. Only per-file ways are
     given (Run anyway, Unblock in the file's Properties, Allow on device in Protection history, each after the fingerprint

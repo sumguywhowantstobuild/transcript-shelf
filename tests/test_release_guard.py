@@ -1149,6 +1149,75 @@ def test_a_valid_installer_from_another_candidate_is_refused(tmp_path):
     assert refused == 6
 
 
+def test_the_verify_command_looks_up_the_tags_commit_itself_and_refuses_a_source_that_differs(tmp_path, capsys):
+    """SOURCE comes from the person's own environment, so the command asks GitHub which commit the tag names (an annotated tag
+    peeled) through ``gh api`` (gh's own sign-in: the command needs no token) and refuses a SOURCE that differs, before ``gh
+    attestation verify`` is run at all."""
+    name = FACTS["name"]
+    installer = tmp_path / name
+    installer.write_bytes(b"MU-installer bytes")
+    digest = sha256_of(b"MU-installer bytes")
+    env = {"INSTALLER": str(installer), "TAG": "v0.2.0", "SOURCE": "a" * 40, "VERSION": "0.2.0", "GITHUB_REPOSITORY": REPO}
+
+    def world(commit: str, annotated: bool = False) -> FakeGitHub:
+        fake = FakeGitHub()
+        (fake.annotated_tag_at if annotated else fake.tag_at)("v0.2.0", commit)
+        return fake
+
+    def gh_for(fake: FakeGitHub, fail: bool = False):
+        """``gh``: ``api`` calls answered from the fake world the way gh prints them (a 404 as gh does: its message on stderr,
+        exit 1), every other call, ``attestation verify``, by the fake of the attestations. Records every call."""
+        inner = fake_gh(tmp_path, digest, name)
+        calls = []
+
+        def run(args):
+            calls.append(list(args))
+            if args[0] != "api":
+                return inner(args)
+            if fail:
+                return subprocess.CompletedProcess(args, 1, "", "gh: To get started with GitHub CLI, please run:  gh auth login")
+            rest = args[1].removeprefix(f"repos/{REPO}/")
+            found = re.fullmatch(r"git/ref/tags/(.+)", rest)
+            if found and found[1] in fake.tag_refs:
+                return subprocess.CompletedProcess(args, 0, json.dumps({"ref": f"refs/tags/{found[1]}", "object": fake.tag_refs[found[1]]}), "")
+            found = re.fullmatch(r"git/tags/([0-9a-f]{40})", rest)
+            if found and found[1] in fake.tag_objects:
+                return subprocess.CompletedProcess(args, 0, json.dumps({"object": fake.tag_objects[found[1]]}), "")
+            return subprocess.CompletedProcess(args, 1, json.dumps({"message": "Not Found"}), "gh: Not Found (HTTP 404)")
+
+        run.calls = calls
+        run.attested = inner.calls
+        return run
+
+    # The tag names the commit SOURCE names (a plain tag, and an annotated one): verified, the tag looked up through gh.
+    for annotated in (False, True):
+        gh = gh_for(world("a" * 40, annotated))
+        assert run_cli(["verify"], env, tmp_path, run_gh=gh) == 0
+        assert [c for c in gh.calls if c[0] == "api"][0] == ["api", f"repos/{REPO}/git/ref/tags/v0.2.0"] and len(gh.attested) == 2
+        assert len([c for c in gh.calls if c[0] == "api"]) == (2 if annotated else 1)  # the annotated tag's object is peeled
+    assert "verified" in capsys.readouterr().out
+    # SOURCE names another commit than the tag does (as when it was copied from the draft's own body): refused before
+    # ``gh attestation verify`` runs.
+    gh = gh_for(world("b" * 40))
+    assert run_cli(["verify"], env, tmp_path, run_gh=gh) == 1
+    assert "now names commit " + "b" * 40 in capsys.readouterr().err and gh.attested == []
+    # A newer tag elsewhere changes nothing: the lookup is of this tag, by its name.
+    fake = world("b" * 40)
+    fake.tag_at("v0.2.1", "a" * 40)
+    gh = gh_for(fake)
+    assert run_cli(["verify"], env, tmp_path, run_gh=gh) == 1 and gh.attested == []
+    capsys.readouterr()
+    # No such tag on GitHub: refused. gh itself failing (not signed in): refused with gh's reason, nothing verified.
+    gh = gh_for(FakeGitHub())
+    assert run_cli(["verify"], env, tmp_path, run_gh=gh) == 1
+    assert "was not found on GitHub" in capsys.readouterr().err and gh.attested == []
+    gh = gh_for(world("a" * 40), fail=True)
+    assert run_cli(["verify"], env, tmp_path, run_gh=gh) == 1
+    assert "gh could not read git/ref/tags/v0.2.0" in capsys.readouterr().err and gh.attested == []
+    # No token is read: none is in the environment above, and a token in it is never needed or passed on.
+    assert "GITHUB_TOKEN" not in env
+
+
 # ---- the command line --------------------------------------------------------------------------------------------------------------
 
 def run_cli(args: list[str], env: dict, cwd: Path, transport=None, run_gh=None):
