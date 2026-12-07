@@ -29,7 +29,7 @@ from transcript_shelf.gate import WorkerGate
 from transcript_shelf.notices import Notice
 from transcript_shelf.progress import ProgressBox
 from transcript_shelf.proc import Result, run
-from transcript_shelf.settings import DEFAULT_WORD_LIST, file_stamp, load_settings, write_values
+from transcript_shelf.settings import file_stamp, load_settings, write_values
 from transcript_shelf.settings_screen import SettingsScreen, join_words, split_words
 from transcript_shelf.switcher import DeviceSwitcher
 from transcript_shelf.window import MainWindow
@@ -191,7 +191,7 @@ def test_the_defaults_show_when_the_file_is_empty(make, tmp_path):
     screen = make("")
     assert screen.transcriptsEdit.text() == str(tmp_path / "profile" / "projects" / "transcripts")
     assert screen.themeChoice.currentText() == "Dark"
-    assert [screen.wordsList.item(i).text() for i in range(screen.wordsList.count())] == split_words(DEFAULT_WORD_LIST)
+    assert screen.wordsList.count() == 0  # no built-in words: the person adds their own
     assert screen.backupEdit.text() == "" and screen.inboxEdit.text() == "" and screen.expiryEdit.text() == ""
 
 
@@ -362,7 +362,7 @@ def test_any_kind_of_change_counts_as_unsaved(make):
                lambda s: s.themeChoice.setCurrentText("System"), lambda s: (s.wordEdit.setText("w"), s.wordAdd.click()),
                lambda s: (s.wordsList.setCurrentRow(0), s.wordRemove.click())]
     for change in changes:
-        screen = make("")
+        screen = make("WORD_LIST=Claude.\n")  # a word to remove (a new install has none)
         change(screen)
         assert screen.has_changes(), change
         screen.left.clear()
@@ -424,11 +424,13 @@ def test_the_choices_are_the_three_themes(make):
 
 # ---- the words that come out wrong ---------------------------------------------------------------------------------
 
-def test_the_default_word_list_round_trips():
-    assert join_words(split_words(DEFAULT_WORD_LIST)) == DEFAULT_WORD_LIST
+def test_a_word_list_round_trips():
+    words = "Claude Code, Claude, n8n."
+    assert join_words(split_words(words)) == words
     assert split_words("Claude, a=b,  n8n ,") == ["Claude", "a=b", "n8n"]
-    assert split_words("") == [] and split_words(" , ,") == []
+    assert split_words("") == [] and split_words(" , ,") == [] and split_words(".") == []
     assert join_words(["a", "b"]) == "a, b."
+    assert join_words([]) == ""  # no words is an empty line, never a lone full stop
 
 
 def words_of(screen) -> list[str]:
@@ -471,13 +473,42 @@ def test_remove_with_nothing_chosen_does_nothing(make):
     assert words_of(screen) == ["Claude"]
 
 
-def test_a_list_with_no_words_cannot_be_saved(make, home):
-    screen = make("WORD_LIST=Claude.\n")
+def test_a_list_emptied_saves_as_no_words(make, home, tmp_path):
+    told = []
+    screen = make("WORD_LIST=Claude.\n", on_saved=told.append)
     screen.wordsList.setCurrentRow(0)
     screen.wordRemove.click()
     screen.saveButton.click()
-    assert read_file(home) == "WORD_LIST=Claude.\n" and screen.left == []
-    assert "word" in text_of(screen, "statusLine").lower()
+    assert read_file(home) == "WORD_LIST=\n" and screen.left  # saved, and the screen left for the board
+    assert told == [{"WORD_LIST": ""}]  # the running worker is told: no words from the next link
+    assert load_settings(home, {"USERPROFILE": str(tmp_path / "profile")}).word_list == ""
+
+
+def _hint_drawn(words) -> bool:
+    """Whether the list's drawing changes when its hint is taken away (the box drawn with and without it)."""
+    with_hint = words.viewport().grab().toImage()
+    words.hint = ""
+    try:
+        return words.viewport().grab().toImage() != with_hint
+    finally:
+        del words.hint  # back to the class's hint
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_an_empty_word_list_shows_a_hint_with_an_example(make, qapp, mode):
+    theme.apply(qapp, mode)
+    screen = make("")
+    screen.resize(900, 1200)
+    screen.show()
+    hint = screen.wordsList.hint
+    assert "like" in hint.lower() and screen.wordsList.accessibleDescription() == hint
+    assert _hint_drawn(screen.wordsList)  # the hint is drawn, not an empty box
+    screen.wordEdit.setText("Obsidian")
+    screen.wordAdd.click()
+    assert not _hint_drawn(screen.wordsList)  # never over the words
+    screen.wordsList.setCurrentRow(0)
+    screen.wordRemove.click()
+    assert _hint_drawn(screen.wordsList)  # and back once the last word is removed
 
 
 def test_a_word_is_shown_as_the_characters_it_is(make):
@@ -940,7 +971,7 @@ def test_save_tells_the_worker_what_it_wrote(make, home, bg):
     # the words and the theme at once; a GitHub address once it has been connected as the library's origin (Task 21f), which
     # is a job on the background thread
     assert told[0] == {"TRANSCRIPTS_REMOTE": "", "THEME": "Light",
-                       "WORD_LIST": join_words(split_words(DEFAULT_WORD_LIST) + ["Obsidian"])}  # the old address goes at once
+                       "WORD_LIST": "Obsidian."}  # the old address goes at once
     assert bg.submit(lambda: None).wait(10)
     assert told == [told[0], {"TRANSCRIPTS_REMOTE": HTTPS}]
     assert "Saved." in screen.left[0] and "next time" not in screen.left[0]  # words and the address apply at once

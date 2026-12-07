@@ -69,7 +69,7 @@ from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QPainter
+from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
     QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
@@ -175,7 +175,32 @@ def split_words(text: str) -> list[str]:
 
 
 def join_words(words: list[str]) -> str:
-    return ", ".join(words) + "."
+    """The list as ``WORD_LIST`` holds it; no words is an empty value (no prompt for the engine)."""
+    return ", ".join(words) + "." if words else ""
+
+
+_WORDS_HINT = "No words yet. Add a name the transcripts spell wrong, like a course, a person or a product."
+
+
+class _WordsList(QListWidget):
+    """The word list, which says in its own box what it is for while it holds no words (there is no built-in list)."""
+
+    hint = _WORDS_HINT
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setAccessibleDescription(self.hint)
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.count():
+            return
+        painter = QPainter(self.viewport())
+        painter.setFont(self.font())
+        painter.setPen(QColor(theme.tokens()["muted"]))
+        area = self.viewport().rect().adjusted(10, 8, -10, -8)
+        painter.drawText(area, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap),
+                         self.hint)
 
 
 # ---- the questions the screen can ask ------------------------------------------------------------------------------
@@ -706,7 +731,7 @@ class SettingsScreen(QWidget):
         note = _text("wordsNote", muted=True)
         ui.plain(note, "Names and terms the transcriber should spell correctly. Changes apply to new transcripts only.")
         body.addWidget(note)
-        self.wordsList = QListWidget()
+        self.wordsList = _WordsList()
         self.wordsList.setObjectName("wordsList")
         self.wordsList.setProperty("role", "field")
         self.wordsList.setAccessibleName("Words")
@@ -832,8 +857,6 @@ class SettingsScreen(QWidget):
         expiry = values["KEYS_EXPIRE_ON"]
         if expiry and parse_date(expiry) is None:
             return "The expiry date must look like YYYY-MM-DD.", self.expiryEdit
-        if not values["WORD_LIST"]:
-            return "Keep at least one word in the list.", self.wordEdit
         return None
 
     def _changes(self) -> dict[str, str]:
