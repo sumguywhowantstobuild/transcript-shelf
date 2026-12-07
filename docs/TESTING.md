@@ -121,7 +121,7 @@ tests that prove it. Every name is a real test; `grep "def test_<name>" tests` f
 |---|---|
 | 1 First setup (programs, engine, folder, inbox, shortcut, test link); no NVIDIA card or Git needed | `test_first_open_shows_setup`, `test_finish_needs_three_steps_and_never_the_test_link`, `test_working_install_skips_setup`, `test_ytdlp_checked_against_sums`, `test_folder_mode_accepts_a_plain_folder_with_the_marker_and_runs_no_git`, `test_a_failed_graphics_card_check_offers_the_processor` |
 | 2 Set up the phone | `test_phone_panel_saves_inbox_and_key_after_check`, `test_phone_panel_saves_nothing_when_the_check_fails`, `test_shortcut_key_variable_secret_and_excluded` |
-| 3 Change a setting, add a word | `test_settings_save_round_trip_keeps_comments`, `test_word_list_add_remove` |
+| 3 Change a setting, add a word | `test_settings_save_round_trip_keeps_comments`, `test_word_list_add_remove`, `test_an_empty_word_list_shows_a_hint_with_an_example`, `test_a_list_emptied_saves_as_no_words` |
 | 4 Share a post and see it saved; told when not | `test_shortcut_failure_dialog_texts`, `test_phone_panel_ticks_on_first_share` |
 | 5 What happened since last time | `test_since_counts_from_last_open`, `test_since_chips_in_the_heading`, `test_since_after_an_unexpected_close` |
 | 6 Paste links with tags | `test_topic_tag`, `test_add_box_adds_and_replies_number`, `test_add_box_refuses_non_link` |

@@ -2,8 +2,8 @@
 
 The working folder is ``%LOCALAPPDATA%\\transcript-shelf`` unless the environment sets
 ``TRANSCRIPT_SHELF_HOME`` (the tests do). ``settings.env`` in it holds ``NAME=value``
-lines; ``#`` starts a comment line, an empty value keeps the default, and an unknown name
-stops the tool with a message, so a typo never passes silently. Defaults match this laptop.
+lines; ``#`` starts a comment line, an empty value keeps the default (``WORD_LIST`` has none: empty means no words),
+and an unknown name stops the tool with a message, so a typo never passes silently.
 
 The Settings screen writes the same file back with ``write_values``: comment lines and the order of the lines stay,
 a name already in the file is rewritten where it stands, a new name is added at the end, and the file is replaced in
@@ -20,7 +20,6 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-DEFAULT_WORD_LIST = "Claude Code, Claude, Anthropic, n8n, Make, Zapier, GitHub, Python."
 NAMES = ("TRANSCRIPTS_PATH", "TRANSCRIPTS_REMOTE", "ENGINE_PATH", "YTDLP_PATH", "WORD_LIST", "INBOX_REPO",
          "KEYS_EXPIRE_ON", "THEME", "KEEP_AS", "ENGINE_DEVICE")
 THEMES = ("Dark", "Light", "System")
@@ -114,7 +113,7 @@ class LiveSettings:
             _check_keep_as(keep_as)
         with self._lock:
             if word_list is not None:
-                self._word_list = word_list or DEFAULT_WORD_LIST  # an empty value keeps the default, as in the file
+                self._word_list = word_list  # empty means no words, as in the file
             if transcripts_remote is not None:
                 if transcripts_remote != self._remote:
                     self._remote_changes += 1
@@ -165,7 +164,7 @@ def load_settings(home: Path, env: Mapping[str, str]) -> Settings:
         transcripts_remote=values.get("TRANSCRIPTS_REMOTE", ""),
         engine=_resolved(home, values.get("ENGINE_PATH")) or home / "engine",
         ytdlp=_resolved(home, values.get("YTDLP_PATH")) or home / "yt-dlp.exe",
-        word_list=values.get("WORD_LIST") or DEFAULT_WORD_LIST,
+        word_list=values.get("WORD_LIST", ""),  # no built-in words: each person adds the names that come out wrong
         home=home,
         theme=values.get("THEME", "Dark"),
         inbox_repo=values.get("INBOX_REPO", ""),
@@ -261,7 +260,7 @@ _WRITE_LOCK = threading.Lock()  # one write at a time, whoever asks: a Save in S
 
 
 def write_values(home: Path, changes: Mapping[str, str], expected: str | None, replace_changed: bool = False) -> None:
-    """Write ``changes`` (name to value; an empty value keeps the default) into ``settings.env``, leaving every other
+    """Write ``changes`` (name to value; an empty value keeps the default, or no words for ``WORD_LIST``) into ``settings.env``, leaving every other
     line, the comments and the order as they are. ``expected`` is the stamp the file had when it was read: a file that
     is different now raises ``FileChanged`` and is left alone unless ``replace_changed`` says to go on. ValueError for
     a name the tool does not read or a value that would add a line; SettingsError when the file cannot be read or

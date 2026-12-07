@@ -152,7 +152,9 @@ shortcut ──> study-transcriber (console)
   path, the Buzz path, the yt-dlp path, the Buzz model size (`small`), the word list, the working folder. Defaults
   match this laptop.
 - **Word list** (Ariel's pick, 2026-10-29): a short comma-separated list of names Ariel cares about, passed to Buzz
-  as `--prompt`, starting with "Claude Code, Claude, Anthropic, n8n, Make, Zapier, GitHub, Python." Ariel adds a
+  as `--prompt`, starting with "Claude Code, Claude, Anthropic, n8n, Make, Zapier, GitHub, Python." (Since the
+  public release, 2026-12-07, the app has no built-in list: a new install starts empty and that list is Ariel's own
+  setting.) Ariel adds a
   name whenever one keeps coming out wrong; kept short (Whisper reads only the first couple of hundred tokens of a
   prompt). Tested on the 4-hour video: "Claude" right 419 times and "cloud" 16, against 135 and 227 without the
   list, holding through all four quarters; the `large-v3-turbo` model gave no gain on top of it (hub domain notes).

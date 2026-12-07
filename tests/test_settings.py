@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from transcript_shelf.settings import (
-    NAMES, DEFAULT_WORD_LIST, FileChanged, Settings, SettingsError, file_stamp, home_dir, load_settings, write_values,
+    NAMES, FileChanged, Settings, SettingsError, file_stamp, home_dir, load_settings, write_values,
 )
 
 LAPTOP = {"USERPROFILE": r"C:\Users\MU-user", "LOCALAPPDATA": r"C:\Users\MU-user\AppData\Local"}
@@ -30,10 +30,18 @@ def test_defaults_match_laptop(tmp_path):
         transcripts_remote="",
         engine=tmp_path / "engine",
         ytdlp=tmp_path / "yt-dlp.exe",
-        word_list="Claude Code, Claude, Anthropic, n8n, Make, Zapier, GitHub, Python.",
+        word_list="",
         home=tmp_path,
     )
-    assert DEFAULT_WORD_LIST == "Claude Code, Claude, Anthropic, n8n, Make, Zapier, GitHub, Python."
+
+
+def test_there_is_no_built_in_word_list(tmp_path):
+    """A new install sends no words to the engine until the person adds some, and an empty line stays empty."""
+    import transcript_shelf.settings as settings_module
+
+    assert not hasattr(settings_module, "DEFAULT_WORD_LIST")
+    write_settings(tmp_path, "WORD_LIST=\n")
+    assert load_settings(tmp_path, LAPTOP).word_list == ""
 
 
 def test_file_overrides_default(tmp_path):
@@ -532,6 +540,16 @@ def test_live_settings_hold_the_device_and_keep_the_two_value_get():
     live.set(engine_device="gpu")
     assert live.device() == "gpu"
     assert LiveSettings("x.", "", "cpu").device() == "cpu"
+
+
+def test_live_settings_keep_an_emptied_word_list_empty():
+    from transcript_shelf.settings import LiveSettings
+
+    live = LiveSettings("Claude Code.", "")
+    live.set(word_list="")
+    assert live.get()[0] == ""  # no words: the next link is transcribed with no prompt
+    live.set(transcripts_remote="x")
+    assert live.get()[0] == ""  # another setting leaves the words alone
 
 
 @pytest.mark.parametrize("device", ["tpu", "GPU", "", "cuda"])
