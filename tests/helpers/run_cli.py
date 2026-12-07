@@ -8,12 +8,12 @@ The command's own output goes where it always goes; the last line on stderr is `
 
 import sys
 
-from study_transcriber import cli
+from transcript_shelf import cli
 
 if __name__ == "__main__":
     name = sys.argv[1]
     cli._window_name = lambda: name
     code = cli.main(sys.argv[2:])
-    loaded = [module in sys.modules for module in ("PySide6.QtWidgets", "study_transcriber.window", "study_transcriber.app")]
+    loaded = [module in sys.modules for module in ("PySide6.QtWidgets", "transcript_shelf.window", "transcript_shelf.app")]
     print("LOADED", *loaded, file=sys.stderr, flush=True)
     sys.exit(code)

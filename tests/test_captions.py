@@ -17,14 +17,14 @@ from pathlib import Path
 import pid_guard
 import pytest
 
-from study_transcriber import captions as captions_module
-from study_transcriber import proc
-from study_transcriber.captions import (
+from transcript_shelf import captions as captions_module
+from transcript_shelf import proc
+from transcript_shelf.captions import (
     Cue, DamagedCaptions, EngineUnusable, NoSpeech, engine_command, engine_env, parse_srt, progress_value, transcribe,
 )
-from study_transcriber.download import StepFailed
-from study_transcriber.settings import Settings
-from study_transcriber.startup import Tools, tools_from
+from transcript_shelf.download import StepFailed
+from transcript_shelf.settings import Settings
+from transcript_shelf.startup import Tools, tools_from
 
 FAKES = Path(__file__).parent / "fakes"
 BASE_PYTHON = Path(sys.base_prefix) / "python.exe"  # no launcher between the test and the program
@@ -95,7 +95,7 @@ def test_engine_env_sets_offline_and_telemetry_and_libs_first():
     base = {"PATH": r"C:\a;C:\b", "KEEP": "me"}
     env = engine_env(base, Path(r"C:\eng"), "gpu")
     assert env == {"PATH": r"C:\eng\libs;C:\a;C:\b", "KEEP": "me", "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1",
-                   "STUDY_TRANSCRIBER_DEVICE": "gpu"}
+                   "TRANSCRIPT_SHELF_DEVICE": "gpu"}
     assert env["PATH"].split(os.pathsep)[0] == str(Path(r"C:\eng") / "libs")
     assert base == {"PATH": r"C:\a;C:\b", "KEEP": "me"}  # the mapping it was given is not changed
     assert "BUZZ_DISABLE_TELEMETRY" not in env
@@ -106,22 +106,22 @@ def test_engine_env_keeps_one_path_whatever_its_spelling_and_overrides_set_value
     assert [key for key in env if key.upper() == "PATH"] == ["Path"]
     assert env["Path"] == r"C:\eng\libs;C:\a" and env["HF_HUB_OFFLINE"] == "1" and env["ORT_DISABLE_TELEMETRY"] == "1"
     assert engine_env({}, Path(r"C:\eng"), "gpu") == {
-        "PATH": r"C:\eng\libs", "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1", "STUDY_TRANSCRIBER_DEVICE": "gpu"}
+        "PATH": r"C:\eng\libs", "HF_HUB_OFFLINE": "1", "ORT_DISABLE_TELEMETRY": "1", "TRANSCRIPT_SHELF_DEVICE": "gpu"}
 
 
 def test_engine_env_does_not_touch_os_environ(monkeypatch):
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
-    monkeypatch.delenv("STUDY_TRANSCRIBER_DEVICE", raising=False)
+    monkeypatch.delenv("TRANSCRIPT_SHELF_DEVICE", raising=False)
     before = dict(os.environ)
     env = engine_env(os.environ, Path(r"C:\eng"), "cpu")
-    assert env["HF_HUB_OFFLINE"] == "1" and env["STUDY_TRANSCRIBER_DEVICE"] == "cpu"
+    assert env["HF_HUB_OFFLINE"] == "1" and env["TRANSCRIPT_SHELF_DEVICE"] == "cpu"
     assert dict(os.environ) == before and "HF_HUB_OFFLINE" not in os.environ
 
 
 @pytest.mark.parametrize("device", ["gpu", "cpu"])
 def test_engine_env_names_the_device_whatever_was_in_the_environment_before(device):
-    env = engine_env({"STUDY_TRANSCRIBER_DEVICE": "something else", "PATH": r"C:\a"}, Path(r"C:\eng"), device)
-    assert env["STUDY_TRANSCRIBER_DEVICE"] == device  # the tool's word, never an inherited one
+    env = engine_env({"TRANSCRIPT_SHELF_DEVICE": "something else", "PATH": r"C:\a"}, Path(r"C:\eng"), device)
+    assert env["TRANSCRIPT_SHELF_DEVICE"] == device  # the tool's word, never an inherited one
 
 
 # Reading captions
@@ -585,7 +585,7 @@ def test_the_helper_is_told_the_device_the_settings_name_on_every_run(tools, set
     monkeypatch.setenv("FAKE_ENGINE_MODE", "ok")
     transcribe(tools, settings, audio, tmp_path / "gpu-run")
     transcribe(tools, replace(settings, engine_device="cpu"), audio, tmp_path / "cpu-run")
-    assert [row["STUDY_TRANSCRIBER_DEVICE"] for row in calls()] == ["gpu", "cpu"]
+    assert [row["TRANSCRIPT_SHELF_DEVICE"] for row in calls()] == ["gpu", "cpu"]
 
 
 def test_exit_31_audio_message(tools, settings, audio, tmp_path, monkeypatch):

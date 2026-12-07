@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtCore import QCoreApplication
 
-from study_transcriber.instance import ask_first_to_show
+from transcript_shelf.instance import ask_first_to_show
 
 if __name__ == "__main__":
     app = QCoreApplication([])

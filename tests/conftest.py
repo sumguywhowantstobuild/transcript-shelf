@@ -13,7 +13,7 @@ import pytest  # noqa: E402
 
 import fake_credential  # noqa: E402
 import qt_teardown  # noqa: E402
-from study_transcriber.line import MemoryLine  # noqa: E402
+from transcript_shelf.line import MemoryLine  # noqa: E402
 
 # Before any test: the real credential backend is covered for the whole life of this process, so only the active real_store
 # test's own name can ever reach Windows' store (see fake_credential.BackendGuard).
@@ -32,10 +32,10 @@ def credential_target(request, monkeypatch):
     cross-process lock for the whole test, so no two of them are in it together."""
     from fake_github import drain
 
-    from study_transcriber import background, credential
+    from transcript_shelf import background, credential
 
     lock = None
-    name = f"study-transcriber/test-{uuid.uuid4().hex}"
+    name = f"transcript-shelf/test-{uuid.uuid4().hex}"
     if request.node.get_closest_marker("real_store") is not None:
         lock = fake_credential.RealStoreLock()
         lock.acquire()
@@ -129,19 +129,19 @@ def no_job_object(monkeypatch):
     """``app.main`` puts its own process in a kill-on-close job object. Tests that call it must not do
     that to pytest itself, so the call is replaced here; the real one is tested through a helper
     process (tests/helpers/spawn_child.py), and a test of ``main`` puts a recorder in its place."""
-    monkeypatch.setattr("study_transcriber.app.contain_self", lambda: None)
+    monkeypatch.setattr("transcript_shelf.app.contain_self", lambda: None)
 
 
 @pytest.fixture(autouse=True)
 def no_app_mutex(monkeypatch):
-    """``app.main_window`` and a running ``transcriber run`` hold the named mutex the installer looks for. A test run must
+    """``app.main_window`` and a running ``tshelf run`` hold the named mutex the installer looks for. A test run must
     not hold it (it would stop an install while the tests run); the real ones are tested in test_packaging.py and
     test_cli.py, under a made-up name."""
-    monkeypatch.setattr("study_transcriber.app.hold_mutex", lambda: None)
-    monkeypatch.setattr("study_transcriber.cli._hold_mutex", lambda: None)
+    monkeypatch.setattr("transcript_shelf.app.hold_mutex", lambda: None)
+    monkeypatch.setattr("transcript_shelf.cli._hold_mutex", lambda: None)
 
 
-from study_transcriber import proc as _proc  # noqa: E402
+from transcript_shelf import proc as _proc  # noqa: E402
 
 REAL_OPEN_SETTINGS_FILE = _proc.open_settings_file  # the real one, for the test that checks it with a recorder in place
 
@@ -162,7 +162,7 @@ def no_motion(monkeypatch):
     """The setup screen reads Windows' "Animation effects" setting (``motion.reduced``) each time it is shown. No test may depend
     on the machine it runs on, so every test sees animation effects off, and nothing moves; a test of motion turns it back on
     with ``monkeypatch.setattr(motion, "reduced", lambda: False)`` (and test_motion.py holds the real function)."""
-    from study_transcriber import motion
+    from transcript_shelf import motion
 
     monkeypatch.setattr(motion, "reduced", lambda: True)
 
@@ -187,7 +187,7 @@ def line(request, tmp_path):
     if request.param == "memory":
         yield MemoryLine()
         return
-    from study_transcriber.linestore import LineStore
+    from transcript_shelf.linestore import LineStore
 
     store = LineStore(tmp_path / "line.db")
     yield store

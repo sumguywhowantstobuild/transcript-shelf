@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Transcript Shelf for Windows (early preview)</title>
+<meta name="description" content="Download the early preview of Transcript Shelf for Windows 11, check its fingerprint, and see what Windows will show first.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="wrap head-row">
+    <a class="brand" href="/">
+      <svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><rect x="0.5" y="0.5" width="63" height="63" rx="14" fill="#1C1F24" stroke="#30343B"/><rect x="12" y="46" width="40" height="4" rx="2" fill="#E4E6EA"/><rect x="15" y="22" width="6" height="22" rx="1.5" fill="#E4E6EA"/><rect x="15" y="27" width="6" height="2" fill="#1C1F24"/><rect x="23" y="13" width="6" height="31" rx="1.5" fill="#F2A93B"/><rect x="23" y="18" width="6" height="2" fill="#1C1F24"/><rect x="31" y="26" width="6" height="18" rx="1.5" fill="#E4E6EA"/><rect x="39" y="18" width="6" height="26" rx="1.5" fill="#E4E6EA" transform="rotate(14 39 44)"/></svg>
+      <span>Transcript Shelf</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="/">Home</a></li>
+        <li><a href="/download/" aria-current="page">Download</a></li>
+        <li><a href="/guide/">Guide</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <div class="wrap">
+    <div class="page-head">
+      <h1>Get Transcript Shelf for Windows</h1>
+      <p class="lead"><strong>Early preview: unsigned.</strong> Windows will warn you, so read the first stop before you press the button.</p>
+    </div>
+
+    <div class="line page-line">
+
+      <section class="stop" id="windows" aria-labelledby="d1">
+        <span class="marker" aria-hidden="true">1</span>
+        <h2 id="d1">What Windows will show, and why</h2>
+        <p class="stop-lead">This preview isn't signed yet, so Windows doesn't recognise it. Which of these you see depends on your PC.</p>
+
+        <div class="cases">
+          <div class="case">
+            <h3>Most PCs: SmartScreen's blue box</h3>
+            <div class="smartscreen" role="img" aria-label="Illustration: the blue SmartScreen box with its More info link, then the same box showing a Run anyway button.">
+              <div class="ss-box"><b>Windows protected your PC</b><span>SmartScreen stopped an unrecognised app from starting.</span><span class="ss-link">More info</span></div>
+              <span class="ss-arrow" aria-hidden="true"></span>
+              <div class="ss-box"><b>Windows protected your PC</b><span>App: {{INSTALLER}}</span><span class="ss-btns"><span class="go">Run anyway</span><span>Don't run</span></span></div>
+            </div>
+            <ol class="steps-inline">
+              <li>Select <b>More info</b>.</li>
+              <li>Select <b>Run anyway</b>.</li>
+            </ol>
+          </div>
+          <div class="case blocked">
+            <h3>Smart App Control on, or a work PC that blocks unsigned apps</h3>
+            <p><strong>It will not run, and there is no way past it</strong>, so wait for the signed release rather than trying to work around it.</p>
+          </div>
+        </div>
+        <p class="why">To let just this one installer through once its fingerprint matches, the setup guide's <a href="https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/docs/SETUP.md#what-windows-shows">What Windows shows</a> lists the ways: Run anyway, Unblock in the file's Properties, and Allow on device in Protection history. It never asks you to switch SmartScreen off.</p>
+        <p class="why"><b>Why it's unsigned:</b> signing costs money and takes an application, and this early preview is not signed yet. Until it is, Windows warns about this installer.</p>
+      </section>
+
+      <section class="stop" aria-labelledby="d2">
+        <span class="marker" aria-hidden="true">2</span>
+        <h2 id="d2">Download</h2>
+        <div class="dl-grid">
+          <div class="dl-card">
+<!--released-->
+            <a class="btn btn-big" href="{{DOWNLOAD_URL}}">Download for Windows <span class="arrow" aria-hidden="true">&darr;</span></a>
+            <p class="dl-file">{{INSTALLER}}</p>
+            <p class="dl-meta"><span>Version <b>{{VERSION}}</b></span><span><b>{{SIZE}}</b></span><span><b>{{DATE}}</b></span></p>
+<!--/released--><!--soon-->
+            <p class="btn btn-big btn-soon">Download: coming soon</p>
+            <p class="dl-meta"><span>Version <b>Coming soon</b></span><span>Size <b>Coming soon</b></span><span>Date <b>Coming soon</b></span></p>
+<!--/soon-->
+            <p class="tested">Tested on Windows 11, 64-bit, x64</p>
+<!--released-->
+            <p class="dl-official">This is the official download page. The button goes straight to this release on the project's GitHub page, and the fingerprint below was checked against that file, and against its build record on GitHub, when this page was built.</p>
+<!--/released--><!--soon-->
+            <p class="dl-official">This is the official download page. The first release isn't published yet; when it is, the installer will be on the project's GitHub releases page and nowhere else.</p>
+<!--/soon-->
+          </div>
+          <div>
+            <h3 class="h-small">What it needs</h3>
+            <ul class="needs">
+              <li><b>Windows</b><span>Windows 11, 64-bit (x64), tested. Windows 10 is expected to work, untested.</span></li>
+              <li><b>Free space</b><span>About 4 GB free while setting up.</span></li>
+              <li><b>Internet</b><span>For setup and for downloading videos.</span></li>
+              <li><b>Graphics card</b><span>Optional; an NVIDIA card makes it faster.</span></li>
+              <li><b>Git</b><span>Optional, only for the study library.</span></li>
+              <li><b>Administrator</b><span>Not needed, because it installs for you only.</span></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="stop" aria-labelledby="d3">
+        <span class="marker" aria-hidden="true">3</span>
+        <h2 id="d3">Check the fingerprint</h2>
+        <p class="stop-lead">The fingerprint shows the file is the one that was released, unchanged.</p>
+        <div class="fingerprint">
+          <p class="label">SHA-256 fingerprint</p>
+<!--released-->
+          <code>{{SHA256}}</code>
+<!--/released--><!--soon-->
+          <p class="soon-value">Coming soon</p>
+<!--/soon-->
+        </div>
+        <p class="muted">PowerShell prints capital letters and this page shows small ones: only the letters and digits have to match, not their case.</p>
+        <p class="muted">In PowerShell, in the folder you saved it to, run this (click it once to select all of it) and compare the result with the line above:</p>
+        <div class="code-block">
+          <pre>Get-FileHash .\{{INSTALLER}} -Algorithm SHA256</pre>
+        </div>
+        <p class="stop-sign" role="note"><strong>If it doesn't match, stop: don't run it.</strong></p>
+      </section>
+
+      <section class="stop terminus" aria-labelledby="d4">
+        <span class="marker" aria-hidden="true"></span>
+        <h2 id="d4">Then run the installer</h2>
+        <p class="stop-lead">The first-run guide takes you from the warning to your first transcript: paste a link or drop a video file on your laptop. The phone is optional, for later.</p>
+        <div class="hero-actions"><a class="btn btn-ghost" href="/guide/">Open the first-run guide <span class="arrow" aria-hidden="true">&rarr;</span></a></div>
+      </section>
+
+    </div>
+  </div>
+
+  <section class="section" aria-labelledby="yours">
+    <div class="wrap">
+      <h2 id="yours">What happens to your transcripts</h2>
+      <p class="section-intro">The program can be installed, upgraded and removed, while your transcripts folder carries on along its own line.</p>
+      <div class="tracks" aria-hidden="true">
+        <div class="track track-app"><span class="track-name">The program</span></div>
+        <span class="track-dot dot-a"></span>
+        <span class="track-dot dot-b"></span>
+        <span class="track-end"></span>
+        <div class="track track-yours"><span class="track-name">Your transcripts folder</span></div>
+      </div>
+      <div class="lifecycle">
+        <div>
+          <h3>Install</h3>
+          <p>Nothing of yours is touched; you pick a folder at first setup.</p>
+        </div>
+        <div>
+          <h3>Upgrade</h3>
+          <p>Your settings, the line of waiting videos, the phone key, the speech engine and your transcripts all stay.</p>
+        </div>
+        <div>
+          <h3>Uninstall</h3>
+          <p>Removes the program, its working folder's own files and the phone key, but <b>never your transcripts folder</b>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-tight" aria-labelledby="more">
+    <div class="wrap">
+      <h2 id="more" class="h-small">More about this release</h2>
+      <ul class="link-row">
+        <li><a href="{{NOTES_URL}}">Release notes</a></li>
+        <li><a href="https://github.com/sumguywhowantstobuild/transcript-shelf/releases">Older versions</a></li>
+        <li><a href="https://github.com/sumguywhowantstobuild/transcript-shelf">Source code</a></li>
+        <li><a href="https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/SECURITY.md">SECURITY.md</a></li>
+        <li><a href="https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/LICENSE">Licence (MIT)</a></li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap foot-grid">
+    <ul class="foot-links">
+      <li><a href="{{NOTES_URL}}">Release notes</a></li>
+      <li><a href="https://github.com/sumguywhowantstobuild/transcript-shelf/releases">Older versions</a></li>
+      <li><a href="https://github.com/sumguywhowantstobuild/transcript-shelf">Source code</a></li>
+      <li><a href="https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/SECURITY.md">SECURITY.md</a></li>
+      <li><a href="https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/LICENSE">Licence (MIT)</a></li>
+    </ul>
+    <p class="foot-made">Made by Ariel Maningas &middot; <a href="https://github.com/sumguywhowantstobuild">GitHub</a></p>
+    <p class="foot-study">Windows only. For personal study of videos you're allowed to watch, keeping to each site's rules.</p>
+  </div>
+</footer>
+</body>
+</html>

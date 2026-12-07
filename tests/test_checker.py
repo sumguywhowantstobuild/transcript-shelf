@@ -17,10 +17,10 @@ import pytest
 import yaml
 
 import test_note
-from study_transcriber import checker, rules
-from study_transcriber.checker import FRONT_MATTER_MAX, check_file, check_note, main
-from study_transcriber.note import note_rel
-from study_transcriber.paragraphs import Paragraph
+from transcript_shelf import checker, rules
+from transcript_shelf.checker import FRONT_MATTER_MAX, check_file, check_note, main
+from transcript_shelf.note import note_rel
+from transcript_shelf.paragraphs import Paragraph
 
 TODAY = test_note.TODAY
 SRC = str(Path(checker.__file__).resolve().parent.parent)  # absolute, so a child started elsewhere finds this code
@@ -28,7 +28,7 @@ SRC = str(Path(checker.__file__).resolve().parent.parent)  # absolute, so a chil
 ESCAPE = "the note's path must stay inside the transcripts repo"
 SHAPE = "the note's path must be <platform>/<YYYY-MM-DD>-<name>.md"
 TAGS = "tags must be valid Obsidian tags (letters, digits, _, -, /, not all digits)"
-USAGE = "usage: python -m study_transcriber.checker [--root <transcripts repo>] <rel>"
+USAGE = "usage: python -m transcript_shelf.checker [--root <transcripts repo>] <rel>"
 NAME = "2026-10-29-how-to-x-7696244076152229151.md"
 REL = f"tiktok/{NAME}"
 
@@ -592,10 +592,10 @@ def run_checker(*args, home: Path | None = None, **env):
     environment = {key: value for key, value in os.environ.items() if key not in ("PYTHONIOENCODING", "PYTHONUTF8")}
     environment["PYTHONPATH"] = SRC
     if home is not None:
-        environment["STUDY_TRANSCRIBER_HOME"] = str(home)
+        environment["TRANSCRIPT_SHELF_HOME"] = str(home)
         environment["USERPROFILE"] = str(home)  # so no run ever reads the real transcripts folder
     environment.update(env)
-    done = subprocess.run([sys.executable, "-m", "study_transcriber.checker", *args], capture_output=True,
+    done = subprocess.run([sys.executable, "-m", "transcript_shelf.checker", *args], capture_output=True,
                           env=environment, cwd=home or Path.cwd(), timeout=60, stdin=subprocess.DEVNULL)
     # Windows ends printed lines with CRLF; the bytes are read as UTF-8 whatever the console would have used.
     return done.returncode, done.stdout.decode("utf-8").replace("\r\n", "\n"), done.stderr.decode("utf-8").replace("\r\n", "\n")

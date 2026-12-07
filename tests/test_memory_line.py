@@ -7,8 +7,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from study_transcriber.line import FiledNote, Item, MemoryLine
-from study_transcriber.linestore import LineStore
+from transcript_shelf.line import FiledNote, Item, MemoryLine
+from transcript_shelf.linestore import LineStore
 
 
 @pytest.fixture(params=["memory", "store"])

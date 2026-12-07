@@ -7,7 +7,7 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from study_transcriber.progress import obsidian_knows, obsidian_unknown_reply
+from transcript_shelf.progress import obsidian_knows, obsidian_unknown_reply
 
 FOLDER = Path(r"C:\Users\MU-person\Transcripts")
 

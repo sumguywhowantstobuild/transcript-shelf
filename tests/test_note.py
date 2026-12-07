@@ -9,13 +9,13 @@ from urllib.parse import unquote
 import pytest
 import yaml
 
-from study_transcriber import rules
-from study_transcriber.checker import check_note
-from study_transcriber.download import VideoInfo
-from study_transcriber.linkline import tags_from_text
-from study_transcriber.note import escape_body, note_rel, render_note, render_post_note, safe_url, slug, yaml_text
-from study_transcriber.paragraphs import Paragraph
-from study_transcriber.xpost import XPost, post_title
+from transcript_shelf import rules
+from transcript_shelf.checker import check_note
+from transcript_shelf.download import VideoInfo
+from transcript_shelf.linkline import tags_from_text
+from transcript_shelf.note import escape_body, note_rel, render_note, render_post_note, safe_url, slug, yaml_text
+from transcript_shelf.paragraphs import Paragraph
+from transcript_shelf.xpost import XPost, post_title
 
 TODAY = date(2026, 10, 29)
 HOSTILE = "![p](https://e.invalid/p.png) [l](https://x) <img src=x> # h | t `c` %%hidden%% $x$"

@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import cleanup
-from study_transcriber.cleanup import is_run_folder_name, remove_run, sweep
-from study_transcriber.line import FAILED, IN_PROGRESS, WAITING, FiledNote
-from study_transcriber.linestore import DONE, LineStore
+from transcript_shelf import cleanup
+from transcript_shelf.cleanup import is_run_folder_name, remove_run, sweep
+from transcript_shelf.line import FAILED, IN_PROGRESS, WAITING, FiledNote
+from transcript_shelf.linestore import DONE, LineStore
 
 WINDOWS = sys.platform == "win32"
 DAY = 24 * 60 * 60
@@ -294,7 +294,7 @@ def test_a_junction_named_as_a_run_folder_goes_and_one_named_otherwise_stays(hom
 def test_the_names_the_tool_makes_are_the_names_the_sweep_removes(home):
     """The sweep's name check and the places that make run folders cannot drift apart: a name ``_new_run_dir`` makes (also
     the second and later in one second) and the setup clip's name must both pass it."""
-    from study_transcriber import worker
+    from transcript_shelf import worker
 
     made = [worker._new_run_dir(home, 12).name for _ in range(3)]
     assert len(set(made)) == 3 and all(is_run_folder_name(name) for name in made), made

@@ -1,8 +1,8 @@
-"""The uninstall's clean-up (Task 19, half A): ``uninstall.cleanup``, ``uninstall.main`` and ``transcriber --cleanup``.
+"""The uninstall's clean-up (Task 19, half A): ``uninstall.cleanup``, ``uninstall.main`` and ``tshelf --cleanup``.
 
 Safety: nothing here may reach the real working folder, settings, engine or laptop key. Every folder is made under pytest's
-``tmp_path``, the autouse fixture below points ``STUDY_TRANSCRIBER_HOME`` and ``%TEMP%`` at it for every test (so even a
-call to ``main`` with no folder given cannot find ``%LOCALAPPDATA%\\study-transcriber``), the laptop key is the per-test
+``tmp_path``, the autouse fixture below points ``TRANSCRIPT_SHELF_HOME`` and ``%TEMP%`` at it for every test (so even a
+call to ``main`` with no folder given cannot find ``%LOCALAPPDATA%\\transcript-shelf``), the laptop key is the per-test
 target ``tests/conftest.py`` swaps in (kept in memory), and the message box is always replaced (never shown).
 """
 
@@ -16,22 +16,46 @@ from pathlib import Path
 import pytest
 from test_cleanup import make_junction
 
-from study_transcriber import cli, commit, credential, lock, uninstall
-from study_transcriber.captions_store import CAPTIONS_DIR
-from study_transcriber.engine_setup import MANIFEST, OWNED_MARKER
-from study_transcriber.settings import Settings, SettingsError
+from transcript_shelf import cli, commit, credential, lock, uninstall
+from transcript_shelf.captions_store import CAPTIONS_DIR
+from transcript_shelf.engine_setup import MANIFEST, OWNED_MARKER
+from transcript_shelf.settings import Settings, SettingsError
 
 WINDOWS = sys.platform == "win32"
 
 
 @pytest.fixture(autouse=True)
 def never_the_real_folder(tmp_path, monkeypatch):
-    """Whatever a test does, ``%LOCALAPPDATA%\\study-transcriber`` and the real ``%TEMP%`` are out of its reach."""
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(tmp_path / "home"))
+    """Whatever a test does, the real working folder (under ``%LOCALAPPDATA%``) and the real ``%TEMP%`` are out of its reach:
+    the home override, ``LOCALAPPDATA`` and ``USERPROFILE`` all point into ``tmp_path`` (a regression that ignores the override
+    finds only a made-up folder), and an override an older build read is cleared. A sentinel in a made-up old working folder
+    under that ``LOCALAPPDATA`` must still be there when the test ends."""
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("STUDY_TRANSCRIBER_HOME", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local-app-data"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
+    sentinel = tmp_path / "local-app-data" / "study-transcriber" / "settings.env"
+    sentinel.parent.mkdir(parents=True)
+    sentinel.write_text("MU-sentinel\n", encoding="utf-8")
     (tmp_path / "temp").mkdir()
     monkeypatch.setenv("TEMP", str(tmp_path / "temp"))
     monkeypatch.setenv("TMP", str(tmp_path / "temp"))
     assert credential.target() != credential.PRODUCTION_TARGET  # the key is the per-test one (conftest)
+    yield
+    assert sentinel.read_text(encoding="utf-8") == "MU-sentinel\n"
+
+
+def test_every_default_the_cleanup_could_fall_back_to_is_inside_the_test_folder(tmp_path, monkeypatch):
+    """Review finding 1: with the home override ignored or deleted, the folder the clean-up would resolve, the profile and the
+    old-named home are all inside ``tmp_path`` (never the account running pytest)."""
+    from transcript_shelf import settings
+
+    for name in ("LOCALAPPDATA", "USERPROFILE", "TRANSCRIPT_SHELF_HOME", "TEMP"):
+        assert Path(os.environ[name]).is_relative_to(tmp_path), name
+    assert "STUDY_TRANSCRIBER_HOME" not in os.environ
+    monkeypatch.delenv("TRANSCRIPT_SHELF_HOME")
+    assert settings.home_dir(os.environ) == tmp_path / "local-app-data" / "transcript-shelf"
+    assert Path.home() == tmp_path / "profile"
 
 
 @pytest.fixture(autouse=True)
@@ -332,7 +356,7 @@ def test_a_plain_file_named_like_a_run_folder_is_kept(home):
                                   "setup-clip-0123456789abc", "١-20261119-100000", "notes", "runs", "MU-run-1"])
 def test_the_uninstall_deletes_a_run_folder_exactly_when_the_sweep_would_recognise_it(home, name):
     """One test of the shape, ``cleanup.is_run_folder_name``: the uninstall asks it, it keeps no copy."""
-    from study_transcriber.cleanup import is_run_folder_name
+    from transcript_shelf.cleanup import is_run_folder_name
 
     folder = write(home / "runs" / name / "audio.mp3").parent
     report = run_cleanup(home)
@@ -446,7 +470,7 @@ def leftover_names() -> list[str]:
     calls them): the settings, lock mark, conversion record and yt-dlp downloads in the working folder."""
     import secrets
 
-    from study_transcriber import setup_steps
+    from transcript_shelf import setup_steps
 
     return [f".settings.env.{os.getpid()}.{secrets.token_hex(6)}.tmp",
             f".{lock.COMMAND_MARK}.{secrets.token_hex(6)}.tmp",
@@ -456,7 +480,7 @@ def leftover_names() -> list[str]:
 
 
 def test_cleanup_removes_the_tools_own_records(home, boxes):
-    from study_transcriber import setup_steps
+    from transcript_shelf import setup_steps
 
     names = ["engine-setup-pip.log", "engine-setup-self-check.log", setup_steps.CONVERSION_RECORD]
     near = ["engine-setup-pip.log.old", "engine-setup.log", "library-conversion.json.bak", "engine-setup-pip.txt"]
@@ -516,8 +540,8 @@ def test_the_download_copy_beside_another_ytdlp_path_and_unknown_names_stay(home
 def test_a_damaged_line_moved_aside_goes_with_its_companions_and_is_not_called_unknown(home, boxes):
     """End-of-plan review (reviewer 2, finding 3): ``line.db.damaged-<stamp>`` and its ``-wal`` and ``-shm`` are made by the
     tool itself (``linestore._move_aside``, which is what writes the files here) and hold the person's links, titles and
-    tags. They go, by their exact name, and are never listed in the box as "not made by Transcriber"."""
-    from study_transcriber.linestore import _move_aside
+    tags. They go, by their exact name, and are never listed in the box as "not made by Transcript Shelf"."""
+    from transcript_shelf.linestore import _move_aside
 
     write(home / "line.db", "damaged")
     write(home / "line.db-wal", "journal")
@@ -578,7 +602,7 @@ def test_caption_temporary_files_in_an_unmarked_folder_stay(home):
 def test_a_normal_uninstall_with_the_tools_own_leftovers_shows_no_box(home, boxes):
     import secrets
 
-    from study_transcriber import setup_steps
+    from transcript_shelf import setup_steps
 
     tool_files(home)
     for name in (*leftover_names(), "engine-setup-pip.log", "engine-setup-self-check.log", setup_steps.CONVERSION_RECORD):
@@ -716,9 +740,9 @@ def test_a_running_tool_asks_to_retry_and_cancel_leaves_everything_with_the_way_
     asked = retries.texts[0]
     assert "Retry" in asked and str(home) in asked
     assert "if one was saved" in asked  # never says a key is stored: a person who never set the phone up has none
-    assert "install Transcriber again and uninstall it" in asked  # the program files go next: say how to finish later
+    assert "install Transcript Shelf again and uninstall it" in asked  # the program files go next: say how to finish later
     note = report_file(tmp_path).read_text(encoding="utf-8")
-    assert "stopped before changing anything" in note and "install Transcriber again and uninstall it" in note
+    assert "stopped before changing anything" in note and "install Transcript Shelf again and uninstall it" in note
 
 
 def test_retry_after_the_tool_stops_runs_the_cleanup(home, tmp_path, boxes, retries, canary, monkeypatch):
@@ -731,7 +755,7 @@ def test_retry_after_the_tool_stops_runs_the_cleanup(home, tmp_path, boxes, retr
         if held:
             held.pop().release()
 
-    def fake(text):  # the person closes Transcriber, then chooses Retry
+    def fake(text):  # the person closes Transcript Shelf, then chooses Retry
         retries.texts.append(text)
         let_go()
         return retries.answers.pop(0)
@@ -916,7 +940,7 @@ def test_nothing_raises_out_of_cleanup(home, monkeypatch):
 # ---- main --------------------------------------------------------------------------------------------------------------
 
 def report_file(tmp_path: Path) -> Path:
-    return tmp_path / "temp" / "transcriber-uninstall.txt"
+    return tmp_path / "temp" / "transcript-shelf-uninstall.txt"
 
 
 def test_main_cleans_the_working_folder_and_writes_the_report_without_a_box_when_nothing_was_left(home, tmp_path, boxes, canary):
@@ -968,17 +992,17 @@ def test_main_with_settings_that_cannot_be_read_still_cleans_the_default_places_
 def test_main_uses_the_working_folder_the_environment_names(tmp_path, boxes, monkeypatch):
     other = tmp_path / "another-home"
     write(other / "settings.env")
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(other))
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(other))
     assert uninstall.main([]) == 0
     assert not other.exists()
 
 
 def test_main_without_the_override_asks_for_the_local_app_data_folder(tmp_path, boxes, monkeypatch):
-    monkeypatch.delenv("STUDY_TRANSCRIBER_HOME")
+    monkeypatch.delenv("TRANSCRIPT_SHELF_HOME")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
-    write(tmp_path / "appdata" / "study-transcriber" / "settings.env")
+    write(tmp_path / "appdata" / "transcript-shelf" / "settings.env")
     assert uninstall.main([]) == 0
-    assert not (tmp_path / "appdata" / "study-transcriber").exists() and (tmp_path / "appdata").exists()
+    assert not (tmp_path / "appdata" / "transcript-shelf").exists() and (tmp_path / "appdata").exists()
 
 
 def test_main_returns_1_when_the_cleanup_could_not_run(home, tmp_path, boxes, monkeypatch):
@@ -1100,7 +1124,7 @@ def every_delete_refused(monkeypatch):
 
 def test_the_command_no_longer_cleans_up_and_says_where_to_uninstall(monkeypatch, capsys):
     """End-of-plan review, F6: a terminal call must never delete the key, the settings, the line and the engine. The
-    uninstaller's own call is ``TranscriberApp.exe --cleanup`` (its own route, tested in test_packaging.py)."""
+    uninstaller's own call is ``TranscriptShelf.exe --cleanup`` (its own route, tested in test_packaging.py)."""
     with every_delete_refused(monkeypatch) as reached:
         assert cli.main(["--cleanup"]) == cli.EXIT_BAD_INPUT
     captured = capsys.readouterr()
@@ -1122,7 +1146,7 @@ def test_cleanup_in_any_spelling_is_refused_and_deletes_nothing(argv, monkeypatc
 
 
 def test_the_command_reads_cleanup_from_the_process_arguments_when_none_are_given(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "argv", ["transcriber", "--cleanup"])
+    monkeypatch.setattr(sys, "argv", ["tshelf", "--cleanup"])
     with every_delete_refused(monkeypatch) as reached:
         assert cli.main() == cli.EXIT_BAD_INPUT
     assert reached == []

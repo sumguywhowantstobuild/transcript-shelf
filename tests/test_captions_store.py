@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import captions_store, engine_setup
-from study_transcriber.captions_store import CAPTIONS_DIR, OWNED_MARKER, caption_file, keep_captions
+from transcript_shelf import captions_store, engine_setup
+from transcript_shelf.captions_store import CAPTIONS_DIR, OWNED_MARKER, caption_file, keep_captions
 
 SRT = "1\n00:00:00,000 --> 00:00:04,000\nHello and welcome.\n\n2\n00:00:04,000 --> 00:00:09,500\nToday we build.\n"
 OTHER = "1\n00:00:00,000 --> 00:00:02,000\nA different video.\n"

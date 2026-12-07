@@ -15,21 +15,22 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QMessageBox
 
-from study_transcriber import app
-from study_transcriber.commit import BackupState
-from study_transcriber.linestore import open_line
-from study_transcriber.notices import LastOpen, Recheck
-from study_transcriber.progress import Reply, add_reply
-from study_transcriber.startup import StartupReport
+from transcript_shelf import app, mark
+from transcript_shelf.commit import BackupState
+from transcript_shelf.linestore import open_line
+from transcript_shelf.notices import LastOpen, Recheck
+from transcript_shelf.progress import Reply, add_reply
+from transcript_shelf.startup import StartupReport
 
 HELPERS = Path(__file__).parent / "helpers"
 HOLD_LOCK = HELPERS / "hold_lock.py"
 FAKE_FIRST_COPY = HELPERS / "fake_first_copy.py"
 ASK_SHOW = HELPERS / "ask_show.py"
-NOT_ANSWERING = "Transcriber is already running but isn't answering."
-NOT_ANSWERING_MORE = ("Wait a minute and open it again. If it still doesn't answer, end Transcriber in Task Manager; "
+NOT_ANSWERING = "Transcript Shelf is already running but isn't answering."
+NOT_ANSWERING_MORE = ("Wait a minute and open it again. If it still doesn't answer, end Transcript Shelf in Task Manager; "
                       "the line is kept and carries on when you open it.")
 
 
@@ -95,8 +96,8 @@ def start(qapp, tmp_path, monkeypatch):
     (it would block the run) and the worker."""
     seen = Recorder()
     FakeWindow.instances = []
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(tmp_path))
-    monkeypatch.setattr(app, "server_name", lambda: f"study-transcriber-test-{uuid.uuid4().hex}"[:60])
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(tmp_path))
+    monkeypatch.setattr(app, "server_name", lambda: f"transcript-shelf-test-{uuid.uuid4().hex}"[:60])
     monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
     monkeypatch.setattr(app, "repo_problem", lambda settings: None)  # the real laptop's repo is not looked at
 
@@ -232,7 +233,7 @@ def test_a_return_before_the_event_loop_leaves_no_quit_timer_running(start, qapp
 
 def test_the_home_folder_is_made_before_the_lock_is_taken(start, qapp, monkeypatch, tmp_path):
     home = tmp_path / "new" / "home"
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(home))
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(home))
     seen = []
     monkeypatch.setattr(app, "acquire", lambda h: seen.append(h.is_dir()))  # returns None
     monkeypatch.setattr(app, "ask_first_to_show", lambda name: True)
@@ -248,9 +249,9 @@ def test_a_process_that_cannot_be_contained_says_so_and_does_not_open(start, qap
     monkeypatch.setattr(app, "acquire", lambda home: seen.append(home))
     assert run(qapp) == 1 and seen == [] and FakeWindow.instances == []
     (box,) = start.boxes
-    assert box["title"] == "Transcriber" and box["icon"] == QMessageBox.Icon.Critical
+    assert box["title"] == "Transcript Shelf" and box["icon"] == QMessageBox.Icon.Critical
     assert box["buttons"] == QMessageBox.StandardButton.Ok
-    assert "Transcriber could not set up the clean-up of the programs it starts, so it did not open." in box["text"]
+    assert "Transcript Shelf could not set up the clean-up of the programs it starts, so it did not open." in box["text"]
     assert "no job object" not in box["text"] + box["more"]  # the outside error text is not shown
 
 
@@ -258,12 +259,15 @@ def test_a_process_that_cannot_be_contained_says_so_and_does_not_open(start, qap
 
 
 def test_second_launch_sends_show_and_exits(start, qapp, monkeypatch, tmp_path):
-    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     monkeypatch.setattr(app, "server_name", lambda: name)
     first = spawn(FAKE_FIRST_COPY, tmp_path, name)
+    qapp.setWindowIcon(QIcon())  # what main_window sets, from nothing
     try:
         assert read_line(first).strip() == "ready"
         assert app.main_window([]) == 0  # no event loop was started: it returned by itself
+        # The mark's tile is every window's icon (title bar, taskbar button), set before anything is shown.
+        assert sorted(s.width() for s in qapp.windowIcon().availableSizes()) == list(mark.ICON_SIZES)
         assert read_line(first).strip() == "show"  # the first copy was told once
     finally:
         printed = stop(first)
@@ -277,27 +281,27 @@ def test_no_answer_shows_error_box(start, qapp, holder):
     assert app.main_window([]) == 1
     assert FakeWindow.instances == [] and start.ctx is None
     (box,) = start.boxes
-    assert box["title"] == "Transcriber" and box["icon"] == QMessageBox.Icon.Critical
+    assert box["title"] == "Transcript Shelf" and box["icon"] == QMessageBox.Icon.Critical
     assert box["buttons"] == QMessageBox.StandardButton.Ok  # OK only: it stays until OK
     assert box["format"] == Qt.TextFormat.RichText and box["text"] == f"<b>{NOT_ANSWERING}</b>"
     assert box["more"] == NOT_ANSWERING_MORE
 
 
-COMMAND_FILING = "A transcriber command is filing links right now. Open Transcriber again when it has finished."
+COMMAND_FILING = "A tshelf command is filing links right now. Open Transcript Shelf again when it has finished."
 
 
 def test_a_window_opened_while_a_command_holds_the_lock_says_so_and_never_asks_the_pipe(start, qapp, monkeypatch, tmp_path,
                                                                                          holder):
     """Task 17 review finding 11: the command has no ``show`` listener, so asking would end in "isn't answering" and advice
-    to end Transcriber in Task Manager, which would stop a healthy run."""
-    from study_transcriber import lock
+    to end Transcript Shelf in Task Manager, which would stop a healthy run."""
+    from transcript_shelf import lock
 
     lock.mark_command(tmp_path)
     monkeypatch.setattr(app, "ask_first_to_show", lambda name: pytest.fail("a command does not answer the pipe"))
     assert app.main_window([]) == 1
     assert FakeWindow.instances == [] and start.ctx is None
     (box,) = start.boxes
-    assert box["title"] == "Transcriber" and box["icon"] == QMessageBox.Icon.Critical
+    assert box["title"] == "Transcript Shelf" and box["icon"] == QMessageBox.Icon.Critical
     assert box["buttons"] == QMessageBox.StandardButton.Ok and box["format"] == Qt.TextFormat.RichText
     assert box["text"] == f"<b>{COMMAND_FILING}</b>" and box["more"] == ""
     assert "Task Manager" not in box["text"] + box["more"]
@@ -310,7 +314,7 @@ def test_a_window_still_asks_the_pipe_when_the_lock_is_held_and_no_command_marke
 
 
 def test_a_command_mark_left_by_a_run_that_died_is_cleared_when_the_window_takes_the_lock(start, qapp, tmp_path):
-    from study_transcriber import lock
+    from transcript_shelf import lock
 
     lock.mark_command(tmp_path)
     assert run(qapp) == 0 and FakeWindow.instances
@@ -326,7 +330,7 @@ def test_the_ask_is_made_with_this_users_pipe_name(start, qapp, monkeypatch, hol
 
 
 def test_the_first_copy_brings_its_window_forward_when_a_second_one_asks(start, qapp, monkeypatch, timers):
-    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     monkeypatch.setattr(app, "server_name", lambda: name)
     asker = {}
 
@@ -365,7 +369,7 @@ def test_the_worker_is_started_with_settings_tools_line_and_ways_to_report(start
 
 
 def test_the_worker_reports_through_the_box_the_window_reads(start, qapp):
-    from study_transcriber.progress import Progress
+    from transcript_shelf.progress import Progress
 
     assert run(qapp) == 0 and start.worker_started.wait(2) is True
     box, ctx = start.window.box, start.ctx
@@ -389,7 +393,7 @@ def test_the_worker_reports_through_the_box_the_window_reads(start, qapp):
 
 
 def test_the_worker_hands_the_hand_changes_and_the_deleted_lists_state_to_the_box(start, qapp):
-    from study_transcriber.commit import HandChanges
+    from transcript_shelf.commit import HandChanges
 
     assert run(qapp) == 0 and start.worker_started.wait(2) is True
     box, ctx = start.window.box, start.ctx
@@ -534,7 +538,7 @@ def test_a_damaged_line_and_an_interrupted_link_are_info_notices_before_the_rest
 
 # -- Task 7: a line from a newer version, and what the window is given ------------------------------------
 
-NEWER_LINE = "This line was saved by a newer Transcriber, so it was not opened."
+NEWER_LINE = "This line was saved by a newer Transcript Shelf, so it was not opened."
 NEWER_LINE_MORE = "Install the newer version, or move line.db out of the working folder to start with an empty line."
 
 
@@ -556,7 +560,7 @@ def test_a_line_from_a_newer_version_says_so_in_a_box_and_does_not_open(start, q
     before = make_newer_line(tmp_path)
     assert run(qapp) == 1
     (box,) = start.boxes
-    assert box["title"] == "Transcriber" and box["icon"] == QMessageBox.Icon.Critical
+    assert box["title"] == "Transcript Shelf" and box["icon"] == QMessageBox.Icon.Critical
     assert box["buttons"] == QMessageBox.StandardButton.Ok and box["format"] == Qt.TextFormat.RichText
     assert box["text"] == f"<b>{NEWER_LINE}</b>" and box["more"] == NEWER_LINE_MORE
     assert FakeWindow.instances == [] and start.worker_started.wait(0.3) is False  # no window, no worker
@@ -565,11 +569,11 @@ def test_a_line_from_a_newer_version_says_so_in_a_box_and_does_not_open(start, q
 
 
 def test_a_line_from_a_newer_version_leaves_the_lock_and_the_pipe_free(start, qapp, monkeypatch, tmp_path):
-    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     monkeypatch.setattr(app, "server_name", lambda: name)
     make_newer_line(tmp_path)
     assert run(qapp) == 1
-    from study_transcriber.lock import acquire
+    from transcript_shelf.lock import acquire
 
     again = acquire(tmp_path)
     assert again is not None  # a new copy can start (and say the same thing)
@@ -593,7 +597,7 @@ def test_the_window_is_given_the_working_folder_the_repo_and_the_tag_completions
 
 
 def test_the_window_is_given_the_phone_inbox_checks_over_the_settings_in_force(start, qapp, tmp_path):
-    from study_transcriber.inbox import InboxChecks
+    from transcript_shelf.inbox import InboxChecks
 
     (tmp_path / "settings.env").write_text("INBOX_REPO=someone/inbox\nKEYS_EXPIRE_ON=2027-01-31\n", encoding="utf-8")
     assert run(qapp) == 0
@@ -610,7 +614,7 @@ def test_the_phone_checks_are_over_the_line_the_window_has(start, qapp):
 
 
 def test_a_save_of_the_inbox_or_the_key_date_reaches_the_next_check(tmp_path):
-    from study_transcriber.progress import ProgressBox
+    from transcript_shelf.progress import ProgressBox
 
     checks = app._Checks(tmp_path, None, ProgressBox(), [])
     checks.apply_saved({"INBOX_REPO": "o/i"})  # no settings read yet (a problem holds the start): nothing to change, no error
@@ -627,7 +631,7 @@ def test_a_save_of_the_inbox_or_the_key_date_reaches_the_next_check(tmp_path):
 
 
 def test_the_gear_gets_a_settings_screen_made_from_the_file_as_it_is_each_time(start, qapp, tmp_path):
-    from study_transcriber.settings_screen import SettingsScreen
+    from transcript_shelf.settings_screen import SettingsScreen
 
     assert run(qapp) == 0
     make = start.window.kwargs["settings_screen"]
@@ -643,8 +647,8 @@ def test_the_gear_gets_a_settings_screen_made_from_the_file_as_it_is_each_time(s
 
 
 def test_saved_words_and_backup_address_reach_the_running_worker(tmp_path):
-    from study_transcriber.progress import ProgressBox
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.progress import ProgressBox
+    from transcript_shelf.settings import LiveSettings
 
     box = ProgressBox()
     checks = app._Checks(tmp_path, None, box, [])
@@ -664,7 +668,7 @@ def test_saved_words_and_backup_address_reach_the_running_worker(tmp_path):
 
 def test_the_started_worker_follows_what_settings_saves(tmp_path, monkeypatch):
     """The worker's context is given the live settings the screen's Save updates."""
-    from study_transcriber.progress import ProgressBox
+    from transcript_shelf.progress import ProgressBox
 
     started = []
     from types import SimpleNamespace
@@ -699,10 +703,10 @@ def test_without_usable_settings_the_window_has_no_repo_and_no_tags(start, qapp,
 
 
 def test_the_lock_and_the_pipe_are_let_go_when_the_window_closes(start, qapp, monkeypatch, tmp_path):
-    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     monkeypatch.setattr(app, "server_name", lambda: name)
     assert run(qapp) == 0
-    from study_transcriber.lock import acquire
+    from transcript_shelf.lock import acquire
 
     again = acquire(tmp_path)
     assert again is not None  # a new copy can start
@@ -745,7 +749,7 @@ def test_the_lock_is_let_go_even_when_the_window_cannot_be_built(start, qapp, mo
     monkeypatch.setattr(app, "MainWindow", Broken)
     with pytest.raises(RuntimeError):
         run(qapp)
-    from study_transcriber.lock import acquire
+    from transcript_shelf.lock import acquire
 
     again = acquire(tmp_path)
     assert again is not None
@@ -753,7 +757,7 @@ def test_the_lock_is_let_go_even_when_the_window_cannot_be_built(start, qapp, mo
 
 
 def test_the_pipe_is_listened_on_while_the_window_runs(start, qapp, monkeypatch, timers):
-    name = f"study-transcriber-test-{uuid.uuid4().hex}"
+    name = f"transcript-shelf-test-{uuid.uuid4().hex}"
     monkeypatch.setattr(app, "server_name", lambda: name)
     from PySide6.QtNetwork import QLocalSocket
 
@@ -791,87 +795,87 @@ def test_a_pipe_that_cannot_be_taken_does_not_stop_the_window(start, qapp, monke
 def test_main_runs_the_window_with_the_arguments_after_the_program_name(monkeypatch):
     seen = []
     monkeypatch.setattr(app, "main_window", lambda argv: seen.append(argv) or 7)
-    monkeypatch.setattr(sys, "argv", ["study_transcriber", "--one", "two"])
+    monkeypatch.setattr(sys, "argv", ["transcript_shelf", "--one", "two"])
     with pytest.raises(SystemExit) as ended:
-        runpy.run_module("study_transcriber", run_name="__main__")
+        runpy.run_module("transcript_shelf", run_name="__main__")
     assert ended.value.code == 7 and seen == [["--one", "two"]]
 
 
 @pytest.mark.parametrize("command", ["add", "run", "check"])
 def test_the_command_words_reach_the_command_and_open_no_window(monkeypatch, command):
-    from study_transcriber import cli
+    from transcript_shelf import cli
 
     seen, windows = [], []
     monkeypatch.setattr(cli, "main", lambda argv: seen.append(argv) or 5)
     monkeypatch.setattr(app, "main_window", lambda argv: windows.append(argv) or 0)
-    monkeypatch.setattr(sys, "argv", ["study_transcriber", command, "--", "-x", "https://a.example/v"])
+    monkeypatch.setattr(sys, "argv", ["transcript_shelf", command, "--", "-x", "https://a.example/v"])
     with pytest.raises(SystemExit) as ended:
-        runpy.run_module("study_transcriber", run_name="__main__")
+        runpy.run_module("transcript_shelf", run_name="__main__")
     assert ended.value.code == 5 and seen == [[command, "--", "-x", "https://a.example/v"]] and windows == []
 
 
 @pytest.mark.parametrize("flag", ["-h", "--help"])
 def test_a_help_flag_as_the_first_word_reaches_the_commands_help_and_opens_no_window(monkeypatch, flag):
-    from study_transcriber import cli
+    from transcript_shelf import cli
 
     seen, windows = [], []
     monkeypatch.setattr(cli, "main", lambda argv: seen.append(argv) or 0)
     monkeypatch.setattr(app, "main_window", lambda argv: windows.append(argv) or 7)
-    monkeypatch.setattr(sys, "argv", ["study_transcriber", flag])
+    monkeypatch.setattr(sys, "argv", ["transcript_shelf", flag])
     with pytest.raises(SystemExit) as ended:
-        runpy.run_module("study_transcriber", run_name="__main__")
+        runpy.run_module("transcript_shelf", run_name="__main__")
     assert ended.value.code == 0 and seen == [[flag]] and windows == []
 
 
 @pytest.mark.parametrize("argv", [["x", "--help"], ["-hh"], ["--helpme"], ["--Help"], ["-H"], ["--", "-h"]])
 def test_only_the_exact_help_flag_as_the_first_word_is_the_commands_help(monkeypatch, argv):
-    from study_transcriber import cli
+    from transcript_shelf import cli
 
     seen, windows = [], []
     monkeypatch.setattr(cli, "main", lambda args: seen.append(args) or 0)
     monkeypatch.setattr(app, "main_window", lambda args: windows.append(args) or 7)
-    monkeypatch.setattr(sys, "argv", ["study_transcriber", *argv])
+    monkeypatch.setattr(sys, "argv", ["transcript_shelf", *argv])
     with pytest.raises(SystemExit) as ended:
-        runpy.run_module("study_transcriber", run_name="__main__")
+        runpy.run_module("transcript_shelf", run_name="__main__")
     assert ended.value.code == 7 and seen == [] and windows == [argv]  # anything else unknown keeps opening the window
 
 
 @pytest.mark.parametrize("flag", ["-h", "--help"])
 def test_python_dash_m_with_a_help_flag_prints_the_usage_and_loads_no_qt_widgets(flag):
     code = ("import runpy, sys\n"
-            f"sys.argv = ['study_transcriber', '{flag}']\n"
+            f"sys.argv = ['transcript_shelf', '{flag}']\n"
             "try:\n"
-            "    runpy.run_module('study_transcriber', run_name='__main__')\n"
+            "    runpy.run_module('transcript_shelf', run_name='__main__')\n"
             "except SystemExit as ended:\n"
-            "    print('CODE', ended.code, 'QtWidgets' in ' '.join(sys.modules), 'study_transcriber.app' in sys.modules,\n"
+            "    print('CODE', ended.code, 'QtWidgets' in ' '.join(sys.modules), 'transcript_shelf.app' in sys.modules,\n"
             "          file=sys.stderr)\n")
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                             timeout=60)  # a window that opened would run until this stops it
     assert result.returncode == 0, result.stderr
-    assert result.stdout.startswith("usage: transcriber") and "add" in result.stdout and "check" in result.stdout
+    assert result.stdout.startswith("usage: tshelf") and "add" in result.stdout and "check" in result.stdout
     assert result.stderr.split() == ["CODE", "0", "False", "False"]
 
 
 @pytest.mark.parametrize("argv", [[], ["addx"], ["--add"], ["Add"], ["https://a.example/v"], ["--", "add"]])
 def test_anything_but_the_exact_command_words_still_opens_the_window(monkeypatch, argv):
-    from study_transcriber import cli
+    from transcript_shelf import cli
 
     seen, windows = [], []
     monkeypatch.setattr(cli, "main", lambda argv: seen.append(argv) or 5)
     monkeypatch.setattr(app, "main_window", lambda args: windows.append(args) or 7)
-    monkeypatch.setattr(sys, "argv", ["study_transcriber", *argv])
+    monkeypatch.setattr(sys, "argv", ["transcript_shelf", *argv])
     with pytest.raises(SystemExit) as ended:
-        runpy.run_module("study_transcriber", run_name="__main__")
+        runpy.run_module("transcript_shelf", run_name="__main__")
     assert ended.value.code == 7 and windows == [argv] and seen == []
 
 
 def test_the_open_outside_flag_runs_the_helper_before_the_app_or_qt_is_imported():
     code = ("import runpy, sys\n"
-            "sys.argv = ['study_transcriber', '--open-outside', '--', 'file:///C:/Windows/notepad.exe']\n"
+            "sys.argv = ['transcript_shelf', '--open-outside', '--', 'file:///C:/Windows/notepad.exe']\n"
             "try:\n"
-            "    runpy.run_module('study_transcriber', run_name='__main__')\n"
+            "    runpy.run_module('transcript_shelf', run_name='__main__')\n"
             "except SystemExit as ended:\n"
-            "    print(ended.code, 'PySide6' in sys.modules, 'study_transcriber.app' in sys.modules)\n")
+            "    print(ended.code, 'PySide6' in sys.modules, 'transcript_shelf.app' in sys.modules)\n")
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                             timeout=60)
     assert result.returncode == 0, result.stderr
@@ -927,7 +931,7 @@ def real_window_guard(qapp):
 def test_the_real_window_opens_with_the_real_theme(qapp, tmp_path, monkeypatch, timers, real_window_guard):
     from PySide6.QtWidgets import QApplication
 
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(tmp_path))
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(tmp_path))
     # An explicit transcripts folder with one made-up note: the real window scans it for tag completions, and the
     # default would be the real repo on this laptop.
     transcripts = tmp_path / "test-transcripts"
@@ -939,7 +943,7 @@ def test_the_real_window_opens_with_the_real_theme(qapp, tmp_path, monkeypatch, 
     scanned: list[Path] = []
     real_tags = app.existing_tags
     monkeypatch.setattr(app, "existing_tags", lambda repo: scanned.append(repo) or real_tags(repo))
-    monkeypatch.setattr(app, "server_name", lambda: f"study-transcriber-test-{uuid.uuid4().hex}"[:60])
+    monkeypatch.setattr(app, "server_name", lambda: f"transcript-shelf-test-{uuid.uuid4().hex}"[:60])
     monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport([], []))
     monkeypatch.setattr(app, "repo_problem", lambda settings: None)
     monkeypatch.setattr(app, "worker_loop", lambda ctx, finished: None)
@@ -949,7 +953,7 @@ def test_the_real_window_opens_with_the_real_theme(qapp, tmp_path, monkeypatch, 
 
     def look():  # asks again until the window is on screen, however slow the start was
         titles[:] = [w.windowTitle() for w in QApplication.topLevelWidgets() if w.isVisible()]
-        if "Transcriber" in titles:
+        if "Transcript Shelf" in titles:
             qapp.quit()
         else:
             timers.after(50, look)
@@ -960,7 +964,7 @@ def test_the_real_window_opens_with_the_real_theme(qapp, tmp_path, monkeypatch, 
         assert app.main_window([]) == 0
     finally:
         timers.stop_all()
-    assert "Transcriber" in titles
+    assert "Transcript Shelf" in titles
     assert set(scanned) <= {transcripts}  # whatever the window scanned was the made-up folder, never another repo
 
 
@@ -983,7 +987,7 @@ class FakeTray:
 
 
 def test_the_tray_is_made_and_given_to_the_window_when_the_system_has_one(start, qapp, monkeypatch):
-    from study_transcriber.tray import Notifier
+    from transcript_shelf.tray import Notifier
 
     FakeTray.instances = []
     monkeypatch.setattr(app, "_tray_available", lambda: True)
@@ -1019,7 +1023,7 @@ def stop_the_saved_link(tmp_path, times: int, title: str = "A talk") -> None:
     saved.close()
 
 
-CARRYING = ('Carrying on: "A talk" was running when Transcriber stopped, so it starts again. If it stops again, it goes '
+CARRYING = ('Carrying on: "A talk" was running when Transcript Shelf stopped, so it starts again. If it stops again, it goes '
             "to Needs you.")
 
 
@@ -1077,7 +1081,7 @@ def test_old_run_folders_nobody_needs_are_swept_at_start(start, qapp, tmp_path):
 
 
 def test_the_sweep_runs_after_recover_and_before_the_worker_can_take_a_link(start, qapp, monkeypatch, tmp_path):
-    from study_transcriber.linestore import LineStore
+    from transcript_shelf.linestore import LineStore
 
     order, calls = [], []
     real_recover = LineStore.recover
@@ -1114,7 +1118,7 @@ def test_a_sweep_that_fails_never_stops_the_app_from_starting(start, qapp, monke
 
 
 def test_nothing_is_swept_when_the_line_cannot_say_what_to_keep(start, qapp, monkeypatch, tmp_path):
-    from study_transcriber.linestore import LineStore
+    from transcript_shelf.linestore import LineStore
 
     old = old_run_folder(tmp_path, "9-20261101-100000")
 
@@ -1162,7 +1166,7 @@ def test_invalid_values_reported_at_start_and_in_settings(start, qapp, tmp_path,
 
 
 def test_a_folder_mode_start_checks_the_folder_without_git(start, qapp, monkeypatch, tmp_path):
-    from study_transcriber import repo
+    from transcript_shelf import repo
 
     folder = tmp_path / "Transcripts"
     folder.mkdir()
@@ -1205,8 +1209,8 @@ def test_check_again_with_unreadable_settings_does_not_claim_a_mode(start, qapp,
 
 
 def test_a_folder_mode_save_of_the_backup_address_asks_the_worker_for_nothing(tmp_path):
-    from study_transcriber.progress import ProgressBox
-    from study_transcriber.settings import LiveSettings, Settings
+    from transcript_shelf.progress import ProgressBox
+    from transcript_shelf.settings import LiveSettings, Settings
 
     box = ProgressBox()
     checks = app._Checks(tmp_path, None, box, [])
@@ -1269,8 +1273,8 @@ def test_the_line_is_opened_with_the_folder_the_upgrade_stamps(start, qapp, tmp_
 # -- Task 22, half 2: the device, the gate, and the choice after a switch that was cut short --------------------------------
 
 def test_the_worker_and_the_window_share_one_gate_and_one_switcher(start, qapp):
-    from study_transcriber.gate import WorkerGate
-    from study_transcriber.switcher import DeviceSwitcher
+    from transcript_shelf.gate import WorkerGate
+    from transcript_shelf.switcher import DeviceSwitcher
 
     assert run(qapp) == 0 and start.worker_started.wait(2) is True
     ctx, window = start.ctx, start.window
@@ -1301,8 +1305,8 @@ def test_every_settings_screen_gets_the_windows_switcher(start, qapp, tmp_path):
 def test_a_switch_tells_the_running_worker_and_the_window_the_new_device(tmp_path):
     from dataclasses import replace
 
-    from study_transcriber.progress import ProgressBox
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.progress import ProgressBox
+    from transcript_shelf.settings import LiveSettings
 
     checks = app._Checks(tmp_path, None, ProgressBox(), [])
     checks.settings = app.load_settings(tmp_path, {"USERPROFILE": str(tmp_path)})
@@ -1320,8 +1324,8 @@ def test_a_switch_tells_the_running_worker_and_the_window_the_new_device(tmp_pat
 def test_the_started_worker_is_given_the_device_the_settings_name(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from study_transcriber.gate import WorkerGate
-    from study_transcriber.progress import ProgressBox
+    from transcript_shelf.gate import WorkerGate
+    from transcript_shelf.progress import ProgressBox
 
     started = []
     fake_thread = lambda target, args, daemon: SimpleNamespace(start=lambda: started.append(args[0]))  # noqa: E731
@@ -1350,8 +1354,8 @@ def crash_state(tmp_path):
 def engine_only_check(monkeypatch, check_result=0):
     """The start check, reduced to what is under test: the engine as its own check reads it for the settings' device. The
     engine's own self-check (run by "keep" before it discards the backup) is replaced by one answering ``check_result``."""
-    from study_transcriber import engine_setup
-    from study_transcriber.proc import Result
+    from transcript_shelf import engine_setup
+    from transcript_shelf.proc import Result
 
     monkeypatch.setattr(app, "_run_program", lambda *args, **kwargs: Result(check_result, "", ""))
     def check(settings, which):
@@ -1432,12 +1436,12 @@ def test_nothing_is_asked_when_no_switch_was_cut_short(start, qapp, tmp_path, mo
 def test_the_question_has_the_agreed_words_and_three_buttons(start, qapp):
     assert app._ask_switch_choice("cpu", "gpu") is None  # the recording box is never answered
     [box] = start.boxes
-    assert box["text"] == ("The speech engine was being switched to the processor when Transcriber closed. "
+    assert box["text"] == ("The speech engine was being switched to the processor when Transcript Shelf closed. "
                            "Keep the processor, or go back to the graphics card?")
     assert box["icon"] == QMessageBox.Icon.Question
     start.boxes.clear()
     app._ask_switch_choice("gpu", "cpu")
-    assert start.boxes[0]["text"] == ("The speech engine was being switched to the graphics card when Transcriber closed. "
+    assert start.boxes[0]["text"] == ("The speech engine was being switched to the graphics card when Transcript Shelf closed. "
                                       "Keep the graphics card, or go back to the processor?")
 
 
@@ -1595,9 +1599,9 @@ def test_settings_screens_are_given_the_gate_and_the_logic_half(start, qapp, tmp
 
 
 def test_a_conversion_to_a_library_reaches_the_worker_and_the_next_check(tmp_path, monkeypatch):
-    from study_transcriber.progress import ProgressBox
+    from transcript_shelf.progress import ProgressBox
 
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     calls: list = []
 
@@ -1626,7 +1630,7 @@ def test_a_conversion_to_a_library_reaches_the_worker_and_the_next_check(tmp_pat
 
 
 def test_the_started_worker_is_told_the_mode_it_was_started_in(tmp_path, monkeypatch):
-    from study_transcriber.progress import ProgressBox
+    from transcript_shelf.progress import ProgressBox
 
     seen: list[str] = []
 

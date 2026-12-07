@@ -8,7 +8,7 @@ Usage: python line_writer.py <path to line.db>
 import sys
 from pathlib import Path
 
-from study_transcriber.linestore import LineStore
+from transcript_shelf.linestore import LineStore
 
 
 def main(path: str) -> None:

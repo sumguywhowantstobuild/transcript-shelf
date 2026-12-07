@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import phone_screen
-from study_transcriber.settings import NAMES
+from transcript_shelf import phone_screen
+from transcript_shelf.settings import NAMES
 
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = Path(__file__).resolve().parent
@@ -17,7 +17,10 @@ TEST_NAME = re.compile(r"`(test_[A-Za-z0-9_]+)`")
 SETTING_LIKE = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 FENCE = re.compile(r"^\s*(```|~~~)")
-OTHER_ENVIRONMENT_NAMES: set[str] = set()  # names the docs may write that are not settings (none yet)
+# Names the docs may write that are not settings: the maintainer's private marker list, read only by scripts/check.py's
+# private check and tests/test_public_repo.py.
+# Not settings of the tool: the check script's marker list, and the site workflow's repository variables and secret (TESTING.md).
+OTHER_ENVIRONMENT_NAMES: set[str] = {"TRANSCRIPT_SHELF_PRIVATE_MARKERS", "SITE_DEPLOY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"}
 
 
 def real_test_names() -> set[str]:
@@ -185,15 +188,15 @@ def test_a_pinned_install_without_the_flag_is_caught():
 
 
 def test_the_guides_say_the_installer_also_refuses_while_a_run_is_working():
-    """End-of-plan review, F2: a running ``transcriber run`` holds the app's mutex like the window, so the installer refuses
+    """End-of-plan review, F2: a running ``tshelf run`` holds the app's mutex like the window, so the installer refuses
     underneath it too. SETUP.md and UPKEEP.md each say so where they say the installer refuses, and say a quick ``add``
     does not hold it."""
     for name in ("SETUP.md", "UPKEEP.md"):
         text = " ".join((ROOT / "docs" / name).read_text(encoding="utf-8").split())
         sentences = [s for s in re.split(r"(?<=\.)\s", text) if "installer refuses" in s]
         assert sentences, name
-        assert any("transcriber run" in s for s in sentences), (name, sentences)
-        assert any("transcriber add" in s for s in sentences), (name, sentences)
+        assert any("tshelf run" in s for s in sentences), (name, sentences)
+        assert any("tshelf add" in s for s in sentences), (name, sentences)
 
 
 def test_setup_describes_the_kept_captions_as_the_code_does():
@@ -212,6 +215,130 @@ def test_every_relative_link_and_anchor_between_the_docs_resolves():
     assert broken_links_in({path: path.read_text(encoding="utf-8") for path in DOCS}, minimum=11) == {}
 
 
+# ---- the guides a stranger reads from the download page (plan 3 Task 6) --------------------------------------------------
+
+GUIDES = [ROOT / "README.md", ROOT / "docs" / "SETUP.md", ROOT / "docs" / "PHONE.md", ROOT / "docs" / "UPKEEP.md"]
+PAGE = "https://transcript-shelf.arielmaningas.com/"
+REPOSITORY = "https://github.com/sumguywhowantstobuild/transcript-shelf"
+# A real person's folder: a drive's Users folder or a home folder followed by an actual name (a <placeholder> or an
+# environment variable such as %LOCALAPPDATA% is not one), or a path into a maintainer's own projects or notes.
+PRIVATE_PATH = re.compile(r"(?i)(?:[a-z]:[\\/]+users[\\/]+(?!<|%)[^\\/\s`]+|/home/(?!<)[^/\s`]+|~[\\/]projects\b|"
+                          r"[\\/]projects[\\/]notes\b|\.claude[\\/])")
+OUTSIDE_ADDRESS = re.compile(r"https?://[^\s)`\"'\]]+")  # a <placeholder> stays inside the address it belongs to
+
+
+def private_paths_in(texts: dict[str, str]) -> dict[str, list[str]]:
+    """The private-looking paths each guide writes. Fails when it is given no text at all."""
+    assert any(text.strip() for text in texts.values()), "no guide text to read"
+    return {name: found for name, text in texts.items() if (found := PRIVATE_PATH.findall(text))}
+
+
+def outside_addresses_in(texts: dict[str, str]) -> tuple[int, dict[str, list[str]]]:
+    """How many web addresses the guides write, and those that are neither the download page nor the repository (an
+    address holding a <placeholder> is an example, not a link). Fails on finding none."""
+    total, other = 0, {}
+    for name, text in texts.items():
+        for address in OUTSIDE_ADDRESS.findall(text):
+            address = address.rstrip(".,;:")  # the end of a sentence is not part of the address
+            total += 1
+            if "<" in address or address.startswith(PAGE) or address == REPOSITORY or address.startswith(REPOSITORY + "/"):
+                continue
+            other.setdefault(name, []).append(address)
+    assert total, "no web addresses found in the guides"
+    return total, other
+
+
+def test_the_guide_checks_fire_on_a_private_path_and_an_outside_address():
+    assert private_paths_in({"A.md": r"Open C:\Users\Sam\Transcripts"}) == {"A.md": [r"C:\Users\Sam"]}
+    assert private_paths_in({"A.md": "see ~/projects/notes and /home/sam/x"}) == {"A.md": ["~/projects", "/home/sam"]}
+    assert private_paths_in({"A.md": r"%LOCALAPPDATA%\transcript-shelf and C:\Users\<you>\Transcripts"}) == {}
+    with pytest.raises(AssertionError, match="no guide text"):
+        private_paths_in({"A.md": "  "})
+    total, other = outside_addresses_in({"A.md": f"[page]({PAGE}download/) {REPOSITORY}/releases https://example.com/x "
+                                                 "`https://github.com/<owner>/<name>` https://github.com/someone/else"})
+    assert total == 5 and other == {"A.md": ["https://example.com/x", "https://github.com/someone/else"]}
+    with pytest.raises(AssertionError, match="no web addresses"):
+        outside_addresses_in({"A.md": "nothing to open here"})
+
+
+def test_guides_name_no_private_path():
+    assert private_paths_in({path.name: path.read_text(encoding="utf-8") for path in GUIDES}) == {}
+
+
+def test_guides_link_only_the_page_and_the_repository():
+    total, other = outside_addresses_in({path.name: path.read_text(encoding="utf-8") for path in GUIDES})
+    assert other == {}
+    texts = {path.name: path.read_text(encoding="utf-8") for path in GUIDES}
+    for name in ("README.md", "SETUP.md"):
+        assert PAGE in texts[name], f"{name} does not point a reader at the download page"
+
+
+# The optional backup sends the notes to the person's own GitHub, so no guide may promise that nothing leaves the laptop
+# without that qualifier (the same ban test_public_repo.py puts on SECURITY.md).
+ABSOLUTE_PRIVACY = re.compile(r"(?i)sent\s+anywhere|leaves?\s+your\s+laptop")
+BACKUP_QUALIFIER = "unless you choose to back up your notes to your own GitHub"
+
+
+def absolute_privacy_in(texts: dict[str, str]) -> dict[str, list[str]]:
+    """The absolute 'sent anywhere / leaves your laptop' promises each guide makes. Fails when it is given no text."""
+    assert any(text.strip() for text in texts.values()), "no guide text to read"
+    return {name: found for name, text in texts.items() if (found := ABSOLUTE_PRIVACY.findall(" ".join(text.split())))}
+
+
+def test_the_privacy_ban_fires_on_an_absolute_promise_and_not_on_the_qualified_one():
+    assert absolute_privacy_in({"A.md": "nothing you transcribe leaves your laptop"}) == {"A.md": ["leaves your laptop"]}
+    assert absolute_privacy_in({"A.md": "nothing you transcribe is\nsent anywhere."}) == {"A.md": ["sent anywhere"]}
+    assert absolute_privacy_in({"A.md": f"nothing leaves the laptop {BACKUP_QUALIFIER}."}) == {}
+    with pytest.raises(AssertionError, match="no guide text"):
+        absolute_privacy_in({"A.md": " "})
+
+
+def test_guides_make_no_absolute_privacy_promise_and_the_first_two_carry_the_backup_qualifier():
+    texts = {path.name: path.read_text(encoding="utf-8") for path in GUIDES}
+    assert absolute_privacy_in(texts) == {}
+    for name in ("README.md", "SETUP.md"):
+        assert BACKUP_QUALIFIER in " ".join(texts[name].split()), f"{name} does not qualify what stays on the laptop"
+
+
+def test_the_setup_guide_tells_the_two_windows_blocks_apart_and_allows_only_this_file():
+    """Ariel, 2026-12-05: say how to let this one app through Windows Security without its warning. Only per-file ways are
+    given (Run anyway, Unblock in the file's Properties, Allow on device in Protection history, each after the fingerprint
+    matches); the guide never tells a reader to switch SmartScreen off or to add an exclusion, and says Smart App Control
+    has no per-app allow."""
+    text = " ".join((ROOT / "docs" / "SETUP.md").read_text(encoding="utf-8").split())
+    for needed in ("Windows protected your PC", "More info", "Run anyway", "Unblock", "Protection history",
+                   "Allow on device", "Smart App Control", "no way past", "signed release", "Windows 11, 64-bit",
+                   "Windows 10", "untested"):
+        assert needed in text, needed
+    assert lowering_advice(text) == []
+
+
+# Advice that lowers protection for everything: SmartScreen or Smart App Control switched off, or a scan exclusion. The one
+# sentence that says the guide never asks for these is taken out first.
+LOWERING = re.compile(r"(?i)\b(?:switch|turn|disabl|deactivat)\w*\s+(?:\w+\s+){0,3}?(?:off\s+)?(?:smartscreen|reputation|"
+                      r"smart app control)|(?:smartscreen|reputation-based protection|smart app control)\w*\s+off\b|"
+                      r"\bexclu(?:de|sion)")
+NEVER_ASKS = re.compile(r"This guide never asks you to [^.]*\.")
+
+
+def lowering_advice(text: str) -> list[str]:
+    """The phrases in ``text`` that advise lowering Windows' protection beyond one file, the disclaimer sentence and the
+    one line that names Smart App Control's off switch only to say the guide does not ask for it left out."""
+    flat = NEVER_ASKS.sub("", " ".join(text.split()))
+    flat = flat.replace("Turning Smart App Control off would switch it off for every app, so this guide does not ask you to",
+                        "")
+    return LOWERING.findall(flat)
+
+
+def test_the_lowering_check_catches_advice_to_switch_protection_off():
+    for wrong in ("Turn SmartScreen off first.", "switch off SmartScreen", "Disable Reputation-based protection.",
+                  "Add a Defender exclusion for the folder.", "Exclude the Downloads folder from scans.",
+                  "turn Smart App Control off", "Set Reputation-based protection off."):
+        assert lowering_advice(wrong), wrong
+    assert lowering_advice("This guide never asks you to switch off SmartScreen or to exclude a folder from scans.") == []
+    assert lowering_advice("Choose More info, then Run anyway.") == []
+
+
 def test_the_phone_pages_guide_buttons_land_on_sections_that_exist():
     """The page opens ``GUIDE_ADDRESS#<section>`` for four sections; each must be a heading in the file the address names."""
     name = phone_screen.GUIDE_ADDRESS.rsplit("/", 1)[1]
@@ -220,3 +347,66 @@ def test_the_phone_pages_guide_buttons_land_on_sections_that_exist():
     anchors = anchors_of(guide.read_text(encoding="utf-8"))
     assert len(phone_screen.GUIDE_SECTIONS) == 4
     assert [s for s in phone_screen.GUIDE_SECTIONS if s not in anchors] == []
+
+
+# ---- the 0.2.0 release documents --------------------------------------------------------------------------------------
+
+def changelog_section(version: str) -> str:
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    start = text.index(f"\n## [{version}]")
+    following = re.search(r"\n## \[", text[start + 1:])
+    return text[start:start + 1 + following.start()] if following else text[start:]
+
+
+def test_the_changelog_holds_no_template_placeholder():
+    """The changelog is published with the repository: no template stub such as a ``<YYYY-MM-DD>`` date or an HTML comment
+    left from the project kit. The check is shown to fire on the kit's own stub."""
+    def placeholders(text: str) -> list[str]:
+        return re.findall(r"<YYYY-MM-DD>|<!--|\[Unreleased\]: <", text)
+
+    assert placeholders("## [0.1.0] - <YYYY-MM-DD>\n<!-- the first release -->") != []
+    assert placeholders((ROOT / "CHANGELOG.md").read_text(encoding="utf-8")) == []
+
+
+def test_the_0_2_0_entry_stays_unreleased_and_says_what_is_unsigned():
+    """``[0.2.0]`` stays "Unreleased" until the release is promoted, when its date is written in the same place (so either
+    is accepted, and nothing else), and says plainly that the installer is not signed and that Windows warns about it,
+    with the per-file ways past in SETUP. It names this release's public pieces: the new name, the MIT licence, the
+    security policy, the download page, the build record and the download link in Settings."""
+    section = changelog_section("0.2.0")
+    flat = re.sub(r"\s+", " ", section)
+    heading = re.compile(r"\n## \[0\.2\.0\] - (?:Unreleased|20\d\d-[01]\d-[0-3]\d)\n")
+    assert heading.match(section)
+    assert heading.match("\n## [0.2.0] - 2026-12-20\n") and not heading.match("\n## [0.2.0] - soon\n")
+    assert "not signed" in flat and "Windows" in flat and "SmartScreen" in flat
+    assert "docs/SETUP.md#what-windows-shows" in flat
+    for piece in ("new name", "MIT", "SECURITY.md", "transcript-shelf.arielmaningas.com", "build record",
+                  "Open the download page"):
+        assert piece in flat, piece
+
+
+def test_the_prd_names_this_release_and_what_comes_later():
+    """The PRD's releases: 0.2.0 is the public preview (an unsigned installer from GitHub's releases and the download page);
+    a signed installer and a winget listing come later, and the page claims neither until they are true."""
+    text = (ROOT / "docs" / "PRD.md").read_text(encoding="utf-8")
+    start = text.index("\n## Releases\n")
+    following = re.search(r"\n## ", text[start + 1:])
+    section = re.sub(r"\s+", " ", text[start:start + 1 + following.start()] if following else text[start:])
+    now, _, later = section.partition("Later")
+    assert later, "the section names what comes later"
+    assert "0.2.0" in now and "public preview" in now and "unsigned" in now and "download page" in now
+    assert "signed" in later and "SignPath" in later and "winget" in later
+
+
+def test_the_live_press_of_the_download_button_is_one_this_release_can_run():
+    """TESTING's live press of **Open the download page** names a check this release can run: after the release is
+    published, a build with a lower version (made locally, never published) in a spare Windows account, not "the older of
+    two installs" after a newer release, which the first release never has."""
+    text = re.sub(r"\s+", " ", (ROOT / "docs" / "TESTING.md").read_text(encoding="utf-8"))
+    at = text.index("**Open the download page**")
+    around = text[max(0, at - 700):at + 400]
+    assert "older of the two installs" not in text
+    assert "lower version" in around and "never published" in around and "spare" in around
+    # The app's check reads GitHub's newest full release, so the press waits until the release is promoted.
+    assert "promoted to a full release" in around and "pre-release" in around
+    assert "__version__" in around and "build.ps1" in around  # how to make the lower-version build

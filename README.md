@@ -1,4 +1,4 @@
-# Study transcriber
+# Transcript Shelf
 A small Windows desktop app that turns video links (TikTok, Facebook, Instagram, YouTube and X), pasted or shared from your phone, into transcript notes filed in a folder you choose, for people who learn from short videos and want to keep what they teach.
 
 ## Problem
@@ -14,25 +14,29 @@ Useful short videos are easy to watch and hard to keep. To keep one, you have to
   GitHub backup and an Obsidian table.
 - Works without an NVIDIA graphics card: the speech engine can run on the processor, by your choice.
 - Read a transcript in the window, copy it, or save it as text or as subtitles.
-- A `transcriber` command (`add`, `run`, `check`) for automations and assistants.
+- A `tshelf` command (`add`, `run`, `check`) for automations and assistants.
 
 ## How it's built
 Python 3.14 with a PySide6 (Qt) window and PyYAML. yt-dlp downloads the audio and FFmpeg reads it. The speech engine is
 faster-whisper (CTranslate2) running offline in a small helper program, downloaded by first setup and checked against
-pinned SHA-256 fingerprints; nothing you transcribe leaves your laptop. Links wait in a line (SQLite) that survives a
+pinned SHA-256 fingerprints; nothing you transcribe leaves the laptop, unless you choose to back up your notes to your own
+GitHub. Links wait in a line (SQLite) that survives a
 restart. The phone route is an HTTP Shortcuts button that adds the link to a private GitHub inbox repository, which the
 laptop collects with its own key, kept in Windows Credential Manager. Every dependency is pinned with hashes and audited
 in CI. A per-user Windows installer (PyInstaller and Inno Setup) is built and tested on a clean runner in CI.
 
 ## How to run it
-Install it with the installer, or from source: Python 3.14, a `.venv`, `pip install --require-hashes
---only-binary=:all: -r requirements.txt`, `pip install -e . --no-deps`, then `.venv\Scripts\python.exe -m
-study_transcriber`. The first open walks through first setup. Details, the phone route and the detours that cost time
-are in [docs/SETUP.md](docs/SETUP.md) and [docs/PHONE.md](docs/PHONE.md).
+Download the installer from [the download page](https://transcript-shelf.arielmaningas.com/), check its fingerprint, and
+run it (Windows 11, 64-bit; no administrator rights). Or run it from source: Python 3.14, a `.venv`, `pip install
+--require-hashes --only-binary=:all: -r requirements.txt`, `pip install -e . --no-deps`, then `.venv\Scripts\python.exe
+-m transcript_shelf`. The first open walks through first setup. Details, what Windows shows for an unsigned app, the
+phone route and the detours that cost time are in [docs/SETUP.md](docs/SETUP.md) and [docs/PHONE.md](docs/PHONE.md).
 
 ## How it's tested
 Run every check in one call: `.venv\Scripts\python.exe scripts\check.py` (the tests, a secret scan of the git
-history, and an audit of every pinned requirements file). The tests alone: `.venv\Scripts\python.exe -m pytest -q -n
+history, and an audit of every pinned requirements file). A fourth check, `private`, runs only on the maintainer's
+computer; anywhere else it shows NOT RUN, so the one-call run reports a failure even when the other three pass (see
+[docs/TESTING.md](docs/TESTING.md)). The tests alone: `.venv\Scripts\python.exe -m pytest -q -n
 auto`. They run the window offscreen with fakes for GitHub, Git and the engine; what they do not cover (the real
 engine, a phone, Windows notifications, the installer on a real PC) is listed with the live-check script in
 [docs/TESTING.md](docs/TESTING.md).
@@ -47,4 +51,15 @@ engine, a phone, Windows notifications, the installer on a real PC) is listed wi
 - [Changelog](CHANGELOG.md)
 
 ## License
-<!-- the license name and a link to the LICENSE file -->
+Transcript Shelf is released under the MIT License: see [LICENSE](LICENSE). The installer also carries the licence texts of the
+open-source software inside it (Qt and PySide6, Python, PyYAML and the rest), in `licences\` and `THIRD-PARTY-NOTICES.txt` in
+the program folder; the notices also name what Transcript Shelf downloads or asks you to install (the speech engine, FFmpeg,
+yt-dlp, Git, Deno), which the installer does not contain.
+
+The installer is an unsigned preview: Windows warns about an unknown publisher, so check its SHA-256 before you run it
+([SECURITY.md](SECURITY.md), the [setup guide's hash check](docs/SETUP.md#installing-from-the-installer), and
+[what Windows shows](docs/SETUP.md#what-windows-shows)).
+
+## Contributing
+Reports and ideas are welcome as GitHub issues. Code changes are not yet: this is a preview, so pull requests are not
+being taken for now. To report a vulnerability, use the private route in [SECURITY.md](SECURITY.md), not an issue.

@@ -1,16 +1,21 @@
 <#
 .SYNOPSIS
-Builds the Transcriber installer from a clean environment and writes its SHA-256 next to it.
+Builds the Transcript Shelf installer from a clean environment and writes its SHA-256 next to it.
 
 .DESCRIPTION
     1. a fresh virtual environment in build\venv (never the development .venv), with the three requirements files
        installed with hashes and wheels only, and the package installed from this folder
     2. the tests (unless -SkipTests: CI runs them in their own job)
-    3. PyInstaller: build\dist\Transcriber holds TranscriberApp.exe, transcriber.exe and _internal\
-    4. a smoke test: the built transcriber.exe checks a made-up note (proves the bundle starts and finds its data)
-    5. the installer's background pictures drawn, ISCC.exe found from Inno Setup's install, then the installer compiled
-       into build\installer with its .sha256 beside it (not with -BundleOnly); installer.iss itself refuses any Inno
-       Setup but 7.1.x
+    3. the program's icon file drawn into build\icon (app_icon.py), then PyInstaller: build\dist\TranscriptShelf holds
+       TranscriptShelf.exe and tshelf.exe (both carrying that icon) and _internal\
+    4. a smoke test: the built tshelf.exe checks a made-up note (proves the bundle starts and finds its data)
+    5. the open-source licence texts (packaging\licences.py): every file of the bundle accounted for, licences\ and
+       THIRD-PARTY-NOTICES.txt written into it, and the Qt libraries checked to be separate files that a replaced copy
+       still starts with (in build\qtswap, made-up data only). Inno Setup is found first (not with -BundleOnly), because
+       its licence text is one of them
+    6. the installer's background pictures drawn, then the installer compiled into build\installer with its .sha256
+       beside it (not with -BundleOnly); installer.iss itself refuses any Inno Setup but 7.1.x, and a bundle without the
+       licence texts
 
 Every step stops the script with an error when it fails. Output stays under build\ (git-ignored).
 
@@ -47,7 +52,7 @@ $Venv = Join-Path $Build 'venv'
 $Work = Join-Path $Build 'work'
 $Dist = Join-Path $Build 'dist'
 $Installer = Join-Path $Build 'installer'
-$Bundle = Join-Path $Dist 'Transcriber'
+$Bundle = Join-Path $Dist 'TranscriptShelf'
 $VenvPython = Join-Path $Venv 'Scripts\python.exe'
 
 function Step([string]$Text) {
@@ -121,7 +126,7 @@ function Find-Iscc {
 Set-Location $Root
 
 Step 'Clean the build folders'
-foreach ($folder in $Venv, $Work, $Dist, $Installer, (Join-Path $Build 'installer-next'), (Join-Path $Build 'smoke')) {
+foreach ($folder in $Venv, $Work, $Dist, $Installer, (Join-Path $Build 'installer-next'), (Join-Path $Build 'smoke'), (Join-Path $Build 'qtswap')) {
     if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
 }
 New-Item -ItemType Directory -Path $Build -Force | Out-Null
@@ -150,28 +155,53 @@ $Version = Capture $VenvPython @((Join-Path $PSScriptRoot 'version_info.py'), 'v
 $MutexName = Capture $VenvPython @((Join-Path $PSScriptRoot 'version_info.py'), 'mutex')
 Write-Host "version $Version, mutex $MutexName"
 
+Step 'Draw the program''s icon file (the app mark, 16 to 256 px)'
+$Icon = Join-Path $Build 'icon\TranscriptShelf.ico'
+if (Test-Path -LiteralPath $Icon) { Remove-Item -LiteralPath $Icon -Force }
+$env:QT_QPA_PLATFORM = 'offscreen'
+Run $VenvPython @((Join-Path $PSScriptRoot 'app_icon.py'), $Icon)
+
 Step 'Build the bundle with PyInstaller'
 Run $VenvPython @('-m', 'PyInstaller', '--noconfirm', '--clean', '--distpath', $Dist, '--workpath', $Work,
-    (Join-Path $PSScriptRoot 'transcriber.spec'))
-foreach ($name in 'TranscriberApp.exe', 'transcriber.exe', '_internal\study_transcriber\engine_helper.py') {
+    (Join-Path $PSScriptRoot 'transcriber.spec'), '--', '--icon', $Icon)
+foreach ($name in 'TranscriptShelf.exe', 'tshelf.exe', '_internal\transcript_shelf\engine_helper.py') {
     if (-not (Test-Path -LiteralPath (Join-Path $Bundle $name))) { throw "The bundle is missing $name" }
 }
 
-Step 'Smoke test: the built transcriber.exe checks a made-up note'
+Step 'Smoke test: the built tshelf.exe checks a made-up note'
 $Smoke = Join-Path $Build 'smoke'
 $note = Capture $VenvPython @((Join-Path $PSScriptRoot 'smoke_note.py'), $Smoke, $Bundle)
-Run (Join-Path $Bundle 'transcriber.exe') @('check', '--root', $Smoke, $note)
+Run (Join-Path $Bundle 'tshelf.exe') @('check', '--root', $Smoke, $note)
+
+# Inno Setup is found before the licence texts are written, because its own licence text is one of them. A bundle-only
+# build makes no installer, so it neither needs Inno Setup nor writes its text.
+$Iscc = $null
+if (-not $BundleOnly) {
+    Step 'Find Inno Setup'
+    $Iscc = Find-Iscc
+    # Its version is checked by installer.iss itself (ISPP's Ver): the compile stops on anything but 7.1.x. The programs
+    # carry no version resource and the banner prints none, so nothing outside the compiler can read it.
+    Write-Host "Inno Setup at $Iscc (installer.iss refuses any version but 7.1.x)"
+}
+
+Step 'Account for every file of the bundle and write its open-source licence texts'
+$Licences = Join-Path $PSScriptRoot 'licences.py'
+$collectArguments = @($Licences, 'collect', $Bundle)
+$verifyArguments = @($Licences, 'verify', $Bundle)
+if ($Iscc) {
+    $collectArguments += @('--inno', (Split-Path -Parent $Iscc))
+    $verifyArguments += '--installer'
+}
+Run $VenvPython $collectArguments
+Run $VenvPython $verifyArguments
+
+Step 'Check that the Qt libraries stay separate files, and that a replaced one is the one loaded (made-up data, build\qtswap)'
+Run $VenvPython @($Licences, 'qt-check', $Bundle, '--work', (Join-Path $Build 'qtswap'))
 
 if ($BundleOnly) {
     Step "Bundle built (-BundleOnly): $Bundle"
     return
 }
-
-Step 'Find Inno Setup'
-$Iscc = Find-Iscc
-# Its version is checked by installer.iss itself (ISPP's Ver): the compile stops on anything but 7.1.x. The programs
-# carry no version resource and the banner prints none, so nothing outside the compiler can read it.
-Write-Host "Inno Setup at $Iscc (installer.iss refuses any version but 7.1.x)"
 
 Step 'Draw the installer''s background pictures (light and dark, every display scaling)'
 $Art = Join-Path $Build 'art'
@@ -184,8 +214,8 @@ function Compile-Installer([string]$AppVersion, [string]$OutputDir) {
     New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
     # To the screen, not the pipeline: what ISCC prints must not become part of the path this returns.
     Run $Iscc @('/Qp', "/DAppVersion=$AppVersion", "/DAppMutexName=$MutexName", "/DBundleDir=$Bundle",
-        "/DOutputDir=$OutputDir", "/DArtDir=$Art", (Join-Path $PSScriptRoot 'installer.iss')) | Out-Host
-    $written = Join-Path $OutputDir "Transcriber-Setup-$AppVersion.exe"
+        "/DOutputDir=$OutputDir", "/DArtDir=$Art", "/DIconFile=$Icon", (Join-Path $PSScriptRoot 'installer.iss')) | Out-Host
+    $written = Join-Path $OutputDir "TranscriptShelf-Setup-$AppVersion.exe"
     if (-not (Test-Path -LiteralPath $written)) { throw "The installer was not written: $written" }
     return $written
 }

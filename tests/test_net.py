@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import net
+from transcript_shelf import net
 
 MIB = 1024 * 1024
 BIG = bytes(range(256)) * (10 * MIB // 256 // 4)  # 2.5 MiB of a repeating pattern
@@ -367,29 +367,29 @@ def test_get_json_reads_at_most_one_mebibyte(server, trusting):
 # ---- the User-Agent --------------------------------------------------------------------------------------------
 
 def test_user_agent_is_the_package_name_and_version():
-    assert net.USER_AGENT.startswith("study-transcriber/")
+    assert net.USER_AGENT.startswith("transcript-shelf/")
     assert len(net.USER_AGENT.split("/")) == 2 and net.USER_AGENT.split("/")[1]
 
 
 def test_user_agent_carries_the_version_from_the_version_file(monkeypatch):
     """End-of-plan review, F7: the installed app's package metadata is not in the bundle, so the version read from it came
     out as "unknown". The one place the version lives is ``_version.py`` (what the installer and the window read too)."""
-    from study_transcriber import _version
+    from transcript_shelf import _version
 
-    assert net.USER_AGENT == f"study-transcriber/{_version.__version__}"
+    assert net.USER_AGENT == f"transcript-shelf/{_version.__version__}"
     monkeypatch.setattr(_version, "__version__", "9.8.7")
-    assert net._user_agent() == "study-transcriber/9.8.7"
+    assert net._user_agent() == "transcript-shelf/9.8.7"
 
 
 def test_user_agent_does_not_depend_on_package_metadata(monkeypatch):
     """Missing metadata (as in the bundle) changes nothing: the metadata is not asked at all."""
-    from study_transcriber import _version
+    from transcript_shelf import _version
 
     def never(name):
         raise AssertionError("the package metadata was asked for the version")
 
     monkeypatch.setattr("importlib.metadata.version", never)
-    assert net._user_agent() == f"study-transcriber/{_version.__version__}"
+    assert net._user_agent() == f"transcript-shelf/{_version.__version__}"
     assert "importlib.metadata" not in (Path(net.__file__).read_text(encoding="utf-8"))
 
 
@@ -772,7 +772,7 @@ def _release(tag):
 def test_version_check_newer_same_none():
     from fake_github import FakeGitHub, response, NOT_FOUND
 
-    assert net.RELEASES_PATH == "/repos/sumguywhowantstobuild/study-transcriber/releases/latest"
+    assert net.RELEASES_PATH == "/repos/sumguywhowantstobuild/transcript-shelf/releases/latest"
     assert net.check_release("0.2.0", _release("v0.3.0")) == net.ReleaseCheck("update", "v0.3.0")
     assert net.check_release("0.2.0", _release("0.10.0")).state == "update"  # numbers, not text: 10 is more than 9
     assert net.check_release("0.9.0", _release("v0.10.0")).state == "update"
@@ -804,9 +804,9 @@ def test_version_check_other_answers_are_errors_with_fixed_words():
 
 
 def test_the_version_is_one_number_in_one_place():
-    from study_transcriber import _version
+    from transcript_shelf import _version
 
     assert re.fullmatch(r"\d+\.\d+\.\d+", _version.__version__) and _version.__version__ == "0.2.0"
     text = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'dynamic = ["version"]' in text and "study_transcriber._version.__version__" in text
+    assert 'dynamic = ["version"]' in text and "transcript_shelf._version.__version__" in text
     assert not re.search(r'^version\s*=\s*"', text, re.MULTILINE)  # no second, typed-in number

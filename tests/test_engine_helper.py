@@ -18,9 +18,9 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import engine_helper
-from study_transcriber.captions import Cue, parse_srt
-from study_transcriber.engine_helper import (
+from transcript_shelf import engine_helper
+from transcript_shelf.captions import Cue, parse_srt
+from transcript_shelf.engine_helper import (
     Args, DecodeError, ffmpeg_command, main, parse_args, progress_line, srt_block, srt_time,
 )
 
@@ -129,9 +129,9 @@ def test_the_helper_never_imports_the_tools_own_package():
     # It runs under the engine's own Python, where the tool's package is not installed.
     for node in ast.walk(ast.parse(HELPER.read_text(encoding="utf-8"))):
         if isinstance(node, ast.Import):
-            assert not any(alias.name.split(".")[0] == "study_transcriber" for alias in node.names)
+            assert not any(alias.name.split(".")[0] == "transcript_shelf" for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            assert (node.module or "").split(".")[0] != "study_transcriber"
+            assert (node.module or "").split(".")[0] != "transcript_shelf"
 
 
 def test_importing_the_module_does_not_import_the_engine():
@@ -208,7 +208,7 @@ def engine(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_ENGINE_ORDER_LOG", str(log))
     monkeypatch.setenv("HF_HUB_OFFLINE", "0")  # so the helper's own setting is what the test sees
     monkeypatch.setenv("ORT_DISABLE_TELEMETRY", "0")
-    monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", "gpu")  # the tool sets it on every run; a test changes it where it matters
+    monkeypatch.setenv("TRANSCRIPT_SHELF_DEVICE", "gpu")  # the tool sets it on every run; a test changes it where it matters
     work = tmp_path / "engine-folder"
     work.mkdir()
     monkeypatch.chdir(work)
@@ -477,9 +477,9 @@ runpy.run_path(helper, run_name="__main__")
 
 def run_helper(*args, fail=None, device="gpu"):
     env = {**os.environ}
-    env.pop("STUDY_TRANSCRIBER_DEVICE", None)
+    env.pop("TRANSCRIPT_SHELF_DEVICE", None)
     if device is not None:
-        env["STUDY_TRANSCRIBER_DEVICE"] = device
+        env["TRANSCRIPT_SHELF_DEVICE"] = device
     if fail:
         env["FAKE_ENGINE_FAIL"] = fail
     return subprocess.run([sys.executable, "-I", "-c", LAUNCHER, str(MODULES), str(HELPER), *args],
@@ -500,16 +500,16 @@ def test_a_real_process_with_wrong_arguments_exits_2():
     assert result.returncode == 2 and result.stderr.startswith("usage:")
 
 
-# -- the device (Task 22): the tool sets STUDY_TRANSCRIBER_DEVICE on every run ------------------------------------
+# -- the device (Task 22): the tool sets TRANSCRIPT_SHELF_DEVICE on every run ------------------------------------
 
 
 @pytest.mark.parametrize("value", [None, "", "GPU", "Cpu", "cuda", "tpu", "gpu ", " cpu", "gpu,cpu", "cpu\n", "0"])
 @pytest.mark.parametrize("argv", [None, ["--self-check"]], ids=["transcribe", "self-check"])
 def test_helper_device_from_environment_unset_exits_2(engine, monkeypatch, capsys, value, argv):
     if value is None:
-        monkeypatch.delenv("STUDY_TRANSCRIBER_DEVICE")
+        monkeypatch.delenv("TRANSCRIPT_SHELF_DEVICE")
     else:
-        monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", value)
+        monkeypatch.setenv("TRANSCRIPT_SHELF_DEVICE", value)
     assert engine.run(argv) == 2
     captured = capsys.readouterr()
     assert captured.out == "" and captured.err.startswith("usage:") and captured.err.count("\n") == 1
@@ -528,7 +528,7 @@ def test_a_real_process_without_a_valid_device_exits_2(value):
 def test_helper_cpu_loads_int8_on_processor(engine, monkeypatch, cpus, threads):
     """The processor's engine: ``device="cpu"``, ``compute_type="int8"``, half the processors, the same batched pipeline.
     The engine is the fake one: only what the helper asks of it is looked at."""
-    monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", "cpu")
+    monkeypatch.setenv("TRANSCRIPT_SHELF_DEVICE", "cpu")
     monkeypatch.setattr(os, "cpu_count", lambda: cpus)
     assert engine.run() == 0
     [model] = engine.calls("WhisperModel ")
@@ -543,7 +543,7 @@ def test_helper_cpu_loads_int8_on_processor(engine, monkeypatch, cpus, threads):
 
 
 def test_the_self_check_loads_the_model_on_the_device_the_tool_names(engine, monkeypatch):
-    monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", "cpu")
+    monkeypatch.setenv("TRANSCRIPT_SHELF_DEVICE", "cpu")
     assert engine.run(["--self-check"]) == 0
     assert engine.calls("WhisperModel ")[0]["device"] == "cpu" and engine.calls("WhisperModel ")[0]["compute_type"] == "int8"
     assert "encode" in engine.events()  # the same real encode of one block, on the processor
@@ -558,7 +558,7 @@ def test_the_graphics_card_loads_exactly_as_before(engine):
 
 
 def test_a_failure_on_the_processor_is_still_exit_30_before_the_first_caption(engine, monkeypatch):
-    monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", "cpu")
+    monkeypatch.setenv("TRANSCRIPT_SHELF_DEVICE", "cpu")
     monkeypatch.setenv("FAKE_ENGINE_FAIL", "model_load")
     assert engine.run() == 30
 
@@ -566,7 +566,7 @@ def test_a_failure_on_the_processor_is_still_exit_30_before_the_first_caption(en
 def test_dash_leading_word_list_still_accepted(engine, monkeypatch):
     """The argument list is unchanged by the device variable: a word list that starts with a dash is words, not an option."""
     for device in ("gpu", "cpu"):
-        monkeypatch.setenv("STUDY_TRANSCRIBER_DEVICE", device)
+        monkeypatch.setenv("TRANSCRIPT_SHELF_DEVICE", device)
         assert parse_args(["a.mp3", "out", "-x"]).word_list == "-x"
         for leftover in list(engine.out_dir.glob("*")):  # a second run in a folder that holds the first's files is refused
             leftover.unlink()

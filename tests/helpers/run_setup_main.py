@@ -2,14 +2,14 @@
 itself replaced by a stand-in that starts one slow child program, prints "child <pid>" and then waits. The parent test
 kills this process; the job object ``main`` put it in must take the child with it.
 
-Usage: python run_setup_main.py        (STUDY_TRANSCRIBER_HOME points at a temporary folder)
+Usage: python run_setup_main.py        (TRANSCRIPT_SHELF_HOME points at a temporary folder)
 """
 
 import subprocess
 import sys
 import time
 
-from study_transcriber import engine_setup
+from transcript_shelf import engine_setup
 
 
 def stand_in(home, engine, report, reserve, **kwargs):

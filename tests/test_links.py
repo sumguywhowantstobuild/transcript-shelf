@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from study_transcriber.links import clean_page_url, platform_for_host
+from transcript_shelf.links import clean_page_url, platform_for_host
 
 
 def test_instagram_rpxt_dropped():
@@ -83,7 +83,7 @@ def test_a_value_that_is_not_a_url_comes_back_unchanged():
 
 
 def test_x_is_in_the_table_and_the_platform_mapping_gives_x():
-    from study_transcriber.download import platform_for
+    from transcript_shelf.download import platform_for
     assert platform_for("Twitter") == "x"
     assert clean_page_url("https://x.com/u/status/1?s=09", "x") == "https://x.com/u/status/1"
 
@@ -138,7 +138,7 @@ def test_platform_for_host(url, platform):
 
 
 def test_platform_for_host_only_returns_platforms_the_rules_know():
-    from study_transcriber import rules
+    from transcript_shelf import rules
 
     for url in ("https://x.com/a", "https://example.com", "", "https://fb.watch/a"):
         assert platform_for_host(url) in rules.PLATFORMS

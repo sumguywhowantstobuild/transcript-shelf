@@ -9,15 +9,15 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber.download import VideoInfo
-from study_transcriber.note import note_rel, render_note
-from study_transcriber.paragraphs import Paragraph
-from study_transcriber.proc import Result
-from study_transcriber import repo as repo_module
-from study_transcriber.repo import (
+from transcript_shelf.download import VideoInfo
+from transcript_shelf.note import note_rel, render_note
+from transcript_shelf.paragraphs import Paragraph
+from transcript_shelf.proc import Result
+from transcript_shelf import repo as repo_module
+from transcript_shelf.repo import (
     MARKER, existing_tags, find_by_url, find_existing, note_path, repo_problem, write_new,
 )
-from study_transcriber.settings import Settings
+from transcript_shelf.settings import Settings
 
 TODAY = date(2026, 11, 2)
 

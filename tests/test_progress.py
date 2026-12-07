@@ -8,15 +8,15 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from study_transcriber import captions, download, progress
-from study_transcriber.commit import BackupState
-from study_transcriber.progress import (
+from transcript_shelf import captions, download, progress
+from transcript_shelf.commit import BackupState
+from transcript_shelf.progress import (
     CHIPS, CHIPS_FOR, IDLE, IDLE_BLOCKED, STEP_TAGS, Board, NowView, Progress, ProgressBox, Reply, add_reply, age_text,
     blocks, board, clear_all_reply, clear_reply, clock_text, failed_reporter, finished_reporter, info_reporter,
     now_view, obsidian_url, remove_reply, retry_all_reply, retry_reply, row_sub, row_title, site_for, site_name,
     step_reporter,
 )
-from study_transcriber.worker import Outcome
+from transcript_shelf.worker import Outcome
 from test_window import FakeLine  # the line as the frozen connection describes it (a helper, not a test)
 
 
@@ -726,7 +726,7 @@ def test_obsidian_url_is_the_folder_percent_encoded():
 
 
 def test_obsidian_url_leaves_nothing_the_opener_would_refuse():
-    from study_transcriber.opener import allowed
+    from transcript_shelf.opener import allowed
 
     assert allowed(obsidian_url(PureWindowsPath("C:/Users/Some One/transcripts")))
 
@@ -1012,8 +1012,8 @@ def test_a_refused_dropped_file_carries_its_file_to_the_button():
 
 
 def test_file_it_anyway_for_a_dropped_file_adds_the_file_again_marked_again():
-    from study_transcriber.line import MemoryLine
-    from study_transcriber.progress import file_anyway_reply
+    from transcript_shelf.line import MemoryLine
+    from transcript_shelf.progress import file_anyway_reply
 
     line = MemoryLine()
     line.add("https://example.com/first", "")
@@ -1027,8 +1027,8 @@ def test_file_it_anyway_for_a_dropped_file_adds_the_file_again_marked_again():
 
 
 def test_file_it_anyway_adds_the_link_marked_again_and_says_where_it_stands():
-    from study_transcriber.line import MemoryLine
-    from study_transcriber.progress import file_anyway_reply
+    from transcript_shelf.line import MemoryLine
+    from transcript_shelf.progress import file_anyway_reply
 
     line = MemoryLine()
     line.add("https://example.com/first", "")
@@ -1039,8 +1039,8 @@ def test_file_it_anyway_adds_the_link_marked_again_and_says_where_it_stands():
 
 
 def test_file_it_anyway_for_a_link_already_waiting_marks_it_and_says_so_in_the_add_boxs_words():
-    from study_transcriber.line import MemoryLine
-    from study_transcriber.progress import file_anyway_reply
+    from transcript_shelf.line import MemoryLine
+    from transcript_shelf.progress import file_anyway_reply
 
     line = MemoryLine()
     line.add("https://example.com/first", "")
@@ -1051,8 +1051,8 @@ def test_file_it_anyway_for_a_link_already_waiting_marks_it_and_says_so_in_the_a
 
 
 def test_file_it_anyway_for_a_link_running_now_says_so():
-    from study_transcriber.line import MemoryLine
-    from study_transcriber.progress import file_anyway_reply
+    from transcript_shelf.line import MemoryLine
+    from transcript_shelf.progress import file_anyway_reply
 
     line = MemoryLine()
     line.add("https://youtu.be/abc123", "")
@@ -1061,8 +1061,8 @@ def test_file_it_anyway_for_a_link_running_now_says_so():
 
 
 def test_file_it_anyway_puts_a_failed_link_back_marked_again():
-    from study_transcriber.line import MemoryLine
-    from study_transcriber.progress import file_anyway_reply
+    from transcript_shelf.line import MemoryLine
+    from transcript_shelf.progress import file_anyway_reply
 
     line = MemoryLine()
     line.add("https://youtu.be/abc123", "n8n")
@@ -1074,7 +1074,7 @@ def test_file_it_anyway_puts_a_failed_link_back_marked_again():
 
 
 def test_the_box_keeps_the_hand_changes_the_worker_last_found():
-    from study_transcriber.commit import HandChanges
+    from transcript_shelf.commit import HandChanges
 
     box = ProgressBox()
     assert box.hand_changes() is None  # the worker has not looked yet
@@ -1086,7 +1086,7 @@ def test_the_box_keeps_the_hand_changes_the_worker_last_found():
 
 
 def test_a_scan_that_failed_leaves_what_was_shown_as_it_was():
-    from study_transcriber.commit import HandChanges
+    from transcript_shelf.commit import HandChanges
 
     box = ProgressBox()
     found = HandChanges(("youtube/a.md",), (), None)
@@ -1310,7 +1310,7 @@ def test_retry_reply_names_a_file_by_its_file_name():
 
 
 def test_the_host_table_lives_in_links_and_site_for_uses_it():
-    from study_transcriber import links
+    from transcript_shelf import links
 
     assert not hasattr(progress, "_HOST_PLATFORMS")
     assert links.platform_for_host("https://fb.watch/x") == "facebook"

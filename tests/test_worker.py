@@ -16,20 +16,20 @@ from pathlib import Path
 import pytest
 import yaml
 
-from study_transcriber import commit, net, rules, worker
-from study_transcriber import download as download_module
-from study_transcriber.checker import check_note
-from study_transcriber.download import NO_VIDEO_MESSAGE, SITE_CHANGED_MESSAGE, StepFailed
-from study_transcriber.line import FAILED, FiledNote
-from study_transcriber.linestore import LineStore
-from study_transcriber.net import NetError
-from study_transcriber.note import note_rel
-from study_transcriber.proc import Result, run
-from study_transcriber.repo import MARKER
-from study_transcriber.settings import Settings
-from study_transcriber.startup import Tools
-from study_transcriber.worker import Context, Outcome, process, work_one, worker_loop
-from study_transcriber.xpost import oembed_url
+from transcript_shelf import commit, net, rules, worker
+from transcript_shelf import download as download_module
+from transcript_shelf.checker import check_note
+from transcript_shelf.download import NO_VIDEO_MESSAGE, SITE_CHANGED_MESSAGE, StepFailed
+from transcript_shelf.line import FAILED, FiledNote
+from transcript_shelf.linestore import LineStore
+from transcript_shelf.net import NetError
+from transcript_shelf.note import note_rel
+from transcript_shelf.proc import Result, run
+from transcript_shelf.repo import MARKER
+from transcript_shelf.settings import Settings
+from transcript_shelf.startup import Tools
+from transcript_shelf.worker import Context, Outcome, process, work_one, worker_loop
+from transcript_shelf.xpost import oembed_url
 
 FAKES = Path(__file__).parent / "fakes"
 TODAY = date(2026, 11, 2)
@@ -303,7 +303,7 @@ def test_repo_missing_fails_before_download(ctx, line, settings, ytdlp_calls, tm
 
 
 def test_unwritable_repo_fails_before_download(ctx, line, repo, ytdlp_calls, monkeypatch):
-    from study_transcriber import repo as repo_module
+    from transcript_shelf import repo as repo_module
 
     real_open = open
 
@@ -1124,7 +1124,7 @@ def test_a_slow_privacy_check_does_not_stall_the_queue_and_the_backup_goes_out_o
         pushing, line, repo, bare, ids_from_urls, monkeypatch, backup_counts):
     """The check is out on the background thread and blocked. Links keep being filed (and committed in their batches);
     nothing is sent; when the check comes back the worker, idle, sends everything that waited."""
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     release = threading.Event()
     asked = []
@@ -1152,7 +1152,7 @@ def test_a_slow_privacy_check_does_not_stall_the_queue_and_the_backup_goes_out_o
 
 
 def test_words_saved_in_settings_are_used_by_the_next_link_the_worker_starts(ctx, line, repo, ids_from_urls, engine_calls):
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     live = LiveSettings("Claude Code.", "")
     finish = run_worker(replace(ctx, live=live))
@@ -1168,7 +1168,7 @@ def test_words_saved_in_settings_are_used_by_the_next_link_the_worker_starts(ctx
 
 
 def test_a_cleared_backup_address_stops_the_backup_at_once(pushing, line, repo, bare, ids_from_urls, backup_counts):
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     live = LiveSettings(pushing.settings.word_list, pushing.settings.transcripts_remote)
     asked = threading.Event()
@@ -1190,7 +1190,7 @@ def test_a_cleared_backup_address_stops_the_backup_at_once(pushing, line, repo, 
 
 def test_a_changed_backup_address_is_checked_before_anything_goes_to_it(pushing, line, repo, bare, ids_from_urls,
                                                                          monkeypatch, tmp_path):
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     other = tmp_path / "other.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(other)], check=True, capture_output=True)
@@ -1840,7 +1840,7 @@ def test_a_format_outside_the_list_is_refused_and_nothing_goes_on(ctx, line, rep
 
 
 def test_the_engines_ffmpeg_takes_the_same_formats():
-    from study_transcriber import engine_helper
+    from transcript_shelf import engine_helper
 
     assert worker.FILE_FORMATS == engine_helper.FORMAT_WHITELIST
 
@@ -2381,8 +2381,8 @@ def test_folder_mode_makes_no_git_call(folder_settings, folder, tools, line, sai
 
 
 def test_folder_mode_start_checks_and_programs_run_no_git(folder_settings, git_processes, tmp_path):
-    from study_transcriber.repo import repo_problem
-    from study_transcriber.startup import check_tools, programs_found
+    from transcript_shelf.repo import repo_problem
+    from transcript_shelf.startup import check_tools, programs_found
 
     assert repo_problem(folder_settings) is None
     check_tools(folder_settings, lambda name: None)
@@ -2421,7 +2421,7 @@ def test_deleted_folder_note_new_share_files_old_issue_only_closed(folder_settin
     from fake_github import response
     from fake_inbox import FakeInbox, issue
 
-    from study_transcriber.inbox import Collected, collect
+    from transcript_shelf.inbox import Collected, collect
 
     settings = replace(folder_settings, inbox_repo="owner/inbox")
     link = link_for("one")
@@ -2464,7 +2464,7 @@ def test_folder_mode_writes_through_note_path(folder_settings, folder, line, too
 
 
 def test_a_filed_row_records_the_folder_it_was_filed_in(ctx, line, repo):
-    from study_transcriber.line import folder_key
+    from transcript_shelf.line import folder_key
 
     line.add(LINK, "")
     work_one(ctx, lambda outcome: None)
@@ -2476,7 +2476,7 @@ def test_a_finished_privacy_ticket_does_not_repeat_git_calls_while_idle(pushing,
                                                                          monkeypatch, backup_counts, tmp_path):
     """Review finding R2-3: ``origin`` changes while the check is out and stays different. The check's answer comes in,
     the push cannot go, and the idle worker must not run git again and again for the same finished check."""
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     release = threading.Event()
     monkeypatch.setattr(commit, "backup_privacy",
@@ -2506,7 +2506,7 @@ def test_a_finished_privacy_ticket_does_not_repeat_git_calls_while_idle(pushing,
 
 def test_try_now_still_pushes_after_the_mismatch_is_fixed(pushing, line, repo, bare, ids_from_urls, monkeypatch,
                                                            backup_counts, tmp_path):
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     release = threading.Event()
     monkeypatch.setattr(commit, "backup_privacy",
@@ -2533,7 +2533,7 @@ def test_try_now_still_pushes_after_the_mismatch_is_fixed(pushing, line, repo, b
 # ---- Task 22, half 2: the device, the gate, and the retry with kept audio ------------------------------------------------
 
 def devices_run(engine_calls) -> list:
-    return [row["STUDY_TRANSCRIBER_DEVICE"] for row in engine_calls()]
+    return [row["TRANSCRIPT_SHELF_DEVICE"] for row in engine_calls()]
 
 
 def test_the_engine_runs_on_the_device_the_settings_name(ctx, line, repo, engine_calls, ids_from_urls):
@@ -2543,7 +2543,7 @@ def test_the_engine_runs_on_the_device_the_settings_name(ctx, line, repo, engine
 
 
 def test_the_worker_follows_the_live_device_for_each_link_it_starts(ctx, line, engine_calls, ids_from_urls):
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     live = LiveSettings(ctx.settings.word_list, "", "cpu")
     live_ctx = replace(ctx, live=live)
@@ -2554,7 +2554,7 @@ def test_the_worker_follows_the_live_device_for_each_link_it_starts(ctx, line, e
 
 
 def test_a_link_already_running_keeps_the_device_it_started_with(ctx, line, engine_calls):
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     live = LiveSettings(ctx.settings.word_list, "", "cpu")
 
@@ -2567,7 +2567,7 @@ def test_a_link_already_running_keeps_the_device_it_started_with(ctx, line, engi
 
 
 def test_the_worker_says_the_device_before_the_links_first_step(ctx, line):
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     order: list = []
     live = LiveSettings(ctx.settings.word_list, "", "cpu")
@@ -2603,7 +2603,7 @@ def test_a_later_attempt_that_fails_another_way_replaces_the_engine_failure(ctx,
 
 
 def test_a_paused_gate_takes_no_link_and_a_resumed_one_does(ctx, line):
-    from study_transcriber.gate import WorkerGate
+    from transcript_shelf.gate import WorkerGate
 
     gate = WorkerGate()
     line.add(LINK, "")
@@ -2617,7 +2617,7 @@ def test_a_paused_gate_takes_no_link_and_a_resumed_one_does(ctx, line):
 
 
 def test_the_gate_says_a_link_runs_from_its_take_to_its_end(ctx, line, monkeypatch):
-    from study_transcriber.gate import WorkerGate
+    from transcript_shelf.gate import WorkerGate
 
     gate = WorkerGate()
     seen: list = []
@@ -2630,7 +2630,7 @@ def test_the_gate_says_a_link_runs_from_its_take_to_its_end(ctx, line, monkeypat
 
 @pytest.mark.parametrize("ending", ["failure", "quit"])
 def test_the_gate_is_let_go_however_the_link_ends(ctx, line, monkeypatch, ending):
-    from study_transcriber.gate import WorkerGate
+    from transcript_shelf.gate import WorkerGate
 
     gate = WorkerGate()
     line.add(LINK, "")
@@ -2645,7 +2645,7 @@ def test_the_gate_is_let_go_however_the_link_ends(ctx, line, monkeypatch, ending
 
 
 def test_a_quit_between_the_check_and_the_take_lets_the_gate_go(ctx, line):
-    from study_transcriber.gate import WorkerGate
+    from transcript_shelf.gate import WorkerGate
 
     gate = WorkerGate()
     line.add(LINK, "")
@@ -2670,7 +2670,7 @@ def test_use_processor_instead_retries_that_link_once_with_its_audio(ctx, line, 
     """The worker's side of "Use the processor instead": the link failed on the graphics card with its audio kept; the
     switch is done; the window puts that one link back. It is not downloaded again: the same audio goes to the engine, now
     on the processor, and the note is filed once."""
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     live = LiveSettings(ctx.settings.word_list, "", "gpu")
     live_ctx = replace(ctx, live=live)
@@ -2695,7 +2695,7 @@ def test_use_processor_instead_retries_that_link_once_with_its_audio(ctx, line, 
 
 
 def test_a_second_engine_failure_on_the_processor_is_an_ordinary_failure(ctx, line, monkeypatch):
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     live = LiveSettings(ctx.settings.word_list, "", "cpu")
     monkeypatch.setenv("FAKE_ENGINE_MODE", "exit30")
@@ -2714,7 +2714,7 @@ def _backup_ctx(pushing, bare, live, states):
 
 def test_a_backup_address_never_regains_an_old_private_verdict(pushing, line, repo, bare, monkeypatch):
     """Finding 9: private, then disabled, then public at the same address: the second time it is asked about afresh."""
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     verdict = {"now": "private"}
     monkeypatch.setattr(commit, "backup_privacy", lambda remote, github=None, git=None, cwd=None: verdict["now"])
@@ -2738,7 +2738,7 @@ def test_a_backup_address_never_regains_an_old_private_verdict(pushing, line, re
 
 def test_an_address_changed_and_changed_back_between_two_settles_is_asked_about_afresh(pushing, line, repo, bare,
                                                                                        monkeypatch):
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     verdict = {"now": "private"}
     monkeypatch.setattr(commit, "backup_privacy", lambda remote, github=None, git=None, cwd=None: verdict["now"])
@@ -2759,7 +2759,7 @@ def test_an_address_changed_and_changed_back_between_two_settles_is_asked_about_
 
 def test_clearing_the_backup_while_the_remote_history_is_read_stops_the_send(pushing, line, repo, bare, monkeypatch):
     """Finding 10: Save clears the address during the first-time lookup; nothing is sent when the lookup returns."""
-    from study_transcriber.settings import LiveSettings
+    from transcript_shelf.settings import LiveSettings
 
     monkeypatch.setattr(commit, "backup_privacy", lambda remote, github=None, git=None, cwd=None: "private")
     live = LiveSettings(pushing.settings.word_list, str(bare))
@@ -2781,8 +2781,8 @@ def test_clearing_the_backup_while_the_remote_history_is_read_stops_the_send(pus
 
 # ---- Task 24, half 2: subtitles kept per filing ---------------------------------------------------------------------------
 
-import study_transcriber.captions_store as captions_store  # noqa: E402  (this section's own imports stay with it)
-from study_transcriber.captions_store import CAPTIONS_DIR, OWNED_MARKER as CAPTIONS_MARKER, caption_file  # noqa: E402
+import transcript_shelf.captions_store as captions_store  # noqa: E402  (this section's own imports stay with it)
+from transcript_shelf.captions_store import CAPTIONS_DIR, OWNED_MARKER as CAPTIONS_MARKER, caption_file  # noqa: E402
 
 DEFAULT_SRT = (
     "1\n00:00:00,000 --> 00:00:04,000\nHello and welcome.\n\n"
@@ -2941,7 +2941,7 @@ def test_a_duplicate_keeps_no_captions(ctx, line, repo, home):
 
 # ---- Task 24b, half 2: the short lines kept as ``short`` when they hold the long captions' speech ------------------------
 
-from study_transcriber.notetext import MAX_BYTES  # noqa: E402  (this section's own imports stay with it)
+from transcript_shelf.notetext import MAX_BYTES  # noqa: E402  (this section's own imports stay with it)
 
 # The same speech as DEFAULT_SRT (what the fake engine's long captions say), cut into short lines and timed differently.
 SHORT_TEXT = (
@@ -3139,7 +3139,7 @@ def prepared_engine_dir(home: Path, short: bytes | None) -> Path:
 
 
 def long_cues():
-    from study_transcriber.captions import parse_srt
+    from transcript_shelf.captions import parse_srt
 
     return parse_srt(DEFAULT_SRT.decode("utf-8"))
 
@@ -3210,8 +3210,8 @@ def write_big_short_file(path: Path, extra: int) -> None:
 @pytest.mark.parametrize("extra, recorded", [(1, "kept"), (0, "short")])
 def test_end_to_end_a_short_file_one_byte_over_the_limit_files_as_kept_and_read_saves_the_long_file(
         ctx, line, repo, home, tmp_path, monkeypatch, qapp, extra, recorded):
-    from study_transcriber import theme
-    from study_transcriber.read_screen import ReadScreen
+    from transcript_shelf import theme
+    from transcript_shelf.read_screen import ReadScreen
 
     theme.apply(qapp, "dark")
     big = tmp_path / "big-short.srt"
@@ -3224,7 +3224,7 @@ def test_end_to_end_a_short_file_one_byte_over_the_limit_files_as_kept_and_read_
     assert outcomes[0].captions == recorded
     [row] = line.filed_today()
     assert (row.rel, row.captions) == (NOTE, recorded)
-    from study_transcriber import savefile
+    from transcript_shelf import savefile
 
     chosen = tmp_path / "chosen"
     chosen.mkdir()

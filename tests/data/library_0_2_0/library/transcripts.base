@@ -1,0 +1,84 @@
+filters:
+  and:
+    - 'type == "transcript"'
+formulas:
+  title_link: 'file.asLink(title)'
+properties:
+  formula.title_link:
+    displayName: Title
+  note.duration_seconds:
+    displayName: Length (seconds)
+  note.transcribed:
+    displayName: Transcribed
+  note.review:
+    displayName: Review
+views:
+  - type: table
+    name: New
+    filters:
+      and:
+        - 'review == "new"'
+    groupBy:
+      property: platform
+      direction: ASC
+    order:
+      - formula.title_link
+      - platform
+      - tags
+      - duration_seconds
+      - transcribed
+      - review
+    sort:
+      - property: transcribed
+        direction: DESC
+  - type: table
+    name: Seen
+    filters:
+      and:
+        - 'review == "seen"'
+    groupBy:
+      property: platform
+      direction: ASC
+    order:
+      - formula.title_link
+      - platform
+      - tags
+      - duration_seconds
+      - transcribed
+      - review
+    sort:
+      - property: transcribed
+        direction: DESC
+  - type: table
+    name: Studied
+    filters:
+      and:
+        - 'review == "studied"'
+    groupBy:
+      property: platform
+      direction: ASC
+    order:
+      - formula.title_link
+      - platform
+      - tags
+      - duration_seconds
+      - transcribed
+      - review
+    sort:
+      - property: transcribed
+        direction: DESC
+  - type: table
+    name: All
+    groupBy:
+      property: platform
+      direction: ASC
+    order:
+      - formula.title_link
+      - platform
+      - tags
+      - duration_seconds
+      - transcribed
+      - review
+    sort:
+      - property: transcribed
+        direction: DESC

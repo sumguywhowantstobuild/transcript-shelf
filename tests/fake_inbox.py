@@ -15,8 +15,8 @@ from pathlib import Path
 
 from fake_github import FakeGitHub, response
 
-from study_transcriber import net
-from study_transcriber.settings import Settings
+from transcript_shelf import net
+from transcript_shelf.settings import Settings
 
 ORIGIN = "https://api.github.com"
 _LIST = re.compile(r"/repos/(?P<repo>[^/?]+/[^/?]+)/issues\?state=open&per_page=100(?:&page=(?P<page>\d+))?")

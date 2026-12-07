@@ -8,8 +8,8 @@ import traceback
 
 import pytest
 
-from study_transcriber import credential
-from study_transcriber.credential import CredentialError
+from transcript_shelf import credential
+from transcript_shelf.credential import CredentialError
 
 ORIGINAL_TARGET = credential.target
 
@@ -47,19 +47,19 @@ def test_a_secret_with_other_characters_comes_back_exactly(canary):
 
 
 def test_tests_never_use_the_real_target(credential_target):
-    assert credential.PRODUCTION_TARGET == "study-transcriber/inbox-key"
+    assert credential.PRODUCTION_TARGET == "transcript-shelf/inbox-key"
     assert credential_target != credential.PRODUCTION_TARGET
     assert credential.target() != credential.PRODUCTION_TARGET
-    assert credential_target.startswith("study-transcriber/test-")
+    assert credential_target.startswith("transcript-shelf/test-")
 
 
 def test_the_production_target_is_what_the_function_answers_without_the_fixture():
-    assert ORIGINAL_TARGET() == "study-transcriber/inbox-key"  # taken at import, before any fixture swapped it
+    assert ORIGINAL_TARGET() == "transcript-shelf/inbox-key"  # taken at import, before any fixture swapped it
 
 
 def test_the_fixtures_target_is_new_for_each_test(credential_target):
-    assert credential_target.removeprefix("study-transcriber/test-") not in _seen
-    _seen.add(credential_target.removeprefix("study-transcriber/test-"))
+    assert credential_target.removeprefix("transcript-shelf/test-") not in _seen
+    _seen.add(credential_target.removeprefix("transcript-shelf/test-"))
 
 
 _seen: set[str] = set()
@@ -149,7 +149,7 @@ def test_the_end_of_test_drain_finishes_a_held_up_key_job_while_the_tests_name_i
     removed, so it writes (if it writes) under this test's name and is cleaned up with it, never under a later one."""
     from fake_github import FakeGitHub, drain, response
 
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     fake = FakeGitHub({("GET", "/repos/o/n"): response(200, {"private": True})})
     fake.block = threading.Event()
@@ -222,7 +222,7 @@ def test_the_guard_lets_through_only_the_active_tests_exact_target():
                                  _read=lambda name, with_secret=True: seen.append(("r", name)),
                                  _delete=lambda name: seen.append(("d", name)) or True)
     guard = fake_credential.BackendGuard(stub)
-    mine, other = "study-transcriber/test-mine", "study-transcriber/test-other"
+    mine, other = "transcript-shelf/test-mine", "transcript-shelf/test-other"
     for call in (lambda: stub._write(mine, b""), lambda: stub._read(mine), lambda: stub._delete(mine)):
         with pytest.raises(fake_credential.RealBackendRefused):  # nobody is allowed yet
             call()
@@ -248,10 +248,10 @@ def test_a_late_job_that_reaches_the_real_backend_after_its_test_ended_is_refuse
     import fake_credential
     from fake_github import drain
 
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     guard = fake_credential.GUARD
-    late = f"study-transcriber/test-late-{canary[4:20].lower()}"
+    late = f"transcript-shelf/test-late-{canary[4:20].lower()}"
     release = threading.Event()
     bg = Background()
 

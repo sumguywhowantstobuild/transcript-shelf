@@ -5,8 +5,8 @@ import time
 
 import pytest
 
-from study_transcriber import background
-from study_transcriber.background import Background
+from transcript_shelf import background
+from transcript_shelf.background import Background
 
 
 @pytest.fixture

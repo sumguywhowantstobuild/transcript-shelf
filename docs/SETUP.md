@@ -1,18 +1,20 @@
 # Setup
 
-How to get Transcriber running from nothing. It is a Windows desktop app: you paste a video link, or share one
-from your phone, and a transcript note lands in a folder you chose. Each step below says what to do, how to see
-that it worked, and when it last passed on a real machine. "Passed" dates come from real runs only; where a step
-has not run on the current screen yet, it says so.
+How to get Transcript Shelf running from nothing, for someone who has just downloaded it from
+[the download page](https://transcript-shelf.arielmaningas.com/). It is a Windows desktop app: you paste a video link, drop
+a video file on its window, or share a post from your phone, and a transcript note lands in a folder you chose. Each
+step below says what to do, what you will see, and when it last passed on a real machine. "Passed" dates come from real
+runs only; where a step has not run on the current screen yet, it says so.
 
 ## Prerequisites
 
-- **Windows 10 or 11, 64-bit.** Owner: you. Transcriber installs for your own user, with no administrator rights.
+- **Windows 11, 64-bit (x64).** This is what it is tested on. Windows 10, 64-bit, is expected to work but untested.
+  Transcript Shelf installs for your own user, with no administrator rights.
 - **Free disk space.** The speech engine is downloaded once. The download is about 1.0 GB for the graphics card
   version and about 512 MB for the processor version. While it sets up it needs more room for a moment: about 4 GB
   free (graphics card) or 3 GB free (processor). The setup refuses to start with less and says so.
 - **An internet connection** for the engine download, for yt-dlp, and for fetching each video. Transcribing itself
-  happens on your laptop; nothing you transcribe is sent anywhere.
+  happens on your laptop; nothing you transcribe leaves it, unless you choose to back up your notes to your own GitHub.
 - **An NVIDIA graphics card is optional.** Without one, the speech engine runs on the processor, which is slower
   (see "The processor and its speed" below).
 - **Git is optional.** It is needed only if you keep your transcripts as a study library (see "Two ways to keep
@@ -20,26 +22,29 @@ has not run on the current screen yet, it says so.
 - **A GitHub account is optional.** It is needed only for the phone route and for a private backup of a study
   library. Pasting links at the laptop works without one. Owner: you; the phone inbox, its two keys and any backup
   repository belong to your account.
-- **Obsidian is optional**, for browsing your transcripts as a table and a graph. Transcriber's **Open in Obsidian**
+- **Obsidian is optional**, for browsing your transcripts as a table and a graph. Transcript Shelf's **Open in Obsidian**
   button works for a folder Obsidian already has as a vault. If it doesn't, the reply line says: "Obsidian doesn't know
   this folder yet. In Obsidian, use Open folder as vault on <folder>, then press Open in Obsidian again." (**Copy
   folder** puts the folder on the clipboard.) Do that once; the button then opens it.
 
 Where things live:
 
-- The program: `%LOCALAPPDATA%\Programs\Transcriber` (installer) or the folder you cloned (source).
-- Its working folder: `%LOCALAPPDATA%\study-transcriber\`. It holds `settings.env`, the line of links
+- The program: `%LOCALAPPDATA%\Programs\Transcript Shelf` (installer) or the folder you cloned (source).
+- Its working folder: `%LOCALAPPDATA%\transcript-shelf\`. It holds `settings.env`, the line of links
   (`line.db`), yt-dlp, the speech engine, subtitle copies (`captions\`) and a folder for each run in progress.
-- Your transcripts: the folder you pick in first setup. Transcriber never deletes it.
-- The laptop key for the phone route: only in Windows Credential Manager, under `study-transcriber/inbox-key`.
+- Your transcripts: the folder you pick in first setup. Transcript Shelf never deletes it.
+- The laptop key for the phone route: only in Windows Credential Manager, under `transcript-shelf/inbox-key`.
 
 ## Steps
 
-1. **Install Transcriber** (from the installer or from source; both are described right after this list).
-   - Check: it opens a window titled Transcriber. The first time, the window is the setup screen, headed
-     **Set up Transcriber**.
-   - Passed: installer, 2026-11-28 (a fresh standard Windows account); install, upgrade and uninstall on a clean
-     CI runner, 2026-12-01. From source, 2026-11-27 (the same fresh account).
+1. **Install Transcript Shelf** (with the installer from the download page, or from source; both are described right
+   after this list, with what Windows shows on the way).
+   - Check: it opens a window titled Transcript Shelf. The first time, the window is the setup screen, headed
+     **Set up Transcript Shelf**.
+   - Passed, on the earlier build (before it was renamed Transcript Shelf on 2026-12-03, so these dates do not cover the
+     renamed installer or window): installer, 2026-11-28 (a fresh standard Windows account); install, upgrade and
+     uninstall on a clean CI runner, 2026-12-01. From source, 2026-11-27 (the same fresh account). The renamed build:
+     not yet (its CI run on an exact commit, and the phase 7 live check, are still to be recorded here).
 
 2. **Download the speech engine.** In the setup list, open **Speech engine**. It shows the graphics card it found,
    or says "No NVIDIA graphics card found: the processor will be used." Choose **Graphics card** or **Processor**
@@ -62,7 +67,7 @@ Where things live:
    - Passed: 2026-11-27 on the earlier setup screen (a folder with Git absent, and a library). The current screen:
      not yet (phase 7 live check).
 
-4. **Check the programs.** Open **Programs**. Transcriber needs FFmpeg and FFprobe (they read the sound out of a
+4. **Check the programs.** Open **Programs**. Transcript Shelf needs FFmpeg and FFprobe (they read the sound out of a
    video), yt-dlp (it downloads the video), and Git only for a study library. Deno is optional: it lets yt-dlp open
    YouTube links, and other sites work without it. For a missing program the step shows its install line
    (`winget install --id <id> -e`) with a **Copy** button: paste it into PowerShell (press the Windows key, type
@@ -90,7 +95,8 @@ Where things live:
    From source, tick **In the Start menu** and/or **On the desktop** and press **Add shortcut**.
    - Check: the row reads "Made by the installer" or "Made".
    - Passed: 2026-11-27 (from source, on the earlier screen). Made by the installer: not yet (phase 7 live check;
-     the clean-runner check of 2026-12-01 confirms the Start menu entry exists after an install).
+     the clean-runner check of 2026-12-01, on the earlier build, confirmed the Start menu entry exists after an install;
+     the renamed installer's own run is not yet recorded).
 
 8. **Finish setup.** It works once the three needed steps (Speech engine, Transcripts folder, Programs) are done.
    Pressed too early, the footer says what is left. You can reopen the setup list any time from Settings, **Open
@@ -100,23 +106,56 @@ Where things live:
 
 ### Installing from the installer
 
-1. Download `Transcriber-Setup-<version>.exe` from the project's releases page
-   (`https://github.com/<owner>/study-transcriber/releases`). The build writes the installer's SHA-256 in a
-   `.sha256` file beside it. Publishing that hash with a release, and signing the installer, come with the first
-   release; until then, treat an installer as trusted only if you built it yourself or got it from the project's own
-   CI run.
-2. Check the download against that file. In PowerShell: `Get-FileHash .\Transcriber-Setup-<version>.exe -Algorithm
-   SHA256`. The hash it prints must be the one in the `.sha256` file.
-3. Run it. The installer is **not signed yet**, so Windows SmartScreen may show "Windows protected your PC". Choose
-   **More info**, then **Run anyway**, once you have checked the hash.
+1. **Download** `TranscriptShelf-Setup-<version>.exe` from [the download page](https://transcript-shelf.arielmaningas.com/download/),
+   or from the project's releases page (`https://github.com/sumguywhowantstobuild/transcript-shelf/releases`), where each
+   release also carries the installer's SHA-256 in a `.sha256` file beside it. Until the first preview is published
+   there, there is no installer to download: wait for it, or install from source (the "Installing from source" section
+   below).
+2. **Check its fingerprint before you run it.** Open PowerShell in your Downloads folder (in File Explorer, open
+   Downloads, then type `powershell` in the address bar and press Enter) and run `Get-FileHash
+   .\TranscriptShelf-Setup-<version>.exe -Algorithm SHA256`. The hash it prints must be the one in the `.sha256` file,
+   which is also the fingerprint the download page shows. PowerShell prints it in capital letters and the file and the
+   page use small ones: that difference does not matter, every letter and digit must be the same. **If it doesn't
+   match, stop: don't run it.** Delete the file and download it again from the page.
+3. **Run it.** This early preview is unsigned, so Windows shows a warning about an unknown publisher first. What you will
+   see, and how to let just this file through, is in "What Windows shows" below.
 4. Click through: Welcome, Shortcuts (a desktop shortcut is optional), Ready, Installing, Finished. Leave "Open
-   Transcriber now" ticked.
-5. The installer also adds its folder to your own `PATH`, so a new terminal can run `transcriber add`, `transcriber
-   run` and `transcriber check`.
+   Transcript Shelf now" ticked.
+5. The installer also adds its folder to your own `PATH`, so a new terminal can run `tshelf add`, `tshelf
+   run` and `tshelf check`.
 
-The installer refuses to run while Transcriber is open or a `transcriber run` is working (a quick `transcriber add` does
+The installer refuses to run while Transcript Shelf is open or a `tshelf run` is working (a quick `tshelf add` does
 not stop it): close the window from its tray icon first (**Quit**), or wait for the run to finish. An upgrade is the same
 installer for a newer version; it replaces the program and keeps your settings, line and engine.
+
+### What Windows shows
+
+The first two ways below let **this one file** through, and the third lets one Defender detection through, each only
+after the file's fingerprint matched. None of them switches Windows' protection off.
+
+- **Most PCs: SmartScreen's blue box, "Windows protected your PC".** It says the app is from an unknown publisher.
+  Choose **More info**, check that the file name is `TranscriptShelf-Setup-<version>.exe`, then choose **Run anyway**.
+  This is the usual way; you answer it once for this file.
+- **To open this file without the box:** right-click the installer in File Explorer, choose **Properties**, and on the
+  **General** tab tick **Unblock**, then **OK**. That removes the "downloaded from the internet" mark from this one file
+  (PowerShell's `Unblock-File` does the same), so Windows no longer asks about it. Only do this after the fingerprint
+  matched.
+- **If Microsoft Defender Antivirus blocks or removes the file:** first make sure the entry is about this installer
+  and that you checked the file's fingerprint before Defender acted; if you could not check it, don't allow it, and
+  report it as [SECURITY.md](../SECURITY.md) says. If you did: open **Windows Security**, **Virus & threat protection**,
+  **Protection history**, select the entry, then **Actions**, **Allow on device**. That allows the detection the entry
+  names on this PC, not only this file, so take it back once Transcript Shelf is installed: **Virus & threat
+  protection**, **Allowed threats**, select it and remove it. If the file had been removed, download it again from the
+  page and check its fingerprint again before running it.
+- **Smart App Control is on, or a work PC's policy blocks unsigned apps:** Windows refuses to run the installer, and
+  there is no way past it for this one app (Smart App Control has no list of allowed apps). Wait for the signed release.
+  Turning Smart App Control off would switch it off for every app, so this guide does not ask you to; on a work PC, ask
+  whoever runs it.
+- **After installing, if Windows blocks the transcripts folder:** that is ransomware protection, and it has its own
+  per-app allow list; see "Windows blocks the transcripts folder" under "Detours".
+
+This guide never asks you to switch off SmartScreen (Windows Security's **Reputation-based protection**) or to exclude
+a folder from scans: those would lower the protection for every file, not just this one.
 
 ### Installing from source
 
@@ -126,11 +165,11 @@ You need Python 3.14 and, for the commands below, a PowerShell window in the pro
 2. `.venv\Scripts\python.exe -m pip install --require-hashes --only-binary=:all: -r requirements.txt`, which installs
    the runtime packages (PySide6 and PyYAML). Add `-r requirements-dev.txt` to run the tests. The third file,
    `requirements-build.txt`, is only for building the installer (`packaging\build.ps1`). The speech engine's own
-   packages are not installed here: first setup downloads them (`src\study_transcriber\engine\requirements-engine.txt`
+   packages are not installed here: first setup downloads them (`src\transcript_shelf\engine\requirements-engine.txt`
    pins them).
-3. `.venv\Scripts\python.exe -m pip install -e . --no-deps`, which also gives you the `transcriber` command inside the
+3. `.venv\Scripts\python.exe -m pip install -e . --no-deps`, which also gives you the `tshelf` command inside the
    `.venv`.
-4. `.venv\Scripts\python.exe -m study_transcriber` starts the window.
+4. `.venv\Scripts\python.exe -m transcript_shelf` starts the window.
 
 Every `requirements*.txt` is hash-pinned; pip refuses a file whose hash differs.
 
@@ -164,7 +203,7 @@ When a note is filed, its captions are kept as `<number>.srt` in `captions\` ins
 transcripts folder). What is kept are the short lines timed to the speech that the engine made; they are checked against
 what was said when the note is filed, and **Save subtitles…** in the reader saves them. If they fail that check, the
 engine's own long captions (about 30 seconds each) are kept instead, and the same button saves them; its save dialog
-is then titled **Save long captions (about 30 seconds each)**. Deleting a note does not delete its captions, and uninstalling Transcriber removes them (save
+is then titled **Save long captions (about 30 seconds each)**. Deleting a note does not delete its captions, and uninstalling Transcript Shelf removes them (save
 the ones you want first).
 
 ## The phone route
@@ -172,7 +211,7 @@ the ones you want first).
 Sharing a post from your phone needs a GitHub account, an Android phone and the free app HTTP Shortcuts. The whole
 route is in [PHONE.md](PHONE.md): making the inbox and the two keys (fine-grained, the inbox only, Issues read and
 write, 366 days, made the same day), installing the app, importing the shortcut, and renewing the keys before they
-expire. Transcriber's own guide buttons in Settings open that file.
+expire. Transcript Shelf's own guide buttons in Settings open that file.
 
 ## Detours that cost time
 
@@ -180,7 +219,7 @@ expire. Transcriber's own guide buttons in Settings open that file.
   Documents, Pictures, Music and Videos, and treats a new program as unknown. That is why the suggested folder is
   in your user folder instead. If it blocks a folder anyway, the window shows "Windows is blocking the transcripts
   folder" with the steps: **Open Windows Security**, Add an allowed app, Recently blocked apps, pick
-  `TranscriberApp.exe` (and `transcriber.exe` if the command was blocked), then quit Transcriber from its tray icon
+  `TranscriptShelf.exe` (and `tshelf.exe` if the command was blocked), then quit Transcript Shelf from its tray icon
   and open it again. Not in the list? Press **Copy program location** and use Browse all apps. Or move the folder
   out of the guarded places and set `TRANSCRIPTS_PATH` in the settings file.
 - **A program installed while setup is open is not seen.** Press **Check again**, or switch to another window and
@@ -189,8 +228,8 @@ expire. Transcriber's own guide buttons in Settings open that file.
   drives do not support. Pick a folder on your main drive.
 - **A folder inside OneDrive or another Git repository.** It works, but that software may copy your notes too; the
   step says so.
-- **SmartScreen warns about the installer.** Expected until it is signed; see "Installing from the installer".
-- **The installer says Transcriber is running.** Quit it from its tray icon (or let a `transcriber run` finish), then
+- **SmartScreen warns about the installer.** Expected until it is signed; see "What Windows shows".
+- **The installer says Transcript Shelf is running.** Quit it from its tray icon (or let a `tshelf run` finish), then
   run the installer again.
 - **HTTP Shortcuts asks "Text to send" on every share.** An older shortcut left variables with the same names, and
   the app merged them with the imported ones. Delete the old variables (see [PHONE.md](PHONE.md#detours)).

@@ -22,17 +22,17 @@ from PySide6.QtWidgets import QFrame, QLabel, QLineEdit, QListWidget, QPushButto
 from test_switcher import FakeSwitch
 from test_window import FakeLine
 
-from study_transcriber import _version, credential, net, settings_screen, theme
-from study_transcriber.background import Background
-from study_transcriber.engine_setup import SetupResult
-from study_transcriber.gate import WorkerGate
-from study_transcriber.notices import Notice
-from study_transcriber.progress import ProgressBox
-from study_transcriber.proc import Result, run
-from study_transcriber.settings import DEFAULT_WORD_LIST, file_stamp, load_settings, write_values
-from study_transcriber.settings_screen import SettingsScreen, join_words, split_words
-from study_transcriber.switcher import DeviceSwitcher
-from study_transcriber.window import MainWindow
+from transcript_shelf import _version, credential, net, settings_screen, theme
+from transcript_shelf.background import Background
+from transcript_shelf.engine_setup import SetupResult
+from transcript_shelf.gate import WorkerGate
+from transcript_shelf.notices import Notice
+from transcript_shelf.progress import ProgressBox
+from transcript_shelf.proc import Result, run
+from transcript_shelf.settings import DEFAULT_WORD_LIST, file_stamp, load_settings, write_values
+from transcript_shelf.settings_screen import SettingsScreen, join_words, split_words
+from transcript_shelf.switcher import DeviceSwitcher
+from transcript_shelf.window import MainWindow
 
 TODAY = date(2026, 11, 20)
 INBOX = "someone/inbox"
@@ -184,7 +184,7 @@ def test_the_fields_show_what_the_file_holds(make, tmp_path):
     assert screen.inboxEdit.text() == "someone/inbox" and screen.expiryEdit.text() == "2026-12-02"
     assert screen.themeChoice.currentText() == "Light"
     assert [screen.wordsList.item(i).text() for i in range(screen.wordsList.count())] == ["Claude", "n8n"]
-    assert text_of(screen, "versionLabel") == f"Transcriber {_version.__version__}"
+    assert text_of(screen, "versionLabel") == f"Transcript Shelf {_version.__version__}"
 
 
 def test_the_defaults_show_when_the_file_is_empty(make, tmp_path):
@@ -294,7 +294,7 @@ def test_a_write_that_fails_says_so_and_keeps_the_screen_open(make, home, monkey
     def broken(source, target):
         raise PermissionError(13, "denied")
 
-    monkeypatch.setattr("study_transcriber.settings.os.replace", broken)
+    monkeypatch.setattr("transcript_shelf.settings.os.replace", broken)
     screen.saveButton.click()
     assert read_file(home) == "# mine\n" and screen.left == []
     assert "could not be saved" in text_of(screen, "statusLine")
@@ -528,15 +528,15 @@ def test_no_inbox_means_credential_manager_is_not_asked(make, monkeypatch, canar
     monkeypatch.setattr(credential, "exists", lambda: (asked.append(1), real_exists())[1])
     screen = make("")
     assert asked == [] and text_of(screen, "keyStatus") == "No phone inbox set up, so no laptop key is used."
-    screen = make("INBOX_REPO=you/transcriber-inbox\n")
+    screen = make("INBOX_REPO=you/transcript-shelf-inbox\n")
     assert asked and text_of(screen, "keyStatus") == "A laptop key is saved on this laptop."
 
 
 def test_the_key_status_never_shows_the_key(make, canary):
-    screen = make("INBOX_REPO=you/transcriber-inbox\n")
+    screen = make("INBOX_REPO=you/transcript-shelf-inbox\n")
     assert text_of(screen, "keyStatus") == "No laptop key saved yet."
     credential.save(canary)
-    screen = make("INBOX_REPO=you/transcriber-inbox\n")
+    screen = make("INBOX_REPO=you/transcript-shelf-inbox\n")
     assert text_of(screen, "keyStatus") == "A laptop key is saved on this laptop."
     assert canary not in " ".join(every_text(screen)) and canary[:6] not in " ".join(every_text(screen))
 
@@ -740,7 +740,7 @@ def test_key_never_in_settings_file_logs_or_errors(make, qtbot, github, canary, 
     settings. Afterwards it is nowhere but the Credential Manager: not in any file of the working folder, any log record,
     any text on the screen, any answer to a question, or the words handed back to the window."""
     caplog.set_level(logging.DEBUG)
-    logging.getLogger("study_transcriber.settings_screen").warning("capture check %s", "marker")
+    logging.getLogger("transcript_shelf.settings_screen").warning("capture check %s", "marker")
     assert "capture check marker" in caplog.text  # the capture sees this logger, so an empty result below means none
     screen = make("# mine\nINBOX_REPO=someone/inbox\n")
     seen_texts: list[str] = []
@@ -973,7 +973,7 @@ def test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the
     assert f"TRANSCRIPTS_REMOTE={HTTPS}" in read_file(home)  # kept for the next start
     assert len(told) == 1 and "WORD_LIST" in told[0]  # the call was made, and it carried the words
     assert "TRANSCRIPTS_REMOTE" not in told[0]
-    assert "next time Transcriber opens" in screen.left[0]  # and the screen says the address waits for the next start
+    assert "next time Transcript Shelf opens" in screen.left[0]  # and the screen says the address waits for the next start
 
     # 2. The folder changed in this same Save, to one that is not the worker's.
     told = []
@@ -984,7 +984,7 @@ def test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the
     assert f"TRANSCRIPTS_REMOTE={HTTPS}" in read_file(home)
     assert told == [{"TRANSCRIPTS_PATH": str(other)}]  # the call was made with the other change, and held no address
     assert screen.left[0] == ("Saved. The folder, inbox, expiry date and backup address are used the next time "
-                              "Transcriber opens.")  # the reply says the address waits too
+                              "Transcript Shelf opens.")  # the reply says the address waits too
 
     # 3. Control: the saved folder is the worker's own folder, so the address is told.
     told = []
@@ -1045,7 +1045,7 @@ def test_nothing_is_told_when_nothing_could_be_saved(make, home, monkeypatch):
         raise PermissionError(13, "denied")
 
     screen.inboxEdit.setText("someone/inbox")
-    monkeypatch.setattr("study_transcriber.settings.os.replace", broken)
+    monkeypatch.setattr("transcript_shelf.settings.os.replace", broken)
     screen.saveButton.click()
     assert told == [] and screen.left == []
 
@@ -1054,11 +1054,11 @@ def test_only_the_folder_the_inbox_and_the_expiry_wait_for_the_next_start(make):
     screen = make("")
     screen.expiryEdit.setText("2027-01-01")
     screen.saveButton.click()
-    assert screen.left[0] == "Saved. The folder, inbox and expiry date are used the next time Transcriber opens."
+    assert screen.left[0] == "Saved. The folder, inbox and expiry date are used the next time Transcript Shelf opens."
     screen = make("")
     screen.transcriptsEdit.setText(r"E:\elsewhere")
     screen.saveButton.click()
-    assert "next time Transcriber opens" in screen.left[0]
+    assert "next time Transcript Shelf opens" in screen.left[0]
 
 
 @pytest.mark.parametrize("separator", ["\u2028", "\x85"])
@@ -1093,6 +1093,25 @@ def test_programs_found_are_listed_after_a_check_on_the_background_thread(make, 
     assert where["yt-dlp"] == "Not found" and where["Speech engine"] == "Not found"  # nothing in this home
     assert screen.program_rows["Deno"][0].text() == "Deno (optional)" and screen.program_rows["Git"][0].text() == "Git"
     assert settings.engine == home / "engine"
+
+
+def test_a_long_program_path_stays_on_one_line_with_the_whole_path_in_its_tip(make, qtbot):
+    # A path with no spaces cannot wrap: it ran past the panel's edge and was cut mid-letter (Task 12, against the
+    # approved Settings drawing, which ends a long path with "...").
+    long_path = ("C:\\Users\\MU-person\\AppData\\Local\\Microsoft\\WinGet\\Packages\\"
+                 "Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-8.0-full_build\\bin\\ffmpeg.EXE")
+    table = dict(PROGRAMS_OK, ffmpeg=long_path)
+    screen = make("", which=lambda name: table.get(name))
+    screen.resize(900, 700)
+    screen.show()
+    qtbot.waitExposed(screen)
+    settle(qtbot, screen)
+    long_row, short_row = screen.program_rows["FFmpeg"][1], screen.program_rows["Git"][1]
+    assert long_row.text() == long_path  # the whole path is still the label's text (and what a screen reader reads)
+    assert long_row.height() == short_row.height()  # one line, like a short path
+    assert long_row.minimumSizeHint().width() == 0  # it never asks for more width than the panel has
+    assert long_row.fontMetrics().horizontalAdvance(long_path) > long_row.width()  # so this one is cut, with "..."
+    assert long_path in long_row.toolTip() and PROGRAMS_OK["git"] in short_row.toolTip()
 
 
 def test_check_again_runs_the_checks_once_more(make, qtbot):
@@ -1138,6 +1157,41 @@ def test_version_check_says_what_it_found(make, qtbot, routes, words):
     settle(qtbot, screen)
     assert text_of(screen, "versionResult") == words and screen.versionCheck.isEnabled()
     assert github.calls == [("GET", net.RELEASES_PATH, None, None)]  # no key
+
+
+def test_the_download_page_button_shows_only_when_a_newer_version_is_out(make, qtbot):
+    github = FakeGitHub(release("v0.3.0"))
+    screen = make("", github=github)
+    button = screen.versionDownload
+    assert button.text() == "Open the download page" and not button.isVisible()  # nothing checked yet
+    shown = []
+    for routes, expected in [
+        (release("v0.3.0"), True),
+        (release("v0.2.0"), False),
+        (release("v0.3.0"), True),
+        (release("v0.1.0"), False),
+        (release("v0.3.0"), True),
+        ({("GET", net.RELEASES_PATH): response(404, NOT_FOUND)}, False),
+        (release("v0.3.0"), True),
+        (release("nightly"), False),
+        (release("v0.3.0"), True),
+        ({("GET", net.RELEASES_PATH): net.NetError("The connection to the server failed.")}, False),
+        (release("v0.3.0"), True),
+        ({("GET", net.RELEASES_PATH): response(500)}, False),
+    ]:
+        github.routes = dict(routes)
+        screen.versionCheck.click()
+        assert not button.isVisible()  # while checking, whatever the last answer was
+        settle(qtbot, screen)
+        assert button.isVisible() is expected, routes
+        shown.append(expected)
+    assert shown.count(True) == 6 and shown.count(False) == 6  # the comparison saw both states
+
+
+def test_the_download_page_button_names_its_purpose_and_is_reached_by_keyboard(make):
+    screen = make("")
+    assert screen.versionDownload.accessibleName() == "Open the download page for the newer version in your browser"
+    assert screen.versionDownload.focusPolicy() == Qt.FocusPolicy.StrongFocus
 
 
 def test_the_screen_says_how_each_part_stays_current(make):
@@ -1359,7 +1413,7 @@ def test_the_settings_file_opens_in_notepad_by_its_full_path(tmp_path, monkeypat
     Windows' own Notepad, named by its full path, and nothing else is opened that way."""
     from conftest import REAL_OPEN_SETTINGS_FILE
 
-    from study_transcriber import opener, proc
+    from transcript_shelf import opener, proc
 
     monkeypatch.setattr(proc, "open_settings_file", REAL_OPEN_SETTINGS_FILE)  # the real one; Notepad itself is recorded
     settings = tmp_path / "settings.env"
@@ -1392,7 +1446,7 @@ def test_a_settings_file_that_cannot_be_opened_says_so(window_for):
 # ---- Task 22, half 1: folder mode in Settings -------------------------------------------------------------------------
 
 def test_folder_mode_backup_controls_hidden(make, qtbot, home):
-    from study_transcriber.settings import file_stamp
+    from transcript_shelf.settings import file_stamp
 
     library = make("")
     assert library.sections["backup"].isVisible() and library.backupEdit.isVisible() and library.backupTest.isVisible()
@@ -1472,7 +1526,7 @@ def wait_background(screen, seconds=5):
 
 def test_a_key_checked_for_the_old_inbox_is_not_stored_after_a_reopen_and_a_save_of_another(make, qtbot, github,
                                                                                          canary, home):
-    from study_transcriber.settings_screen import _InboxGuard
+    from transcript_shelf.settings_screen import _InboxGuard
 
     credential.save(canary)
     guard = _InboxGuard("someone/inbox")
@@ -1492,7 +1546,7 @@ def test_a_key_checked_for_the_old_inbox_is_not_stored_after_a_reopen_and_a_save
 
 
 def test_a_save_in_one_screen_stops_another_open_screens_key_check(make, qtbot, github, canary):
-    from study_transcriber.settings_screen import _InboxGuard
+    from transcript_shelf.settings_screen import _InboxGuard
 
     credential.save(canary)
     guard = _InboxGuard("someone/inbox")
@@ -1512,7 +1566,7 @@ def test_a_save_in_one_screen_stops_another_open_screens_key_check(make, qtbot, 
 
 
 def test_a_key_check_that_nobody_interrupted_is_still_stored(make, qtbot, github, canary):
-    from study_transcriber.settings_screen import _InboxGuard
+    from transcript_shelf.settings_screen import _InboxGuard
 
     guard = _InboxGuard("someone/inbox")
     screen = make("INBOX_REPO=someone/inbox\n", inbox_guard=guard)
@@ -1672,7 +1726,7 @@ def test_the_mismatch_notices_repair_is_a_switch_not_a_no_op(make, qtbot, switch
     mismatch notice, which says to switch in Settings). Choosing the graphics card must start the switch."""
     from test_engine_setup import make_engine_for
 
-    from study_transcriber.engine_setup import engine_problem
+    from transcript_shelf.engine_setup import engine_problem
 
     make_engine_for(home / "engine", "cpu")
     screen = make("", device_switcher=switching.switcher)  # no ENGINE_DEVICE line: the graphics card
@@ -1966,7 +2020,7 @@ def test_an_address_held_back_for_the_next_start_connects_nothing_now(make, bg, 
     screen.saveButton.click()
     assert bg.submit(lambda: None).wait(10)
     assert git.calls == [] and github.calls == [] and push_addresses(converted) == [] and told.changes == []
-    assert "next time Transcriber opens" in screen.left[0]
+    assert "next time Transcript Shelf opens" in screen.left[0]
 
 
 def test_the_connection_runs_off_the_window_thread(make, bg, github, converted):
@@ -2081,7 +2135,7 @@ def test_the_folder_and_mode_come_from_the_settings_actually_written(make, bg, g
     assert asks.replace_asked == 1 and f"TRANSCRIPTS_PATH={other}" in read_file(home)
     assert bg.submit(lambda: None).wait(10)
     assert git.calls == [] and github.calls == [] and push_addresses(converted) == [] and told.changes == []
-    assert "next time Transcriber opens" in screen.left[0]
+    assert "next time Transcript Shelf opens" in screen.left[0]
 
 
 def test_a_hand_edited_mode_decides_too(make, bg, github, converted, home, asks):

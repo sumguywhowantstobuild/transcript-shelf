@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import captions, proc, search_path
+from transcript_shelf import captions, proc, search_path
 
 
 @pytest.fixture(autouse=True)
@@ -210,7 +210,7 @@ def test_the_engine_environment_keeps_its_libs_first_after_a_refresh(monkeypatch
 
 def test_each_launcher_builds_its_environment_when_it_runs(monkeypatch, tmp_path):
     """The git helpers copy ``os.environ`` at the moment of the call, never a copy kept from an earlier time."""
-    from study_transcriber import commit, repo, setup_steps
+    from transcript_shelf import commit, repo, setup_steps
 
     monkeypatch.setenv("PATH", r"C:\mu-own")
     seen: list[dict] = []

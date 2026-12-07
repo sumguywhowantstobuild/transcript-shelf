@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import resources
+from transcript_shelf import resources
 
 PACKAGE = Path(resources.__file__).parent
 
@@ -21,7 +21,7 @@ def test_path_does_not_check_the_file_exists():
 def test_path_in_a_frozen_bundle_is_under_meipass(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
-    assert resources.path("engine_helper.py") == tmp_path / "study_transcriber" / "engine_helper.py"
+    assert resources.path("engine_helper.py") == tmp_path / "transcript_shelf" / "engine_helper.py"
 
 
 @pytest.mark.parametrize("name", [

@@ -6,12 +6,30 @@ non-goals), changed by the [2026-11-01 transcripts repo amendment](design/2026-1
 the [2026-11-02 engine amendment](design/2026-11-02-engine-without-buzz-design.md), and the
 [2026-11-20 amendment](design/2026-11-20-anyone-can-use-it-design.md) (usable without Ariel's setup). This page holds
 the problem, size
-and the tasks people come to do (added 2026-11-09).
+and the tasks people come to do (added 2026-11-09), the message card and the releases (added 2026-12-05).
+
+## Message card
+Approved by Ariel 2026-12-05. The name, look, page, video, README, release notes and portfolio entry quote it.
+
+- **What it is:** a free Windows app that turns the videos you save on your phone into text notes in a folder on your
+  laptop.
+- **Who it is for first:** someone who saves useful videos on TikTok, Instagram, Facebook or X and never goes back to
+  them.
+- **The top three, in order:**
+  1. Share from your phone or paste a link, and the transcript is filed for you.
+  2. The transcribing runs on your own laptop: your videos and notes are never sent to the app's maker or any service,
+     unless you choose to back up your notes to your own GitHub.
+  3. Free and open source, with no graphics card or Git needed, and nothing to sign up for to paste links or drop
+     files (sharing from the phone uses your own free GitHub account).
+- **Tone:** plain, calm, honest.
+- **It never claims:** perfect transcripts; that Microsoft has approved it (the early preview is unsigned); that it
+  works offline (it contacts the video sites and a few named download places); that it gets private videos or gets
+  around a site's rules; that it runs on a Mac or an iPhone.
 
 ## Problem
 Ariel finds useful posts while scrolling on the phone and taps Save in TikTok, Facebook, Instagram and X, then never
 goes back to them. Getting what a video says into notes by hand takes about 2 to 3 minutes a video, at about 100 videos
-a week (an estimate, timed at the live check).
+a week (an estimate, never measured).
 
 ## Who it's for
 Ariel first, on Ariel's own laptop and Android phone; Ariel decides. It is also a portfolio piece with its own landing
@@ -25,6 +43,13 @@ own folders and keys.
 One person; about 100 items a week, mostly 2 to 3 minute videos, some an hour or more; a burst of shares or pastes
 after a browsing session; a one-off catch-up of about 100 saved items. No growth planned. (Ariel, 2026-11-09)
 
+## Releases
+- **0.2.0, the public preview (this release):** an unsigned per-user installer from the project's GitHub releases,
+  offered by the download page at https://transcript-shelf.arielmaningas.com/ with its fingerprint and what Windows
+  will show before it runs.
+- **Later:** a signed installer (to be applied for with the SignPath Foundation's free code signing for open-source
+  projects), then a winget listing. The page and the guides claim neither until it is true.
+
 ## Why build it
 No free tool files transcripts by platform and tags where Claude sessions can read them; the closest paid service
 (about $11 a month) takes the links but files nothing, keeps no word list and is not offline. Checked 2026-10-29 and
@@ -37,7 +62,7 @@ Approved by Ariel 2026-11-09. ✅ works today · 🔨 planned · ❓ a gap waiti
 1. First setup on a laptop: programs, speech engine, transcripts repo, phone inbox and its laptop key, settings,
    shortcut, a test link; for Ariel, or a stranger from the open-source guide. A stranger needs no NVIDIA card (the
    processor is used) and no Git (a plain folder). 🔨 partly
-2. Set up the phone: install the share app, add its key, put "Send to transcriber" in the Share menu, try one share. 🔨
+2. Set up the phone: install the share app, add its key, put "Send to Transcript Shelf" in the Share menu, try one share. 🔨
 3. Change a setting, or add a word that keeps coming out wrong. ✅ by editing a file
 
 **Every day**

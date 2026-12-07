@@ -1,4 +1,4 @@
-"""The phone button: the HTTP Shortcuts import file ``phone/send-to-transcriber.json`` (Task 15, half 1).
+"""The phone button: the HTTP Shortcuts import file ``phone/send-to-transcript-shelf.json`` (Task 15, half 1).
 
 The file is read as data (no phone is needed): its shape is checked against the importer of HTTP Shortcuts 4.10.0
 (MIT, https://github.com/Waboodoo/HTTP-Shortcuts, tag ``v4.10.0``: ``import_export/ImportExport.kt``, ``models/``,
@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import resources
+from transcript_shelf import resources
 
-FILE = "phone/send-to-transcriber.json"
+FILE = "phone/send-to-transcript-shelf.json"
 PACKAGE = Path(resources.__file__).parent
 PYPROJECT = PACKAGE.parent.parent / "pyproject.toml"
 
@@ -176,9 +176,9 @@ def test_file_passes_the_importers_own_validation_rules(data):
     assert len(ids) == len(set(ids)) and len(keys) == len(set(keys)) and len(ids) == 2 + 4
 
 
-def test_one_category_one_shortcut_named_send_to_transcriber(data):
+def test_one_category_one_shortcut_named_send_to_transcript_shelf(data):
     assert len(data["categories"]) == 1 and len(data["categories"][0]["shortcuts"]) == 1
-    assert data["categories"][0]["shortcuts"][0]["name"] == "Send to transcriber"
+    assert data["categories"][0]["shortcuts"][0]["name"] == "Send to Transcript Shelf"
 
 
 def test_launcher_flag_is_on_and_share_variable_is_set_up(shortcut, variables):
@@ -242,7 +242,7 @@ def test_key_shape_scan_finds_every_shape_it_names():
     for name, sample in pieces.items():
         assert key_shapes_in(f'{{"value": "{sample}"}}'), name
     assert len({tuple(key_shapes_in(sample)) for sample in pieces.values()}) == 6
-    for harmless in ("Send to transcriber", str(uuid.uuid4()), "ab12" * 9, "https://api.github.com/repos"):
+    for harmless in ("Send to Transcript Shelf", str(uuid.uuid4()), "ab12" * 9, "https://api.github.com/repos"):
         assert key_shapes_in(harmless) == []
 
 
@@ -371,7 +371,7 @@ def test_the_file_ships_as_package_data():
     """The file is listed in ``pyproject.toml``'s package data and found on disk by that list (as ``fonts/*`` is;
     the engine's files go into the installer's bundle with the rest of the package in a later task)."""
     config = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
-    patterns = config["tool"]["setuptools"]["package-data"]["study_transcriber"]
+    patterns = config["tool"]["setuptools"]["package-data"]["transcript_shelf"]
     listed = {path for pattern in patterns for path in PACKAGE.glob(pattern)}
     assert resources.path(FILE) in listed
     assert PACKAGE / "phone" / "no-such-file.json" not in listed  # the list is read from disk, not made up

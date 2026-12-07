@@ -16,25 +16,25 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
-from study_transcriber import theme, tray, worker
-from study_transcriber.commit import BackupState
-from study_transcriber.download import StepFailed
-from study_transcriber.line import FiledNote, MemoryLine
-from study_transcriber.linestore import LineStore
-from study_transcriber.progress import Progress, ProgressBox
-from study_transcriber.tray import (
+from transcript_shelf import mark, theme, tray, worker
+from transcript_shelf.commit import BackupState
+from transcript_shelf.download import StepFailed
+from transcript_shelf.line import FiledNote, MemoryLine
+from transcript_shelf.linestore import LineStore
+from transcript_shelf.progress import Progress, ProgressBox
+from transcript_shelf.tray import (
     CloseQuestion, Emptied, NewNeed, Notifier, PhoneRefused, StillWorking, Stuck, TrayIcon, Watcher, icon_pixmap,
     status_line, tray_state,
 )
-from study_transcriber.window import MainWindow
+from transcript_shelf.window import MainWindow
 
 LINK = "https://www.tiktok.com/@someone/video/7001"
 OTHER = "https://www.youtube.com/watch?v=abc123"
 THIRD = "https://www.facebook.com/watch/?v=33"
 IDLE_WORDS = "Idle. Nothing waiting."
-STILL_WORKING_BODY ="Transcriber keeps going in the tray and tells you when all is done."
+STILL_WORKING_BODY ="Transcript Shelf keeps going in the tray and tells you when all is done."
 STALL = "No new text for 10 minutes, so the run was stopped. The audio is kept."
-SHOTS = os.environ.get("STUDY_TRANSCRIBER_SHOTS")  # set by the builder to take the screenshots; unset in the suite
+SHOTS = os.environ.get("TRANSCRIPT_SHELF_SHOTS")  # set by the builder to take the screenshots; unset in the suite
 
 
 def item(id, url=LINK, title="", message="", step="", interrupted=0, attempts=1):
@@ -191,7 +191,7 @@ def test_the_last_links_failure_is_told_once_by_the_empty_notification():
 def test_a_stalled_run_is_told_as_stuck_and_an_unstoppable_one_by_the_stuck_signal():
     w, _ = watcher()
     stalled = item(1, title="Slow", message=STALL)
-    from study_transcriber import captions
+    from transcript_shelf import captions
     unstoppable = item(2, title="Hung", message=captions.UNSTOPPABLE_MESSAGE + " Kept.")
     waiting = item(3)
     w.update(snap(), False, "unknown", 0.0, 100.0)
@@ -211,7 +211,7 @@ def test_the_stuck_signal_makes_a_failure_stuck_whatever_its_message_says():
 
 
 def test_the_last_links_stuck_run_is_one_notification_with_its_instructions():
-    from study_transcriber import captions
+    from transcript_shelf import captions
     for message, kind in ((STALL, "stall"), (captions.UNSTOPPABLE_MESSAGE + " Kept.", "unstoppable")):
         w, _ = watcher({"n": 2})
         entry = item(1, title="Last", message=message)
@@ -356,20 +356,7 @@ def _count(image, colour: str, tolerance=6) -> int:
     return found
 
 
-@pytest.mark.parametrize("size", [16, 20, 32])
-@pytest.mark.parametrize("light_taskbar", [False, True])
-def test_tray_icon_states(size, light_taskbar):
-    t = theme.TOKENS["light" if light_taskbar else "dark"]
-    shown = {}
-    for state in ("idle", "working", "needs"):
-        image = icon_pixmap(state, size, light_taskbar).toImage()
-        assert (image.width(), image.height()) == (size, size)
-        glyph = _count(image, t["text"], 40)
-        assert glyph > 0, f"{state}: the waveform was not drawn"  # an empty picture must not pass as 'no dot'
-        shown[state] = (_count(image, t["accent"], 4), _count(image, t["danger"], 4))
-    assert shown["idle"] == (0, 0)  # plain when idle
-    assert shown["working"][0] > 0 and shown["working"][1] == 0  # amber dot
-    assert shown["needs"][1] > 0 and shown["needs"][0] == 0  # red dot
+# The tray's drawings, its state dot and high contrast are tested in test_mark.py, beside the rest of the mark.
 
 
 @pytest.mark.parametrize("stored, light", [(1, True), (0, False)])
@@ -410,20 +397,21 @@ def test_the_taskbar_shade_falls_back_to_qt_when_windows_cannot_say(qapp, monkey
     assert tray._taskbar_is_light() is True
 
 
-def test_icon_dot_is_nine_pixels_at_thirty_two():
-    assert tray.dot_diameter(32) == 9
-    assert tray.dot_diameter(16) < tray.dot_diameter(20) < tray.dot_diameter(32)
+def test_icon_dot_grows_with_the_icon_and_doubles_with_it():
+    """The tray's own drawings and the dot's placing are in test_mark.py."""
+    assert mark.dot_box(16)[2] < mark.dot_box(20)[2] < mark.dot_box(24)[2] < mark.dot_box(32)[2]
+    assert all(mark.dot_box(2 * size) == tuple(2 * v for v in mark.dot_box(size)) for size in (16, 20, 24))
 
 
 def test_tray_icon_menu_tooltip_and_clicks(qtbot):
     icon = TrayIcon()
-    assert icon.state == "idle" and icon.toolTip() == "Transcriber: Idle. Nothing waiting."
+    assert icon.state == "idle" and icon.toolTip() == "Transcript Shelf: Idle. Nothing waiting."
     texts = [a.text() for a in icon.contextMenu().actions()]
-    assert texts == ["Idle. Nothing waiting.", "Open Transcriber", "Quit"]
+    assert texts == ["Idle. Nothing waiting.", "Open Transcript Shelf", "Quit"]
     assert icon.statusAction.isEnabled() is False  # the status line is not clickable
     before = icon.icon().cacheKey()
     icon.set_state("working", "Transcribing 9:23 of 14:46 · 2 waiting")
-    assert icon.state == "working" and icon.toolTip() == "Transcriber: Transcribing 9:23 of 14:46 · 2 waiting"
+    assert icon.state == "working" and icon.toolTip() == "Transcript Shelf: Transcribing 9:23 of 14:46 · 2 waiting"
     assert icon.statusAction.text() == "Transcribing 9:23 of 14:46 · 2 waiting"
     assert icon.icon().cacheKey() != before
     icon.set_state("needs", "1 needs you · nothing running")
@@ -456,7 +444,7 @@ def test_tray_icon_menu_tooltip_and_clicks(qtbot):
 def test_close_question_words_and_buttons(qtbot):
     box = CloseQuestion(1, 2)
     qtbot.addWidget(box)
-    assert box.windowTitle() == "Transcriber" and box.isModal()
+    assert box.windowTitle() == "Transcript Shelf" and box.isModal()
     assert box.titleLabel.text() == "Still working: 1 running, 2 waiting"
     assert box.bodyLabel.text() == ("Keep going in the tray and you'll get a notification when all is done. Or quit "
                                     "now: the line is kept, and it carries on next time you open it.")
@@ -879,18 +867,18 @@ def test_a_notification_opens_the_part_that_needs_you(qtbot, rig):
 
 def test_the_window_tells_the_tray_what_is_going_on(rig):
     rig.window._tray_poll()
-    assert rig.tray.state == "idle" and rig.tray.toolTip() == "Transcriber: Idle. Nothing waiting."
+    assert rig.tray.state == "idle" and rig.tray.toolTip() == "Transcript Shelf: Idle. Nothing waiting."
     entry = run_one(rig.line)
     rig.line.add(OTHER, "")
     rig.box.set(Progress("transcribe", 0.0, 886, at=563.0, of=886.0))
     rig.window._tray_poll()
     assert rig.tray.state == "working"
-    assert rig.tray.toolTip() == "Transcriber: Transcribing 9:23 of 14:46 · 1 waiting"
+    assert rig.tray.toolTip() == "Transcript Shelf: Transcribing 9:23 of 14:46 · 1 waiting"
     rig.line.fail(entry.id, "download", "x")
     rig.box.set(None)
     rig.line.remove(rig.line.snapshot().waiting[0].id)
     rig.window._tray_poll()
-    assert rig.tray.state == "needs" and rig.tray.toolTip() == "Transcriber: 1 needs you · nothing running"
+    assert rig.tray.state == "needs" and rig.tray.toolTip() == "Transcript Shelf: 1 needs you · nothing running"
 
 
 def test_all_done_is_told_once_when_the_window_is_behind(rig):
@@ -948,7 +936,7 @@ class Checks:
 
     def say(self, problem):
         """The next check ends with ``problem`` (None: it listed fine); ``"no key"`` and ``"no inbox"`` for those."""
-        from study_transcriber.inbox import Collected, Outcome
+        from transcript_shelf.inbox import Collected, Outcome
         if problem == "no inbox":
             self.answers.append(Outcome(False, False, "", None))
         elif problem == "no key":
@@ -1029,8 +1017,8 @@ def test_a_window_with_no_tray_still_shows_the_refused_key_on_the_board(qtbot, t
 
 def test_the_stuck_signal_reaches_the_tray_through_the_progress_box(rig):
     """The window takes ``take_stuck()`` once and gives it to both the board notice and the tray."""
-    from study_transcriber import captions
-    from study_transcriber.progress import failed_reporter
+    from transcript_shelf import captions
+    from transcript_shelf.progress import failed_reporter
     rig.window.hide()
     rig.window._poll()
     first = run_one(rig.line)
@@ -1048,8 +1036,8 @@ def test_the_stuck_signal_reaches_the_tray_through_the_progress_box(rig):
 
 
 def test_the_last_links_stuck_run_is_one_notification_with_instructions_in_the_window(rig):
-    from study_transcriber import captions
-    from study_transcriber.progress import failed_reporter
+    from transcript_shelf import captions
+    from transcript_shelf.progress import failed_reporter
     rig.window.hide()
     rig.window._poll()
     only = run_one(rig.line)
@@ -1194,7 +1182,7 @@ def test_a_deliberate_quit_never_counts_as_a_stop(tmp_path):
 def test_carrying_on_words():
     running = item(1, title="How I automate client onboarding")
     assert tray.carrying_words(running) == (
-        'Carrying on: "How I automate client onboarding" was running when Transcriber stopped, so it starts again. '
+        'Carrying on: "How I automate client onboarding" was running when Transcript Shelf stopped, so it starts again. '
         "If it stops again, it goes to Needs you.")
     assert tray.carrying_words(item(2, url="https://www.tiktok.com/@a/video/1")).startswith(
         'Carrying on: "tiktok.com/@a/video/1" was running')
@@ -1265,7 +1253,7 @@ def test_the_tag_sits_right_of_now_and_in_its_own_row_when_narrow(qtbot, tmp_pat
     store.close()
 
 
-# ---- screenshots (only when STUDY_TRANSCRIBER_SHOTS names a folder) -------------------------------------------------
+# ---- screenshots (only when TRANSCRIPT_SHELF_SHOTS names a folder) -------------------------------------------------
 
 @pytest.mark.skipif(not SHOTS, reason="screenshots are taken by the builder, not by the suite")
 @pytest.mark.parametrize("mode", ["dark", "light"])
@@ -1274,12 +1262,13 @@ def test_take_screenshots(qtbot, tmp_path, qapp, mode):
     folder.mkdir(parents=True, exist_ok=True)
     theme.apply(qapp, mode)
     for state in ("idle", "working", "needs"):
-        for size in (16, 20, 32):
-            for taskbar in ("dark", "light"):
+        for size in (16, 20, 24, 32):
+            for taskbar in ("dark", "light", "contrast"):  # high contrast: Windows' "Night sky" text on black
                 flat = QPixmap(size, size)  # on a taskbar's own colour, then enlarged without smoothing
-                flat.fill(QColor("#F3F3F3" if taskbar == "light" else "#202020"))
+                flat.fill(QColor({"light": "#F3F3F3", "dark": "#202020", "contrast": "#000000"}[taskbar]))
                 painter = QPainter(flat)
-                painter.drawPixmap(0, 0, icon_pixmap(state, size, taskbar == "light"))
+                painter.drawPixmap(0, 0, icon_pixmap(state, size, taskbar == "light",
+                                                     high_contrast="#FFFFFF" if taskbar == "contrast" else None))
                 painter.end()
                 flat.scaled(size * 8, size * 8, Qt.AspectRatioMode.KeepAspectRatio,
                             Qt.TransformationMode.FastTransformation).save(
@@ -1319,5 +1308,5 @@ def test_take_screenshots(qtbot, tmp_path, qapp, mode):
 
 
 def tray_reply(entry):
-    from study_transcriber.progress import Reply
+    from transcript_shelf.progress import Reply
     return Reply("plain", tray.carrying_words(item(entry.id, title="How I automate client onboarding")))

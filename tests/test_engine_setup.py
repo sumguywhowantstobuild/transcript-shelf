@@ -20,10 +20,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from study_transcriber import engine_setup, lock, net, resources
-from study_transcriber.engine_setup import (OWNED_MARKER, Pin, SetupResult, SetupStep, engine_problem,
+from transcript_shelf import engine_setup, lock, net, resources
+from transcript_shelf.engine_setup import (OWNED_MARKER, Pin, SetupResult, SetupStep, engine_problem,
                                               setup_engine)
-from study_transcriber.proc import Result
+from transcript_shelf.proc import Result
 
 HOLDER = Path(__file__).parent / "helpers" / "hold_lock.py"
 RUN_MAIN = Path(__file__).parent / "helpers" / "run_setup_main.py"
@@ -216,7 +216,7 @@ def tree(folder: Path) -> dict[str, bytes]:
 
 @pytest.fixture
 def holder(tmp_path):
-    """A child process holding the real tool lock on tmp_path/home, as a running Transcriber would."""
+    """A child process holding the real tool lock on tmp_path/home, as a running Transcript Shelf would."""
     home = tmp_path / "locked-home"
     home.mkdir()
     process = subprocess.Popen([sys.executable, str(HOLDER), str(home)], stdout=subprocess.PIPE, text=True)
@@ -301,6 +301,24 @@ def test_every_requirement_is_pinned_with_hashes():
     for block in blocks:
         if re.match(r"[A-Za-z0-9_.\-]+==", block):
             assert "--hash=sha256:" in block, block.split("\\")[0]
+
+
+def test_filelock_is_pinned_to_the_clean_version_by_hand():
+    lines = resources.path("engine/requirements-engine.txt").read_text(encoding="utf-8").splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith("filelock==")]
+    assert len(starts) == 1
+    block = [lines[starts[0]]]
+    for line in lines[starts[0] + 1:]:
+        if not line.startswith("    "):
+            break
+        block.append(line)
+    assert block == [
+        "filelock==4.3.0 \\",
+        "    --hash=sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979",
+        "    # via huggingface-hub",
+        "    # moved by hand on 2026-12-07 from 4.2.7 (30 published advisories) to 4.3.0, outside the pip-compile cutoff above",
+    ]
+    assert not [line for line in lines if re.match(r"filelock==4\.2\.7\b", line)]  # the advised version stays out
 
 
 def test_pip_command_and_helper_are_exactly_as_frozen(env):
@@ -410,7 +428,7 @@ def test_refused_while_tool_running(holder, env):
     reservation = engine_setup.LockReservation(holder)
     result = setup_engine(holder, holder / "engine", env.steps.append, reservation, fetch=env.fetch, run=env.run,
                           helper=env.helper, sleep=env.sleeps.append)
-    assert result == SetupResult(False, "Close Transcriber first; the engine setup can't run while it is open.")
+    assert result == SetupResult(False, "Close Transcript Shelf first; the engine setup can't run while it is open.")
     assert env.fetch.calls == [] and env.run.calls == [] and env.steps == []
     assert not (holder / "engine").exists() and not (holder / "engine.new").exists()
 
@@ -418,7 +436,7 @@ def test_refused_while_tool_running(holder, env):
 def test_a_second_setup_is_refused_the_same_way_and_the_lock_is_given_back(tmp_path):
     first, second = engine_setup.LockReservation(tmp_path), engine_setup.LockReservation(tmp_path)
     assert first.take() is None
-    assert second.take() == "Close Transcriber first; the engine setup can't run while it is open."
+    assert second.take() == "Close Transcript Shelf first; the engine setup can't run while it is open."
     first.give_back()
     assert second.take() is None
     second.give_back()
@@ -982,7 +1000,7 @@ def test_main_prints_each_step_and_the_message_and_exits_0(env, monkeypatch, cap
         report(SetupStep("self-check", "", None, None))
         return SetupResult(True, DONE)
 
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(env.home))
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(env.home))
     monkeypatch.setattr(engine_setup, "setup_engine", fake_setup)
     assert engine_setup.main([]) == 0
     lines = capsys.readouterr().out.splitlines()
@@ -997,7 +1015,7 @@ def test_main_builds_in_the_engine_folder_the_settings_name(env, monkeypatch, ca
     seen = {}
     elsewhere = env.tmp / "elsewhere" / "speech engine"
     (env.home / "settings.env").write_text(f"ENGINE_PATH={elsewhere}\n", encoding="utf-8")
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(env.home))
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(env.home))
     monkeypatch.setattr(engine_setup, "setup_engine",
                         lambda home, engine, report, reserve, **k: seen.update(engine=engine) or SetupResult(True, DONE))
     assert engine_setup.main([]) == 0 and seen["engine"] == elsewhere
@@ -1005,7 +1023,7 @@ def test_main_builds_in_the_engine_folder_the_settings_name(env, monkeypatch, ca
 
 def test_main_stops_with_the_settings_message_on_a_bad_settings_file(env, monkeypatch, capsys):
     (env.home / "settings.env").write_text("BUZZ_PATH=C:\\old\n", encoding="utf-8")
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(env.home))
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(env.home))
     started = []
     monkeypatch.setattr(engine_setup, "setup_engine", lambda *a, **k: started.append(1))
     assert engine_setup.main([]) == 1 and started == []
@@ -1014,9 +1032,9 @@ def test_main_stops_with_the_settings_message_on_a_bad_settings_file(env, monkey
 
 
 def test_main_exits_1_with_the_reason_when_the_tool_is_open(holder, monkeypatch, capsys):
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(holder))
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(holder))
     assert engine_setup.main([]) == 1
-    assert capsys.readouterr().out.strip() == "Close Transcriber first; the engine setup can't run while it is open."
+    assert capsys.readouterr().out.strip() == "Close Transcript Shelf first; the engine setup can't run while it is open."
     assert not (holder / "engine").exists() and not (holder / "engine.new").exists()
 
 
@@ -1024,7 +1042,7 @@ def test_main_exits_1_with_the_reason_when_the_tool_is_open(holder, monkeypatch,
 
 def test_main_contains_the_process_before_anything_else(env, monkeypatch):
     order = []
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(env.home))
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(env.home))
     monkeypatch.setattr(engine_setup, "contain_self", lambda: order.append("contain"), raising=False)
     monkeypatch.setattr(engine_setup, "setup_engine",
                         lambda *a, **k: order.append("setup") or SetupResult(True, DONE))
@@ -1037,7 +1055,7 @@ def test_main_does_not_start_when_the_process_cannot_be_contained(env, monkeypat
         raise OSError("no job object")
 
     started = []
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(env.home))
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(env.home))
     monkeypatch.setattr(engine_setup, "contain_self", fail, raising=False)
     monkeypatch.setattr(engine_setup, "setup_engine", lambda *a, **k: started.append(1))
     assert engine_setup.main([]) == 1
@@ -1056,7 +1074,7 @@ _k.CloseHandle.argtypes = [ctypes.c_void_p]
 
 def test_terminating_the_standalone_entry_ends_its_children(tmp_path):
     """The real job object, through a child process: kill the entry and the program it started goes with it."""
-    environment = {**os.environ, "STUDY_TRANSCRIBER_HOME": str(tmp_path)}
+    environment = {**os.environ, "TRANSCRIPT_SHELF_HOME": str(tmp_path)}
     entry = subprocess.Popen([sys.executable, str(RUN_MAIN)], stdout=subprocess.PIPE, text=True, env=environment)
     child = None
     try:
@@ -1401,7 +1419,7 @@ def test_an_unknown_device_is_refused_before_anything_is_touched(env):
 def test_every_self_check_is_told_the_device(env, device):
     go(env, device=device)
     first, final = env.run.checks_made()
-    assert first.env["STUDY_TRANSCRIBER_DEVICE"] == device and final.env["STUDY_TRANSCRIBER_DEVICE"] == device
+    assert first.env["TRANSCRIPT_SHELF_DEVICE"] == device and final.env["TRANSCRIPT_SHELF_DEVICE"] == device
 
 
 def test_the_processors_failed_self_check_says_so_and_changes_nothing(env):
@@ -1419,7 +1437,7 @@ def _main_with(env, monkeypatch, argv, settings_text=""):
     seen = {}
     if settings_text:
         (env.home / "settings.env").write_text(settings_text, encoding="utf-8")
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(env.home))
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(env.home))
     monkeypatch.setattr(engine_setup, "setup_engine", lambda home, engine, report, reserve, **k: seen.update(k) or
                         SetupResult(True, DONE))
     return engine_setup.main(argv), seen
@@ -1438,7 +1456,7 @@ def test_main_takes_the_device_from_the_setting_or_its_own_argument(env, monkeyp
 @pytest.mark.parametrize("argv", [["--device", "tpu"], ["--device"], ["--device", "GPU"], ["cpu"], ["--device=cpu", "x"]])
 def test_main_refuses_a_wrong_argument_with_exit_2(env, monkeypatch, capsys, argv):
     started = []
-    monkeypatch.setenv("STUDY_TRANSCRIBER_HOME", str(env.home))
+    monkeypatch.setenv("TRANSCRIPT_SHELF_HOME", str(env.home))
     monkeypatch.setattr(engine_setup, "setup_engine", lambda *a, **k: started.append(1))
     with pytest.raises(SystemExit) as raised:
         engine_setup.main(argv)
@@ -1527,7 +1545,7 @@ def test_the_switch_builds_the_new_device_in_staging_with_the_working_engine_in_
     make_old_engine(env.engine, exe=b"OLD")
     switch(env, sw, "cpu")
     first = env.run.checks_made()[0]
-    assert first.cwd == env.home / "engine.new" and first.env["STUDY_TRANSCRIBER_DEVICE"] == "cpu"
+    assert first.cwd == env.home / "engine.new" and first.env["TRANSCRIPT_SHELF_DEVICE"] == "cpu"
     assert first.siblings["engine"] is True  # the working engine was still where it was
     assert [url for url, _, _ in env.fetch.calls] == [p.url for p in env.pins if p.kind != "cublas"]
 
@@ -1548,7 +1566,7 @@ def test_the_real_setting_is_written_in_place_keeping_the_rest_of_the_file(env, 
     (env.home / "settings.env").write_bytes(b"# mine\r\nWORD_LIST=Python.\r\nENGINE_DEVICE=gpu\r\n")
     assert switch(env, sw, "cpu", write_setting=None).ok
     assert (env.home / "settings.env").read_bytes() == b"# mine\r\nWORD_LIST=Python.\r\nENGINE_DEVICE=cpu\r\n"
-    from study_transcriber.settings import load_settings
+    from transcript_shelf.settings import load_settings
 
     assert load_settings(env.home, {}).engine_device == "cpu"
 
@@ -1577,7 +1595,7 @@ def test_failed_switch_leaves_engine_and_setting_unchanged(env, sw, fails):
 
 @pytest.mark.parametrize("error", ["settings", "os"])
 def test_settings_write_failure_after_swap_undoes_it(env, sw, error):
-    from study_transcriber.settings import SettingsError
+    from transcript_shelf.settings import SettingsError
 
     make_old_engine(env.engine, exe=b"OLD")
     before = engine_files(env.engine)
@@ -1679,7 +1697,7 @@ def test_going_back_is_refused_when_the_old_engine_is_not_whole(env, sw):
 
 @pytest.mark.parametrize("use", ["keep", "back"])
 def test_the_start_choice_is_refused_while_a_link_runs(env, use):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     make_engine_for(env.engine, "cpu")
     make_engine_for(mark(env.home / "engine.old"), "gpu")
@@ -1697,7 +1715,7 @@ def test_the_start_choice_is_refused_while_a_link_runs(env, use):
 # ---- the window's reservation ------------------------------------------------------------------------------------------
 
 def test_switch_refused_while_a_link_runs(env, sw):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     make_old_engine(env.engine, exe=b"OLD")
     gate = WorkerGate()
@@ -1714,7 +1732,7 @@ def test_switch_refused_while_a_link_runs(env, sw):
 def test_switch_runs_with_the_window_holding_its_lock(env, sw):
     """The open window holds the tool lock and gives the switch its own reservation: the switch pauses the worker and never
     asks for the lock (it would be refused by the very copy that runs it), and the lock is still the window's after."""
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     window_lock = lock.acquire(env.home)
     assert window_lock is not None
@@ -1739,7 +1757,7 @@ def test_switch_runs_with_the_window_holding_its_lock(env, sw):
 
 
 def test_a_second_switch_while_one_runs_is_refused(env, sw):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     make_old_engine(env.engine, exe=b"OLD")
     gate = WorkerGate()
@@ -1750,7 +1768,7 @@ def test_a_second_switch_while_one_runs_is_refused(env, sw):
 
 
 def test_the_reservation_is_given_back_after_a_failed_or_crashed_switch(env, sw):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     make_old_engine(env.engine, exe=b"OLD")
     gate = WorkerGate()
@@ -1773,7 +1791,7 @@ def test_recovery_checks_each_engine_by_its_own_device(env):
     env.fetch.fail_for[env.pins[0].url] = net.NetError("offline")  # the setup stops right after the clean-up
     assert not go(env, device="gpu").ok  # the setup is for the graphics card; the engine in place is the processor's
     first = env.run.checks_made()[0]
-    assert first.cwd == env.engine and first.env["STUDY_TRANSCRIBER_DEVICE"] == "cpu"  # its own device, not the setup's
+    assert first.cwd == env.engine and first.env["TRANSCRIPT_SHELF_DEVICE"] == "cpu"  # its own device, not the setup's
     assert not (env.home / "engine.old").exists()  # it passed: the old one went
 
 
@@ -1783,7 +1801,7 @@ def test_a_failing_gpu_engine_is_replaced_by_a_whole_cpu_backup_checked_as_a_cpu
     env.run.behave = _bad_engine_fails
     env.fetch.fail_for[env.pins[0].url] = net.NetError("offline")
     assert not go(env, device="gpu").ok
-    assert env.run.checks_made()[0].env["STUDY_TRANSCRIBER_DEVICE"] == "gpu"  # the failing one, by its own device
+    assert env.run.checks_made()[0].env["TRANSCRIPT_SHELF_DEVICE"] == "gpu"  # the failing one, by its own device
     assert (env.engine / "python" / "python.exe").read_bytes() == b"OLD"  # put back: whole against its own device
     assert engine_setup.manifest_device(env.engine) == "cpu"
     assert not (env.home / "engine.old").exists() and not (env.home / "engine.new").exists()
@@ -1985,7 +2003,7 @@ def test_keep_runs_the_in_place_self_check_on_the_recorded_device_first(env, sw)
     assert not result.ok and result.message == "The processor could not be used, so the new engine was not installed."
     assert sw.events == ["take", "give_back"] and (env.home / "engine.old").is_dir()
     [check] = env.run.checks_made()
-    assert check.cwd == env.engine and check.env["STUDY_TRANSCRIBER_DEVICE"] == "cpu"  # its own recorded device
+    assert check.cwd == env.engine and check.env["TRANSCRIPT_SHELF_DEVICE"] == "cpu"  # its own recorded device
     env.run.behave = None
     result = keep(env, sw)  # and when it passes, the setting is written and the backup goes
     assert result == SetupResult(True, "The speech engine now runs on the processor.")
@@ -2016,7 +2034,7 @@ def test_recovery_checks_the_files_of_the_engine_in_place_not_only_its_self_chec
 # ---- finding 4: a failed swap never leaves the worker without its engine -------------------------------------------------
 
 def test_a_new_engine_that_cannot_be_put_in_place_gives_the_old_one_back_at_once(env, sw):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     make_old_engine(env.engine, exe=b"OLD")
     before = engine_files(env.engine)
@@ -2202,7 +2220,7 @@ def test_an_undo_restores_the_old_engine_before_it_deletes_the_parked_new_one(en
 
 
 def test_a_blocked_rollback_after_a_failed_settings_write_keeps_the_worker_paused(env, sw):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     make_old_engine(env.engine, exe=b"OLD")
     gate = WorkerGate()
@@ -2213,7 +2231,7 @@ def test_a_blocked_rollback_after_a_failed_settings_write_keeps_the_worker_pause
 
     result = switch(env, sw, "cpu", reservation=WindowReservation(gate), write_setting=write_that_fails_with_a_file_held)
     assert not result.ok and result.message.startswith(IN_USE)
-    assert "close Transcriber and open it again" in result.message
+    assert "close Transcript Shelf and open it again" in result.message
     assert gate.paused  # the worker still holds back its waiting links: the engine is not the one the setting names
     assert gate.claim(lambda: "waiting link") is None
     assert (env.home / "engine.old" / "python" / "python.exe").read_bytes() == b"OLD"  # kept for the next start's choice
@@ -2300,7 +2318,7 @@ def test_an_engine_path_with_no_folder_name_is_refused_before_anything_is_reserv
 
 
 def test_an_engine_path_error_in_switch_never_leaves_the_gate_paused(env):
-    from study_transcriber.gate import WindowReservation, WorkerGate
+    from transcript_shelf.gate import WindowReservation, WorkerGate
 
     gate = WorkerGate()
     result = engine_setup.switch_device(env.home, Path("C:/"), "cpu", WindowReservation(gate), env.steps.append)

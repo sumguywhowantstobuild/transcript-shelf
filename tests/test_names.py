@@ -1,4 +1,4 @@
-from study_transcriber.names import safe_id
+from transcript_shelf.names import safe_id
 
 
 def test_safe_id():

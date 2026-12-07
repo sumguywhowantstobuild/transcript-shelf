@@ -5,7 +5,7 @@ a repository is ``{"private": false, ...}`` and a missing one ``{"message": "Not
 import threading
 import weakref
 
-from study_transcriber import net
+from transcript_shelf import net
 
 
 def response(status: int, body=None, headers=None) -> net.Response:

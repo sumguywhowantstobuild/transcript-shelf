@@ -13,17 +13,17 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import download as download_module
-from study_transcriber import proc
-from study_transcriber.progress import Progress, ProgressBox, now_view
-from study_transcriber.download import (
+from transcript_shelf import download as download_module
+from transcript_shelf import proc
+from transcript_shelf.progress import Progress, ProgressBox, now_view
+from transcript_shelf.download import (
     FAILED_MESSAGE, LOGIN_MESSAGE, NO_VIDEO_MESSAGE, REMOVED_MESSAGE, RETRY_WAIT_SECONDS, SITE_CHANGED_MESSAGE,
     NoVideo, StepFailed, VideoInfo, download, download_command, download_reason, fetch_info, inside_run_dir,
     check_length, format_length, length_mismatch, metadata_command, parse_metadata, platform_for, probe_duration,
     update_command, update_ytdlp,
 )
-from study_transcriber.line import MemoryLine
-from study_transcriber.startup import Tools
+from transcript_shelf.line import MemoryLine
+from transcript_shelf.startup import Tools
 
 FAKES = Path(__file__).parent / "fakes"
 URL = "https://www.youtube.com/watch?v=abc123"

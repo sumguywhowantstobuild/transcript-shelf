@@ -14,11 +14,11 @@ import pytest
 from fake_github import NOT_FOUND, FakeGitHub, response
 from test_commit import Spy, commit_count, file_note, git, make_bare, make_repo
 
-from study_transcriber import commit, net
-from study_transcriber.commit import PrivacyGate, PushResult, backup_privacy, flush_outbox, parse_github_remote, push_backup
-from study_transcriber.linestore import LineStore
-from study_transcriber.proc import Result, run
-from study_transcriber.settings import Settings
+from transcript_shelf import commit, net
+from transcript_shelf.commit import PrivacyGate, PushResult, backup_privacy, flush_outbox, parse_github_remote, push_backup
+from transcript_shelf.linestore import LineStore
+from transcript_shelf.proc import Result, run
+from transcript_shelf.settings import Settings
 
 HTTPS = "https://github.com/someone/transcripts.git"
 SSH = "git@github.com:someone/transcripts.git"
@@ -59,7 +59,7 @@ def test_ssh_address_read(remote, owner_name):
 
 
 @pytest.mark.parametrize("remote", [
-    "", " ", r"C:\Users\Ariel\remote.git", "/tmp/remote.git", "http://github.com/o/n.git", "https://github.com/o",
+    "", " ", r"C:\Users\MU-user\remote.git", "/tmp/remote.git", "http://github.com/o/n.git", "https://github.com/o",
     "https://github.com/o/n/extra", "https://github.com/o/n.git/", "https://github.com/o/n.git ", " https://github.com/o/n.git",
     "https://github.com.evil.example/o/n.git", "https://evil.example/github.com/o/n.git",
     "https://user:pw@github.com/o/n.git", "https://github.com:443/o/n.git", "https://github.com/o/n.git?x=1",
@@ -395,7 +395,7 @@ def test_the_check_runs_on_the_background_thread_and_the_asker_never_waits_for_i
     answers None at once (the worker goes on taking links); asking again answers once the check is in."""
     import threading
 
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     bg = Background()
     try:
@@ -422,7 +422,7 @@ def test_the_check_runs_on_the_background_thread_and_the_asker_never_waits_for_i
 
 
 def test_an_unknown_answer_from_the_background_check_is_given_once_and_then_asked_afresh():
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     bg = Background()
     try:
@@ -444,7 +444,7 @@ def test_an_unknown_answer_from_the_background_check_is_given_once_and_then_aske
 def test_a_changed_address_while_a_check_is_out_starts_a_check_for_the_new_one():
     import threading
 
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     bg = Background()
     try:
@@ -463,7 +463,7 @@ def test_a_changed_address_while_a_check_is_out_starts_a_check_for_the_new_one()
 
 
 def test_a_bug_in_a_check_on_the_background_thread_reaches_the_asker():
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     bg = Background()
     try:
@@ -560,7 +560,7 @@ def test_the_workers_backup_uses_a_gate_on_the_background_thread_with_the_repo(m
     """``worker._Backup`` builds its gate from the context's own github, git and submit, and the transcripts repo."""
     from pathlib import Path
 
-    from study_transcriber import worker
+    from transcript_shelf import worker
 
     seen = {}
 
@@ -592,7 +592,7 @@ def test_ls_remote_failure_text_is_never_shown(settings, repo, bare):
 def test_starting_a_check_for_another_address_drops_the_first_ones_cached_answer():
     import threading
 
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     bg = Background()
     try:
@@ -613,7 +613,7 @@ def test_starting_a_check_for_another_address_drops_the_first_ones_cached_answer
 
 
 def test_forget_drops_the_cached_answer_and_the_pending_check():
-    from study_transcriber.background import Background
+    from transcript_shelf.background import Background
 
     bg = Background()
     try:

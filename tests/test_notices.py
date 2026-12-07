@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from study_transcriber import captions, download, notices
-from study_transcriber.commit import BackupState
-from study_transcriber.notices import ERROR_NOTE, LastOpen, Notice, Since
+from transcript_shelf import captions, download, notices
+from transcript_shelf.commit import BackupState
+from transcript_shelf.notices import ERROR_NOTE, LastOpen, Notice, Since
 
 MON_2140 = time.mktime((2026, 11, 16, 21, 40, 0, 0, 0, -1))  # local time; 16 Nov 2026 is a Monday
 THU_NOON = time.mktime((2026, 11, 19, 12, 0, 0, 0, 0, -1))
@@ -166,12 +166,12 @@ def test_backup_states_become_notices():
 
 def test_a_public_or_not_github_backup_is_a_notice_that_says_why_and_offers_no_try_now():
     """Nothing is pushed to a public repository or an address that is not GitHub. The answer is kept until the tool
-    starts again, so Try now would not change it: the steps end with opening Transcriber again."""
+    starts again, so Try now would not change it: the steps end with opening Transcript Shelf again."""
     public = notices.backup_notice(BackupState("needs_you", notes=2, reason="public"), REPO)
     assert (public.level, public.key, public.title) == ("WARN", "backup", "Backup off")
     assert public.text == "2 notes wait. The backup repository is public, so nothing is sent to it."
     assert not public.fix and not public.fix_label and public.stacked
-    assert "private" in public.steps[0] and public.steps[-1] == "Close Transcriber and open it again."
+    assert "private" in public.steps[0] and public.steps[-1] == "Close Transcript Shelf and open it again."
     other = notices.backup_notice(BackupState("needs_you", reason="not_github"), REPO)
     assert other.text == "The backup address is not a GitHub repository, so nothing is sent."
     assert "https://github.com/owner/name" in other.steps[0] and not other.fix
@@ -245,7 +245,7 @@ def test_start_up_problems_have_titles_steps_and_check_again(tmp_path):
     assert any(r"C:\tools\yt-dlp.exe" in step for step in ytdlp.steps)
     engine = by_key["check:engine"]
     assert engine.title == "The speech engine needs setting up"
-    assert any("python -m study_transcriber.engine_setup" in step for step in engine.steps)
+    assert any("python -m transcript_shelf.engine_setup" in step for step in engine.steps)
     folder = by_key["check:repo"]
     assert (folder.title, folder.text) == ("The transcripts folder was not found",
                                            r"at C:\t. If you moved it, set the new place in settings.env "
@@ -338,7 +338,7 @@ def test_the_hand_notice_keys_are_recognised_as_the_hand_ones():
 
 
 def test_a_drive_without_hard_links_is_a_titled_notice_with_a_fix():
-    from study_transcriber.repo import NO_HARD_LINKS
+    from transcript_shelf.repo import NO_HARD_LINKS
 
     (found,) = notices.startup_notices(None, [NO_HARD_LINKS], [], [])
     assert found.title == "The transcripts folder can't be used" and found.text == NO_HARD_LINKS
@@ -347,19 +347,19 @@ def test_a_drive_without_hard_links_is_a_titled_notice_with_a_fix():
 
 
 def test_a_folder_blocked_by_ransomware_protection_says_how_to_allow_the_app(monkeypatch, tmp_path):
-    from study_transcriber.repo import BLOCKED_BY_PROTECTION
+    from transcript_shelf.repo import BLOCKED_BY_PROTECTION
 
     message = rf"The transcripts folder at C:\Users\x\Documents\Transcripts cannot be written to{BLOCKED_BY_PROTECTION}"
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", str(tmp_path / "Programs" / "Transcriber" / "TranscriberApp.exe"))
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "Programs" / "Transcript Shelf" / "TranscriptShelf.exe"))
     (found,) = notices.startup_notices(None, [message], [], [])
     assert found.title == "Windows is blocking the transcripts folder" and found.text == message
     assert (found.fix, found.other) == ("check_again", "open_settings")
     assert "Allow an app through Controlled folder access" in found.steps[0] and "Open Windows Security" in found.steps[0]
     # Windows lists a program it just blocked under Recently blocked apps, so nobody needs the long path in AppData
     # (Task 19 live re-run: the path could not be copied out of the steps); Browse all apps is the fallback.
-    assert "Recently blocked apps" in found.steps[1] and "TranscriberApp.exe" in found.steps[1]
-    assert "transcriber.exe" in found.steps[1] and "Copy program location" in found.steps[1]
+    assert "Recently blocked apps" in found.steps[1] and "TranscriptShelf.exe" in found.steps[1]
+    assert "(and tshelf.exe too" in found.steps[1] and "Copy program location" in found.steps[1]
     assert "AppData" not in found.steps[1]
     assert "open it again" in found.steps[2]
     assert found.step_buttons == (("Open Windows Security", "open_windows_security"),
@@ -368,13 +368,13 @@ def test_a_folder_blocked_by_ransomware_protection_says_how_to_allow_the_app(mon
 
 
 def test_the_program_location_is_the_installed_app_and_none_from_the_source(monkeypatch, tmp_path):
-    from study_transcriber import repo
+    from transcript_shelf import repo
 
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     assert repo.app_program_path() is None
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", str(tmp_path / "Programs" / "Transcriber" / "transcriber.exe"))
-    assert repo.app_program_path() == tmp_path / "Programs" / "Transcriber" / "TranscriberApp.exe"  # the window's one
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "Programs" / "Transcript Shelf" / "tshelf.exe"))
+    assert repo.app_program_path() == tmp_path / "Programs" / "Transcript Shelf" / "TranscriptShelf.exe"  # the window's one
 
 
 def test_windows_security_opens_at_its_ransomware_page_through_explorer(monkeypatch):
@@ -382,7 +382,7 @@ def test_windows_security_opens_at_its_ransomware_page_through_explorer(monkeypa
     home page). Explorer is named by its full path, outside the job, and nothing else is ever opened this way."""
     from conftest import REAL_OPEN_WINDOWS_SECURITY
 
-    from study_transcriber import proc
+    from transcript_shelf import proc
 
     monkeypatch.setattr(proc, "open_windows_security", REAL_OPEN_WINDOWS_SECURITY)
     started = []
