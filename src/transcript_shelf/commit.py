@@ -26,22 +26,34 @@ In folder mode none of this runs (the worker makes no git call at all).
 Only a note (``<platform>/<name>.md``) and the deleted list (``deleted.json`` at the top) are ever committed: any
 other row in the outbox is dropped, never committed. ``hand_changes`` looks, without touching anything, for notes a
 person deleted or changed by hand; the tool never stages, commits or restores them.
+
+One lock (``git_lock``) stands over every git write in a library: the batch commit, the push, the worker taking a video
+off the deleted list, and the two things the person's own click does here, ``delete_note`` and ``bring_back``. Those two
+act on one note's final path (the one ``note_path`` passed, checked again under the lock), commit with ``--only`` that
+note and the deleted list, and are all or nothing: when a step after the first change fails, the paths they touched (the
+note, and ``deleted.json`` with its earlier bytes) are put back in the folder and the index, and nothing else is.
 """
 
 import hashlib
 import os
 import re
+import tempfile
+import threading
+import time
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from transcript_shelf import net, rules
-from transcript_shelf.checker import inside
+from transcript_shelf.checker import _front_matter, _read, check_note, inside
 from transcript_shelf.deleted import FILE as DELETED_LIST
+from transcript_shelf.deleted import ListNotUpdated, ListUnreadable, add_entry, read_deleted, take_off
 from transcript_shelf.note import clean_line
+from transcript_shelf.notetext import MAX_BYTES as NOTE_MAX_BYTES
 from transcript_shelf.proc import Result, run
-from transcript_shelf.repo import MARKER, _front_matter_value, note_path
+from transcript_shelf.repo import MARKER, _front_matter_value, find_existing, note_path
 from transcript_shelf.settings import GITHUB_NAME, GITHUB_OWNER, Settings
 
 PUSH_SECONDS = 60
@@ -112,9 +124,26 @@ class BackupState:
     detail: str = ""  # paused on another branch: its name
 
 
+_GIT_LOCK = threading.RLock()
+
+
+def git_lock() -> AbstractContextManager:
+    """The one lock every git write in a library runs under (``with git_lock():``): the worker's batch commit and push, the
+    worker taking a video off the deleted list, and the commits the person's own clicks make here. One at a time, so a delete
+    never races a batch and never rewrites ``deleted.json`` while the worker does. Re-entrant: a call that holds it may call
+    another that takes it. A push can hold it for a minute or more, which is why the window waits for a delete on its own
+    thread."""
+    return _GIT_LOCK
+
+
 def flush_outbox(store, settings: Settings, git: Callable[..., Result] = run) -> FlushResult:
     """Commit the pending notes in one commit, or say why not. ``store`` is the ``LineStore`` that holds the
-    outbox."""
+    outbox. Under the git lock."""
+    with git_lock():
+        return _flush_outbox(store, settings, git)
+
+
+def _flush_outbox(store, settings: Settings, git: Callable[..., Result]) -> FlushResult:
     pending = store.outbox_pending()
     if not pending:
         return FlushResult([], [], None)
@@ -165,9 +194,12 @@ def _git(git: Callable[..., Result], repo: Path, args: list[str], timeout: float
     return git(["git", "-C", str(repo), *args], env=env, timeout=timeout)
 
 
-def _keep_words(home: Path, what: str, *texts: str) -> None:
+def _keep_words(home: Path | None, what: str, *texts: str) -> None:
     """Git's own words about something that did not go through, kept for whoever looks into it: ``commit-failure.log`` in
-    the working folder, replaced each time and cut short. Never shown in the window, and never able to stop the worker."""
+    the working folder, replaced each time and cut short. Never shown in the window, and never able to stop the worker.
+    With no working folder (a test that gave none) nothing is kept."""
+    if home is None:
+        return
     body = "\n".join(text.strip() for text in texts if text and text.strip())[:_LOG_CHARS]
     try:
         home.mkdir(parents=True, exist_ok=True)
@@ -367,7 +399,13 @@ def push_backup(settings: Settings, git: Callable[..., Result] = run,
     receives the notes, and that same commit is what is recorded on success. ``still_wanted`` is asked right before the push:
     False (the live backup address was cleared or changed meanwhile) abandons the attempt. A history that could not be counted
     is "pending" with reason "count", never "nothing". ``on_sending`` hears how many notes are going out, just before the
-    push starts."""
+    push starts. The whole of it runs under the git lock."""
+    with git_lock():
+        return _push_backup(settings, git, on_sending, privacy, still_wanted)
+
+
+def _push_backup(settings: Settings, git: Callable[..., Result], on_sending: Callable[[int], None] | None,
+                 privacy: Callable[[str], str] | None, still_wanted: Callable[[], bool] | None) -> PushResult:
     expected = settings.transcripts_remote
     if not expected:
         return PushResult("off", 0, "")
@@ -660,3 +698,522 @@ def _title_of(path: Path, rel: str) -> str:
     if not title:
         return rel.rsplit("/", 1)[-1]
     return title if len(title) <= _TITLE_SHOWN else title[:_TITLE_SHOWN].rstrip() + "…"
+
+
+# ---- deleting a note and bringing it back: the person's click on a note, one note at a time ---------------------------------
+
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}", re.ASCII)
+_NO_ID = ("", "(unknown)")  # a video with no id of its own (``deleted.py`` never matches these)
+_FILE_ID = "file-"  # a note made from a dropped video file has the tool's own id: it is never on the deleted list
+_LITERAL = {"GIT_LITERAL_PATHSPECS": "1"}  # a name with [ ] or * in it is that name, never a pattern that names other notes
+_PUT_BACK_TRIES = 3  # a put back that meets ``index.lock`` tries again this many times, ``_RETRY_SECONDS`` apart
+_RETRY_SECONDS = 0.2
+_COMMITS_SCANNED = 400  # the newest commits looked through for a deleted note
+_DELETIONS_READ = 100  # the newest deletions of notes read to find a video's
+_MERGE_WORDS = "the library is in the middle of a merge, or not on its main branch. Finish that first, then try again."
+NOT_DELETED_CHANGED = "Not deleted: the note changed while the question was open. Open it again from the board."
+NOT_DELETED_SAVE = ("Not deleted: the library's history couldn't be saved, so the note was put back as it was. Try "
+                    "again in a moment.")
+NOT_DELETED_LIST = "Not deleted: the deleted list (deleted.json) can't be read. Fix that first (see the notice above)."
+NOT_DELETED_GIT = "Not deleted: git could not read the library, so nothing was changed. Try again in a moment."
+NOT_DELETED_UNREADABLE = "Not deleted: the note could not be read just now. Try again in a moment."
+NOT_BROUGHT_BACK_PLACE = "Not brought back: a note is already at that place in your folder."
+NOT_BROUGHT_BACK_FILED = "Not brought back: this video is already filed in your folder."
+NOT_BROUGHT_BACK_SAVE = ("Not brought back: the library's history couldn't be saved, so nothing was changed. Try again in "
+                         "a moment.")
+NOT_BROUGHT_BACK_LIST = ("Not brought back: the deleted list (deleted.json) can't be read. Fix that first (see the notice "
+                         "above).")
+NOT_BROUGHT_BACK_GIT = "Not brought back: git could not read the library, so nothing was changed. Try again in a moment."
+# When even putting things back failed (``index.lock`` held), the words must not say it was put back: a deletion may be waiting.
+NOT_DELETED_STUCK = ("Not deleted: the library's history could not be put back as it was, and the note's deletion may still "
+                     "be waiting in it. Look at the library before you try again.")
+NOT_BROUGHT_BACK_STUCK = ("Not brought back: the library's history could not be put back as it was, and the note may be "
+                          "waiting in it. Look at the library before you try again.")
+NO_SAVED_COPY = "No saved copy of this note was found in the library's history. File it anyway transcribes it again."
+_SAVE_MESSAGE_NEW = "transcripts: file 1 note"  # a note not yet in the history is saved the way a batch saves it
+_SAVE_MESSAGE_EDIT = "transcripts: save an edit"
+
+
+def state_words(verb: str) -> str:
+    """The answer to a commit asked for while the library is mid-merge or off ``main``: ``verb`` is "Not deleted", "Not
+    brought back", "Not saved" or "Not finished"."""
+    return f"{verb}: {_MERGE_WORDS}"
+
+
+@dataclass(frozen=True)
+class DeleteResult:
+    ok: bool
+    message: str  # the reply line's words, plain text
+
+
+@dataclass(frozen=True)
+class DeleteFacts:
+    """What the question before a delete says about the note, read now: its title (plain text), its site, where it came
+    from (``kind``: "link" is a video of a site, "file" a dropped video file, "unknown" a note with no readable id) and whether
+    it was edited by hand since it was saved to the library's history."""
+
+    title: str
+    platform: str
+    kind: str
+    edited: bool
+
+
+class _Refused(Exception):
+    """A step said no before anything was changed; its words are the answer the person gets."""
+
+
+class _GitFailed(Exception):
+    """Git said no, or took too long, to a question that has to be answered."""
+
+
+@dataclass(frozen=True)
+class _Seen:
+    path: Path
+    data: bytes
+    facts: DeleteFacts
+    entry: dict[str, str] | None  # the deleted list's entry (platform, video_id, title, deleted_on), or None
+    in_head: bool  # the library's history has this note
+    needs_save: bool  # not in the history, or not as the folder has it
+
+
+def delete_note(repo: Path, rel: str, *, git: Callable[..., Result] = run, store=None, home: Path | None = None,
+                today: Callable[[], date] = date.today) -> DeleteResult:
+    """Delete one note of a study library on the person's say-so, all or nothing, under the git lock.
+
+    ``rel`` goes through ``note_path`` here, under the lock, and what it names must be an absolute path to a regular file
+    (never a folder named like a note, never a link). The library must be on ``main`` with no merge in progress, and
+    ``deleted.json`` must be readable. A note the history does not have yet (filed moments ago, still in the outbox) or has
+    only as an earlier version (edited by hand) is committed first, alone (``--only``), so what comes back is what was
+    deleted. Then ``git rm`` of that note and the deleted-list entry go in one ``--only`` commit ``transcripts: delete``. The
+    entry's platform is the note's folder; its video id and title are read from the note through the checker (from the
+    history's copy when the checker refuses the note as it is now); a dropped file's note (id ``file-...``) and a note whose
+    id cannot be read get no entry. When a step after the first change fails, only the paths it touched go back, in the
+    folder and the index; another note's staged bytes are not touched. ``store`` (the line's outbox) loses the rows of what
+    was committed."""
+    with git_lock():
+        return _delete_note(repo, rel, git, store, home, today)
+
+
+def delete_facts(repo: Path, rel: str, *, git: Callable[..., Result] = run,
+                 home: Path | None = None) -> DeleteFacts | str:
+    """What the question should say, or the plain words of why the note cannot be deleted now (a string). Reads only."""
+    try:
+        return _inspect(repo, rel, git, home, "Not deleted", date.today).facts
+    except _Refused as refused:
+        return str(refused)
+    except (OSError, _GitFailed) as error:
+        _keep_words(home, "git could not be asked", str(error))
+        return NOT_DELETED_GIT
+
+
+def _delete_note(repo, rel, git, store, home, today) -> DeleteResult:
+    try:
+        seen = _inspect(repo, rel, git, home, "Not deleted", today)
+        saved = _save_first(repo, git, home, rel, seen)
+        if saved is not None:
+            return DeleteResult(False, saved)
+    except _Refused as refused:
+        return DeleteResult(False, str(refused))
+    except (OSError, _GitFailed) as error:
+        _keep_words(home, "git could not be asked", str(error))
+        return DeleteResult(False, NOT_DELETED_GIT)
+    if seen.needs_save:
+        _forget(store, [rel])  # the note is in the history now, whatever becomes of the delete
+    title = seen.facts.title
+    list_path = repo / DELETED_LIST
+    rels = [rel, DELETED_LIST] if seen.entry is not None else [rel]
+    try:
+        undo = _Undo(repo, git, home, rels, [seen.path, list_path] if seen.entry is not None else [seen.path])
+        before = _head(repo, git)
+    except (OSError, _GitFailed) as error:
+        _keep_words(home, "git could not be asked", str(error))
+        return DeleteResult(False, NOT_DELETED_GIT)
+    try:
+        removed = _gitp(git, repo, ["rm", "-q", "--", rel], _COMMIT_SECONDS)
+        if not _ok(removed):
+            _keep_words(home, f"git rm exit code {removed.code}", removed.err, removed.out)
+            raise _Refused(NOT_DELETED_SAVE)
+        if seen.entry is not None:
+            add_entry(repo, seen.entry)
+            added = _gitp(git, repo, ["add", "--", DELETED_LIST], _COMMIT_SECONDS)
+            if not _ok(added):
+                _keep_words(home, f"git add exit code {added.code}", added.err, added.out)
+                raise _Refused(NOT_DELETED_SAVE)
+        if not _commit_paths(repo, git, home, "transcripts: delete", rels, before):
+            raise _Refused(NOT_DELETED_SAVE)
+    except ListUnreadable:
+        return DeleteResult(False, NOT_DELETED_LIST if undo.put_back() else NOT_DELETED_STUCK)
+    except (_Refused, OSError, ValueError) as error:
+        _keep_words(home, "a delete was put back", str(error))
+        return DeleteResult(False, NOT_DELETED_SAVE if undo.put_back() else NOT_DELETED_STUCK)
+    _forget(store, rels)
+    return DeleteResult(True, f"Deleted: {title}.")
+
+
+def _inspect(repo: Path, rel: str, git, home, verb: str, today) -> _Seen:
+    """Everything a delete needs to know, before anything is changed: the checked path, the library's state, the deleted
+    list, the note as it is and as the history has it. Raises ``_Refused`` with the person's words, or ``_GitFailed`` /
+    ``OSError`` when git cannot be asked."""
+    path = _deletable(repo, rel)
+    if path is None:
+        raise _Refused(NOT_DELETED_CHANGED)
+    problem, paused = _state_problem(repo, git, home)
+    if problem:
+        raise _Refused(state_words(verb) if paused is not None else NOT_DELETED_GIT)
+    if read_deleted(repo).problem is not None:
+        raise _Refused(NOT_DELETED_LIST)
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise _Refused(NOT_DELETED_UNREADABLE) from None
+    looked = _git(git, repo, ["cat-file", "-e", f"HEAD:{rel}"], _LOCAL_SECONDS)
+    if looked.timed_out:
+        raise _GitFailed("cat-file took too long")
+    in_head = looked.code == 0
+    status = _gitp(git, repo, ["status", "--porcelain", "-z", "--untracked-files=all", "--", rel], _LOCAL_SECONDS)
+    if not _ok(status):
+        raise _GitFailed("status did not answer")
+    needs_save = not in_head or bool(status.out.strip("\0 \n"))
+    meta = _fields(rel, data)
+    if meta is None and in_head:  # refused as it is now: what the history last saved says what it is
+        saved = _blob(repo, git, f"HEAD:{rel}")
+        meta = _fields(rel, saved) if saved is not None else None
+    name = rel.rpartition("/")[2].removesuffix(".md")
+    platform = rel.partition("/")[0]
+    if meta is None:
+        facts, entry = DeleteFacts(name, platform, "unknown", in_head and needs_save), None
+    else:
+        title = clean_line(str(meta.get("title", ""))) or name
+        video_id = clean_line(str(meta.get("video_id", "")))
+        if video_id.startswith(_FILE_ID):
+            kind, entry = "file", None
+        elif video_id in _NO_ID:
+            kind, entry = "unknown", None
+        else:
+            kind, entry = "link", {"platform": platform, "video_id": video_id, "title": title,
+                                   "deleted_on": today().isoformat()}
+        facts = DeleteFacts(title, platform, kind, in_head and needs_save)
+    return _Seen(path, data, facts, entry, in_head, needs_save)
+
+
+def _deletable(repo: Path, rel: str) -> Path | None:
+    """The one path a delete may act on: what ``note_path`` says, an absolute path to a regular file that is not a link
+    (a folder named like a note, a missing file and a link are not)."""
+    path = note_path(repo, rel)
+    if path is None or not path.is_absolute():
+        return None
+    try:
+        if os.path.islink(path) or os.path.isjunction(path) or not path.is_file():
+            return None
+    except OSError:
+        return None
+    return path
+
+
+def _fields(rel: str, data: bytes) -> dict | None:
+    """The note's front matter, read through the checker; None when the checker refuses the note (or it is too big or not
+    text)."""
+    if len(data) > NOTE_MAX_BYTES:
+        return None
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+    if check_note(rel, text):
+        return None
+    block, _problem = _front_matter(text)
+    if block is None:
+        return None
+    meta, _problem = _read(block)
+    return meta
+
+
+def _blob(repo: Path, git, spec: str) -> bytes | None:
+    """The bytes of ``<commit>:<path>`` from the history, no more than a note's limit; None when it is not there."""
+    size = _git(git, repo, ["cat-file", "-s", spec], _LOCAL_SECONDS)
+    if size.timed_out:
+        raise _GitFailed("cat-file took too long")
+    try:
+        if size.code != 0 or int(size.out.strip()) > NOTE_MAX_BYTES:
+            return None
+    except ValueError:
+        return None
+    blob = _git(git, repo, ["cat-file", "blob", spec], _LOCAL_SECONDS)
+    return blob.out.encode("utf-8") if _ok(blob) else None
+
+
+def _ok(result: Result) -> bool:
+    return not result.timed_out and result.code == 0
+
+
+def _gitp(git, repo: Path, args: list[str], timeout: float) -> Result:
+    """``_git`` for a call that is given a note's path: the path is read literally (``GIT_LITERAL_PATHSPECS``)."""
+    return _git(git, repo, args, timeout, _LITERAL)
+
+
+def _head(repo: Path, git) -> str | None:
+    found = _git(git, repo, ["rev-parse", "--verify", "--quiet", "HEAD"], _LOCAL_SECONDS)
+    word = found.out.strip()
+    return word if _ok(found) and _SHA.fullmatch(word) else None
+
+
+def _save_first(repo: Path, git, home, rel: str, seen: _Seen) -> str | None:
+    """A note the history does not have as the folder has it is committed first, alone, so what is deleted (and comes back)
+    is the person's note exactly. None when done or not needed; else the words for why not (the index put back)."""
+    if not seen.needs_save:
+        return None
+    undo = _Undo(repo, git, home, [rel], [])
+    before = _head(repo, git)
+    added = _gitp(git, repo, ["add", "--", rel], _COMMIT_SECONDS)
+    if _ok(added) and _commit_paths(repo, git, home, _SAVE_MESSAGE_EDIT if seen.in_head else _SAVE_MESSAGE_NEW, [rel],
+                                    before):
+        return None
+    if not _ok(added):
+        _keep_words(home, f"git add exit code {added.code}", added.err, added.out)
+    return NOT_DELETED_SAVE if undo.put_back() else NOT_DELETED_STUCK
+
+
+def _commit_paths(repo: Path, git, home, message: str, rels: list[str], before: str | None) -> bool:
+    """``git commit --only`` of exactly ``rels``. True when the commit is in: also when git said no but ``HEAD`` has moved
+    (a commit that finished as it was stopped), since putting things back after that would leave a half-done delete."""
+    done = _gitp(git, repo, ["commit", "--only", "-m", message, "--", *rels], _COMMIT_SECONDS)
+    if _ok(done):
+        return True
+    _keep_words(home, "git commit took too long" if done.timed_out else f"git commit exit code {done.code}", done.err, done.out)
+    now = _head(repo, git)
+    return now is not None and now != before
+
+
+def _forget(store, rels: list[str]) -> None:
+    """What was committed leaves the outbox. Never undoes a commit that is in."""
+    if store is None:
+        return
+    for rel in rels:
+        try:
+            store.outbox_remove(rel)
+        except Exception:
+            pass
+
+
+class _Undo:
+    """What a step is about to change, as it is now: each path's index entry (mode and blob, or nothing) and each file's bytes
+    (or that it is not there). ``put_back`` returns exactly those and nothing else, so another note staged beforehand keeps
+    its staged bytes."""
+
+    def __init__(self, repo: Path, git, home, rels: list[str], files: list[Path]) -> None:
+        self._repo, self._git, self._home = repo, git, home
+        self._index = _index_entries(repo, git, rels)
+        self._files = {path: _bytes_or_none(path) for path in files}
+
+    def put_back(self) -> bool:
+        """Put the files and the index entries back. Each index step is tried a few times (another program may hold
+        ``index.lock`` for a moment); True only when everything is back. Otherwise git's own words are kept in the log and
+        the caller must not say the note was put back as it was."""
+        everything = True
+        for path, data in self._files.items():
+            try:
+                _replace_file(path, data)
+            except OSError as error:
+                _keep_words(self._home, "a file could not be put back", str(error))
+                everything = False
+        for rel, entry in self._index.items():
+            if entry is None:
+                args = ["update-index", "--force-remove", "--", rel]
+            else:
+                args = ["update-index", "--add", "--cacheinfo", f"{entry[0]},{entry[1]},{rel}"]
+            if not self._try(args):
+                everything = False
+        return everything
+
+    def _try(self, args: list[str]) -> bool:
+        for attempt in range(_PUT_BACK_TRIES):
+            if attempt:
+                time.sleep(_RETRY_SECONDS)
+            try:
+                done = _git(self._git, self._repo, args, _LOCAL_SECONDS)
+            except OSError as error:
+                _keep_words(self._home, "the index could not be put back", str(error))
+                continue
+            if _ok(done):
+                return True
+            _keep_words(self._home, f"git {args[0]} exit code {done.code}", done.err, done.out)
+        return False
+
+
+def _index_entries(repo: Path, git, rels: list[str]) -> dict[str, tuple[str, str] | None]:
+    """What the index holds for each path now: ``(mode, blob)``, or None for a path it does not hold."""
+    found: dict[str, tuple[str, str] | None] = {rel: None for rel in rels}
+    listed = _gitp(git, repo, ["ls-files", "-s", "-z", "--", *rels], _LOCAL_SECONDS)
+    if not _ok(listed):
+        raise _GitFailed("ls-files did not answer")
+    for entry in listed.out.split("\0"):
+        if not entry:
+            continue
+        meta, _, path = entry.partition("\t")
+        parts = meta.split()
+        if len(parts) != 3 or parts[2] != "0" or path not in found:  # a conflict, or a path that was not asked for
+            raise _GitFailed("the index holds something this does not know how to put back")
+        found[path] = (parts[0], parts[1])
+    return found
+
+
+def _bytes_or_none(path: Path) -> bytes | None:
+    return path.read_bytes() if os.path.lexists(path) else None
+
+
+def _replace_file(path: Path, data: bytes | None) -> None:
+    """Put a file back to ``data`` in one step (a temporary file beside it, then a replace); None means it was not there."""
+    if data is None:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp = tempfile.mkstemp(dir=path.parent, prefix=".restore-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def bring_back(repo: Path, rel: str, *, git: Callable[..., Result] = run, home: Path | None = None) -> DeleteResult:
+    """Bring a deleted note back exactly as it was when it was deleted, with the person's marks, tags and edits (never a new
+    transcription): the note of ``rel`` is restored from the commit before its own deletion (``git restore
+    --source=<commit>^``), its entry comes off the deleted list, and one ``--only`` commit ``transcripts: restore`` takes the
+    note and the list. Under the git lock, all or nothing as ``delete_note``. Refused while something is at that place in the
+    folder or the same video is filed there already."""
+    with git_lock():
+        return _bring_back(repo, rel, git, home)
+
+
+def _bring_back(repo, rel, git, home) -> DeleteResult:
+    try:
+        problem, paused = _state_problem(repo, git, home)
+        if problem:
+            return DeleteResult(False, state_words("Not brought back") if paused is not None else NOT_BROUGHT_BACK_GIT)
+        if read_deleted(repo).problem is not None:
+            return DeleteResult(False, NOT_BROUGHT_BACK_LIST)
+        path = note_path(repo, rel)
+        if path is None or os.path.lexists(path) or os.path.lexists(repo / rel):
+            return DeleteResult(False, NOT_BROUGHT_BACK_PLACE)
+        deletion = _deletion_commit(repo, git, rel)
+        if deletion is None:
+            return DeleteResult(False, NO_SAVED_COPY)
+        data = _blob(repo, git, f"{deletion}^:{rel}")
+        meta = _fields(rel, data) if data is not None else None
+        platform = rel.partition("/")[0]
+        video_id = clean_line(str(meta.get("video_id", ""))) if meta else ""
+        counted = meta is not None and video_id not in _NO_ID and not video_id.startswith(_FILE_ID)
+        if counted and find_existing(repo, platform, video_id) is not None:
+            return DeleteResult(False, NOT_BROUGHT_BACK_FILED)
+        title = (clean_line(str(meta.get("title", ""))) if meta else "") or rel.rpartition("/")[2].removesuffix(".md")
+        list_path = repo / DELETED_LIST
+        undo = _Undo(repo, git, home, [rel, DELETED_LIST], [path, list_path])
+        before = _head(repo, git)
+        made_folder = not path.parent.exists()
+    except (OSError, _GitFailed) as error:
+        _keep_words(home, "git could not be asked", str(error))
+        return DeleteResult(False, NOT_BROUGHT_BACK_GIT)
+    rels = [rel]
+    try:
+        restored = _gitp(git, repo, ["restore", f"--source={deletion}^", "--", rel], _COMMIT_SECONDS)
+        if not _ok(restored):
+            _keep_words(home, f"git restore exit code {restored.code}", restored.err, restored.out)
+            raise _Refused("restore")
+        if _deletable(repo, rel) is None:  # what came back is a regular file at the checked place, or nothing is kept
+            raise _Refused("the restored file is not at the checked place")
+        added = _gitp(git, repo, ["add", "--", rel], _COMMIT_SECONDS)
+        if not _ok(added):
+            raise _Refused("add")
+        if counted and take_off(repo, platform, video_id) is not None:
+            rels.append(DELETED_LIST)
+            added = _gitp(git, repo, ["add", "--", DELETED_LIST], _COMMIT_SECONDS)
+            if not _ok(added):
+                raise _Refused("add the list")
+        if not _commit_paths(repo, git, home, "transcripts: restore", rels, before):
+            raise _Refused("commit")
+    except (_Refused, OSError, ListNotUpdated) as error:
+        _keep_words(home, "a bring back was put back", str(error))
+        whole = undo.put_back()
+        if made_folder:
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass
+        return DeleteResult(False, NOT_BROUGHT_BACK_SAVE if whole else NOT_BROUGHT_BACK_STUCK)
+    return DeleteResult(True, f"Brought back: {title}.")
+
+
+def _deletion_commit(repo: Path, git, rel: str) -> str | None:
+    """The newest commit that deleted ``rel`` itself (not one that renamed it away), as the how-to finds it:
+    ``git log --diff-filter=D -- <rel>``."""
+    listed = _gitp(git, repo, ["log", "-M", "--diff-filter=D", "--format=%H", "-n", "20", "--", rel], _LOCAL_SECONDS)
+    if not _ok(listed):
+        raise _GitFailed("log did not answer")
+    for word in listed.out.split():
+        if _SHA.fullmatch(word) and _deleted_in(repo, git, word, rel):
+            return word
+    return None
+
+
+def _deleted_in(repo: Path, git, commit: str, rel: str) -> bool:
+    """Whether ``commit`` really deleted ``rel``: it is a deletion in that commit's own changes, with renames paired, so a note
+    that was only renamed (a ``R`` line, not a ``D`` one) is not taken for deleted."""
+    changes = _git(git, repo, ["diff-tree", "--no-commit-id", "--name-status", "-r", "-z", "-M", commit], _LOCAL_SECONDS)
+    if not _ok(changes):
+        raise _GitFailed("diff-tree did not answer")
+    parts = changes.out.split("\0")
+    index = 0
+    while index < len(parts) - 1:
+        status = parts[index]
+        index += 1
+        paths = 2 if status[:1] in ("R", "C") else 1
+        if status == "D" and parts[index] == rel:
+            return True
+        index += paths
+    return False
+
+
+def find_deletion(repo: Path, platform: str, video_id: str, *, git: Callable[..., Result] = run) -> str | None:
+    """The path of the newest deleted note of this video, found by what the notes say, not by their names: the newest
+    commits that deleted a note under ``<platform>/`` are walked, and the first whose copy before the deletion (read
+    through the checker) holds this platform and video id is the one (so a note deleted by 0.2.0's procedure, and a note
+    renamed before it was deleted, are found). None when there is none. Reads only."""
+    wanted = clean_line(video_id)
+    if wanted in _NO_ID:
+        return None
+    listed = _git(git, repo, ["-c", "core.quotepath=off", "log", "-M", "--diff-filter=D", "--name-status", "--format=commit:%H",
+                              "-n", str(_COMMITS_SCANNED)], _LOCAL_SECONDS)
+    if not _ok(listed):
+        return None
+    current = ""
+    read = 0
+    for line in listed.out.splitlines():
+        if line.startswith("commit:"):
+            current = line[7:]
+            continue
+        status, _, path = line.partition("\t")
+        if (status != "D" or not _SHA.fullmatch(current) or not path.startswith(platform + "/")
+                or _NOTE_PATH.fullmatch(path) is None):
+            continue
+        read += 1
+        if read > _DELETIONS_READ:
+            return None
+        try:
+            data = _blob(repo, git, f"{current}^:{path}")
+        except _GitFailed:
+            return None
+        meta = _fields(path, data) if data is not None else None
+        if (meta is not None and meta.get("platform") == platform
+                and clean_line(str(meta.get("video_id", ""))) == wanted):
+            return path
+    return None

@@ -53,6 +53,11 @@ class Reply:
     filing_id: int | None = None  # the ``links`` row id; names the kept captions file
     captions: str | None = None  # "short", "kept", "failed" or "none"; None when the outcome does not say
     copy: str | None = None  # set: the reply line shows a "Copy folder" button that puts this text on the clipboard
+    # Bringing a deleted note back (a study library only): ``restore_rel`` is the note's name in the folder (the line that says it
+    # was deleted: "Bring it back"); ``restore_video`` is ``(platform, video_id)`` (a link pasted again: "Bring back my note",
+    # which finds the note in the history by what it says). A reply with ``restore_rel`` is kept against later plain replies.
+    restore_rel: str | None = None
+    restore_video: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +107,7 @@ class ProgressBox:
         self._replies: list[Reply] = []
         self._backup = BackupState("unknown")
         self._backup_wanted = False
+        self._push_wanted = False
         self._stuck = False
         self._hand_changes: HandChanges | None = None
         self._deleted_list_problem = False
@@ -155,6 +161,17 @@ class ProgressBox:
     def take_backup_request(self) -> bool:
         with self._lock:
             wanted, self._backup_wanted = self._backup_wanted, False
+            return wanted
+
+    def request_push(self) -> None:
+        """A delete or a bring back asks the worker to send the commit it made, as Try now does but without a word on the
+        reply line. However often it is asked before the worker looks, it is one push."""
+        with self._lock:
+            self._push_wanted = True
+
+    def take_push_request(self) -> bool:
+        with self._lock:
+            wanted, self._push_wanted = self._push_wanted, False
             return wanted
 
     def set_stuck(self) -> None:
@@ -259,8 +276,9 @@ def finished_reporter(box: ProgressBox, today: Callable[[], date] = date.today) 
             box.reply(Reply("ok", f"Filed: {outcome.title} ({site})", outcome.note, **kept))
         elif outcome.kind == "deleted" and outcome.deleted_on is not None:
             when = deleted_on_words(outcome.deleted_on, today())
+            video = (outcome.platform, outcome.video_id) if outcome.video_id else None
             box.reply(Reply("plain", f"You deleted this on {when}: {outcome.title} ({site}).",
-                            again=(outcome.url, outcome.topic), again_file=outcome.file_path))
+                            again=(outcome.url, outcome.topic), again_file=outcome.file_path, restore_video=video))
         else:
             box.reply(Reply("plain", f"Already filed: {outcome.title} ({site})", outcome.note, **kept))
     return finished

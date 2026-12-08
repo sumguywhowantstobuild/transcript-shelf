@@ -1307,6 +1307,25 @@ def test_test_push_makes_the_empty_commit_and_pushes_once_private(library, home)
     assert len(pushed) == 1 and pushed[0][-3:] == ["--", ADDRESS, f"{sent}:refs/heads/main"]  # to the address that was checked
 
 
+def test_the_backup_tests_own_git_writes_run_under_the_git_lock(library, home):
+    """Setup's origin and its ``transcripts: backup test`` commit are git writes in the library, so they take the one lock a
+    delete, a batch and a push take (a delete landing at the same moment would otherwise meet ``index.lock``)."""
+    from transcript_shelf import commit
+
+    owned: dict[str, bool] = {}
+    delegate = push_handler([])
+
+    def handle(cmd, kwargs):
+        if cmd[3:5] == ["remote", "add"]:
+            owned["remote add"] = commit._GIT_LOCK._is_owned()
+        if "commit" in cmd:
+            owned["commit"] = commit._GIT_LOCK._is_owned()
+        return delegate(cmd, kwargs)
+
+    result = push_test(home, library, ADDRESS, Spy(handle), github_says(404))
+    assert result.ok and owned == {"remote add": True, "commit": True}
+
+
 def test_a_rejected_test_push_says_what_the_backup_says(library, home):
     pushed: list[list[str]] = []
     result = push_test(home, library, ADDRESS, Spy(push_handler(pushed, 1, "rejected")), github_says(404))

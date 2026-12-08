@@ -71,6 +71,7 @@ QLabel#replyLine[kind="bad"] { color: $danger; }
 QPushButton[role="outlined"] { background: transparent; color: $text; border: 1px solid $line; border-radius: 3px;
                                padding: 0 10px; }
 QPushButton[role="outlined"][tone="accent"] { color: $accentText; border: 1px solid $accentLine; }
+QPushButton[role="outlined"][tone="danger"] { color: $danger; border: 1px solid $dangerLine; }
 QPushButton[role="outlined"][level="ERROR"] { color: $danger; border: 1px solid $dangerLine; }
 QPushButton[role="outlined"][level="WARN"] { color: $warn; border: 1px solid $warnLine; }
 QPushButton[role="outlined"]:checked { background: $sel; }
@@ -119,6 +120,13 @@ QPushButton#keepButton { background: $accent; color: $onAccent; border: 1px soli
 QPushButton#keepButton[keyFocus="true"]:focus { border: 1px solid $text; }
 QPushButton#keepButton:pressed { background: $accentText; border: 1px solid $accentText; }
 QDialog#closeQuestion QPushButton[role="outlined"] { border-radius: 4px; }
+
+QDialog#deleteQuestion { background: $win; }
+QLabel#deleteTitle, QLabel#deleteNoteTitle { color: $text; }
+QLabel#deleteNoteMeta, QLabel#deleteWords { color: $muted; }
+QDialog#deleteQuestion QPushButton[role="outlined"] { border-radius: 4px; }
+QDialog#deleteQuestion QPushButton[role="outlined"][keyFocus="true"]:focus { border: 1px solid $accentText; }
+QFrame#readDivider { background: $hair; border: 0; }
 
 QMenu { background: $panel; color: $text; border: 1px solid $line; border-radius: 6px; padding: 6px; }
 QMenu::item { height: 34px; padding: 0 10px; border-radius: 4px; background: transparent; }

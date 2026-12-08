@@ -232,6 +232,18 @@ class FakeLine:
         with self._lock:
             return sum(1 for f in self.filed_rows if f.filed_at >= at)
 
+    def filed_remove(self, rel: str, folder: str | None = None) -> list:
+        with self._lock:
+            self.calls.append(("filed_remove", rel, folder))
+            gone = [f for f in self.filed_rows if f.rel == rel and f.folder in (None, folder)]
+            self.filed_rows = [f for f in self.filed_rows if f not in gone]
+            return gone
+
+    def filed_add(self, note) -> None:
+        with self._lock:
+            self.calls.append(("filed_add", note.rel))
+            self.filed_rows.insert(0, note)
+
     def meta_get(self, key: str) -> str | None:
         with self._lock:
             return self.meta.get(key)
@@ -4448,4 +4460,263 @@ def test_read_is_not_opened_over_the_settings_screen(make_fake, qtbot, fake, rep
     window._open_settings()
     window._read_filed_note("tiktok/2026-11-19-a.md", None, None, None)
     assert window._read_page is None
+
+
+# ---- deleting a note from a study library, and bringing it back (real git, a real line on disk) ---------------------------
+
+def _library_of_one(tmp_path, store):
+    """A library with git and one committed note, filed today as the board knows it; its name and the repo."""
+    from test_commit import make_repo
+    from test_delete import file_it
+
+    from transcript_shelf.line import FiledNote, folder_key
+
+    library = make_repo(tmp_path / "library")
+    rel = file_it(library)
+    store.add("https://www.youtube.com/watch?v=abc123", "")
+    store.done(store.next().id, FiledNote(rel, "How to tie a bowline knot", "youtube", ("knots",), NOON - 60,
+                                          folder_key(library)))
+    return library, rel
+
+
+@pytest.fixture
+def library(tmp_path, store):
+    return _library_of_one(tmp_path, store)
+
+
+@pytest.fixture
+def make_library(qtbot, store, box, clock, wall, opened, tmp_path, library):
+    """A window on the library, its line on disk, and the question answered Delete (a test that wants another answer sets it)."""
+    from transcript_shelf import read_screen
+
+    answers = {"delete": True, "asked": []}
+
+    def ask(parent, prompt):
+        answers["asked"].append(prompt)
+        return answers["delete"]
+
+    patch = pytest.MonkeyPatch()
+    patch.setattr(read_screen, "ask_delete", ask)
+    # Real git runs behind these windows (a few calls for each delete), and a machine busy with the rest of the suite takes
+    # well over the usual 3 seconds to answer: a wait here is as long as the work can take, never the time it is held to.
+    real_wait = qtbot.waitUntil
+    patch.setattr(qtbot, "waitUntil", lambda callback, *, timeout=5000, **kwargs: real_wait(
+        callback, timeout=max(timeout, 60_000), **kwargs))
+    build = _builder(qtbot, store, box, clock, wall, opened, tmp_path, library[0])
+    build.answers = answers
+    yield build
+    patch.undo()
+
+
+def _read_the_note(window, qtbot):
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    qtbot.mouseClick(read_button(rows(window)[0]), Qt.MouseButton.LeftButton)
+    page = window._read_page
+    assert page is not None
+    return page
+
+
+def _delete_it(window, qtbot):
+    page = _read_the_note(window, qtbot)
+    page.findChild(QPushButton, "deleteNote").click()
+    wait_for(qtbot, lambda: window._read_page is None)
+
+
+def test_the_board_drops_the_row_and_says_deleted(make_library, qtbot, library, store):
+    repo, rel = library
+    window = make_library()
+    _delete_it(window, qtbot)
+    assert not (repo / rel).exists() and store.filed_today(NOON) == []
+    wait_for(qtbot, lambda: len(rows(window)) == 0 and window.filedHeader.text() == "FILED TODAY 0")
+    assert window.replyLine.text() == "› Deleted: How to tie a bowline knot."
+    assert window.bringButton.isVisible() and window.bringButton.text() == "Bring it back"
+    assert not window.replyButton.isVisible() and not window.readButton.isVisible()
+    assert window._stack.currentIndex() == 0 and window._stack.count() == 1  # the panel is gone, not hidden
+    assert not (repo / rel).exists() and find_in_list(repo)  # one commit with the list, the note kept in the history
+
+
+def find_in_list(repo) -> bool:
+    from transcript_shelf.deleted import find_deleted
+
+    return find_deleted(repo, "youtube", "abc123") is not None
+
+
+def test_after_a_delete_the_worker_is_asked_to_push(make_library, qtbot, box):
+    window = make_library()
+    _delete_it(window, qtbot)
+    assert box.take_push_request() is True  # the worker pushes, as Try now does...
+    assert box.take_backup_request() is False  # ...but it is not Try now: nothing it says reaches the reply line
+    assert box.take_push_request() is False  # once
+
+
+def test_the_deleted_reply_survives_later_plain_replies_and_the_push_after_a_delete_is_silent(make_library, qtbot, box):
+    window = make_library()
+    _delete_it(window, qtbot)
+    deleted_line = "› Deleted: How to tie a bowline knot."
+    box.say("commit: something said later")  # a batch's or a backup's line
+    box.reply(Reply("ok", "Filed: Another (YouTube)"))
+    qtbot.wait(120)  # several polls
+    assert window.replyLine.text() == deleted_line and window.bringButton.isVisible()
+    window.addBox.setText(LINK)  # the person's own next action replaces it...
+    qtbot.keyClick(window.addBox, Qt.Key.Key_Return)
+    wait_for(qtbot, lambda: window.replyLine.text() != deleted_line)
+    assert not window.bringButton.isVisible()
+    box.say("a later plain reply")  # ...and from then on plain replies show again
+    wait_for(qtbot, lambda: window.replyLine.text() == "› a later plain reply")
+    assert box.take_backup_request() is False  # nothing here pressed Try now: the push after a delete says nothing
+
+
+def test_bring_it_back_restores_the_note_and_says_so(make_library, qtbot, library, box, store):
+    repo, rel = library
+    window = make_library()
+    _delete_it(window, qtbot)
+    qtbot.mouseClick(window.bringButton, Qt.MouseButton.LeftButton)
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Brought back: How to tie a bowline knot.")
+    assert (repo / rel).is_file() and not find_in_list(repo)
+    assert not window.bringButton.isVisible() and window.readButton.isVisible()  # it can be read straight away
+    assert box.take_push_request() is True
+    # H1: the note is on the board again, as it was (the row that went comes back with its own time)
+    wait_for(qtbot, lambda: len(rows(window)) == 1 and window.filedHeader.text() == "FILED TODAY 1")
+    assert row_texts(rows(window)[0])[0] == "How to tie a bowline knot"
+    assert [row.rel for row in store.filed_today(NOON)] == [rel] and store.filed_today(NOON)[0].filed_at == NOON - 60
+
+
+def test_a_failed_bring_back_keeps_its_button_to_try_again(make_library, qtbot, library):
+    from test_commit import git
+
+    repo, rel = library
+    window = make_library()
+    _delete_it(window, qtbot)
+    git(repo, "checkout", "-q", "-b", "scratch")  # not on the main branch: the bring back is refused
+    qtbot.mouseClick(window.bringButton, Qt.MouseButton.LeftButton)
+    wait_for(qtbot, lambda: window.replyLine.text().startswith("› Not brought back: the library is in the middle"))
+    assert window.bringButton.isVisible() and window.bringButton.text() == "Bring it back"  # something to try again with
+    git(repo, "checkout", "-q", "main")
+    qtbot.mouseClick(window.bringButton, Qt.MouseButton.LeftButton)
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Brought back: How to tie a bowline knot.")
+    assert (repo / rel).is_file()
+    # a link pasted again: the same, with Bring back my note
+    from transcript_shelf import commit
+
+    assert commit.delete_note(repo, rel, home=repo.parent / "home").ok
+    _refusal(window._box)
+    wait_for(qtbot, lambda: window.bringButton.isVisible() and window.bringButton.text() == "Bring back my note")
+    git(repo, "checkout", "-q", "-b", "other")
+    qtbot.mouseClick(window.bringButton, Qt.MouseButton.LeftButton)
+    wait_for(qtbot, lambda: window.replyLine.text().startswith("› Not brought back: the library is in the middle"))
+    assert window.bringButton.isVisible() and window.bringButton.text() == "Bring back my note"
+
+
+def test_a_delete_still_running_when_read_closes_still_ends_on_the_board(make_library, qtbot, library, box):
+    from transcript_shelf import commit
+
+    repo, rel = library
+    window = make_library()
+    page = _read_the_note(window, qtbot)
+    footer = page.findChild(QLabel, "readFooterText")
+    with commit.git_lock():  # a push holds the lock, and the delete waits for it
+        page.findChild(QPushButton, "deleteNote").click()
+        wait_for(qtbot, lambda: footer.text() == "Deleting…")
+        window.open_at("board")  # a click on a tray notice closes Read
+        assert window._read_page is None and (repo / rel).is_file()
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Deleted: How to tie a bowline knot.")
+    assert window.bringButton.isVisible() and window.bringButton.text() == "Bring it back"  # the way back is still offered
+    wait_for(qtbot, lambda: len(rows(window)) == 0 and window.filedHeader.text() == "FILED TODAY 0")
+    assert not (repo / rel).exists() and box.take_push_request() is True
+
+
+def test_delete_runs_off_the_window_thread_and_says_deleting(make_library, qtbot, library, monkeypatch):
+    from transcript_shelf import commit
+
+    repo, rel = library
+    threads = []
+    real = commit.delete_note
+
+    def recording(*args, **kwargs):
+        threads.append(threading.current_thread())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(commit, "delete_note", recording)
+    window = make_library()
+    page = _read_the_note(window, qtbot)
+    footer = page.findChild(QLabel, "readFooterText")
+    with commit.git_lock():  # a slow push holds the library's one git lock
+        page.findChild(QPushButton, "deleteNote").click()
+        wait_for(qtbot, lambda: footer.text() == "Deleting…")
+        qtbot.wait(300)  # the window goes on answering: it can still be typed in, and the note is still there
+        window.addBox.setText("typing still works")
+        assert window.addBox.text() == "typing still works" and (repo / rel).is_file()
+        assert window._read_page is page and footer.text() == "Deleting…"
+        assert threads and all(thread is not threading.main_thread() for thread in threads)  # it waits on its own thread
+    wait_for(qtbot, lambda: window._read_page is None)
+    assert len(threads) == 1 and not (repo / rel).exists()
+
+
+def test_a_cancelled_question_deletes_nothing_on_the_board_either(make_library, qtbot, library):
+    repo, rel = library
+    window = make_library()
+    make_library.answers["delete"] = False
+    page = _read_the_note(window, qtbot)
+    page.findChild(QPushButton, "deleteNote").click()
+    wait_for(qtbot, lambda: len(make_library.answers["asked"]) == 1)
+    qtbot.wait(100)
+    assert (repo / rel).is_file() and window._read_page is page and len(rows(window)) == 1
+
+
+def test_a_refusal_keeps_the_panel_open_and_shows_the_reason(make_library, qtbot, library):
+    from test_commit import git
+
+    repo, rel = library
+    git(repo, "checkout", "-q", "-b", "scratch")  # not on the main branch
+    window = make_library()
+    page = _read_the_note(window, qtbot)
+    page.findChild(QPushButton, "deleteNote").click()
+    footer = page.findChild(QLabel, "readFooterText")
+    wait_for(qtbot, lambda: footer.text().startswith("Not deleted: the library is in the middle of a merge"))
+    assert window._read_page is page and (repo / rel).is_file() and len(rows(window)) == 1
+    assert window.replyLine.text().startswith("› Not deleted: ")  # also where the person lands after ‹ Board
+
+
+def _refusal(box, title="How to tie a bowline knot", video_id="abc123"):
+    from transcript_shelf.progress import finished_reporter
+    from transcript_shelf.worker import Outcome
+
+    finished_reporter(box, today=lambda: date(2026, 12, 8))(
+        Outcome("deleted", None, "You deleted this", title, "youtube", url="https://www.youtube.com/watch?v=" + video_id,
+                topic="", deleted_on=date(2026, 12, 8), video_id=video_id))
+
+
+def test_pasting_a_deleted_link_offers_bring_back_my_note_beside_file_it_anyway(make_library, qtbot, library, box):
+    from transcript_shelf import commit
+
+    repo, rel = library
+    assert commit.delete_note(repo, rel, home=repo.parent / "home", today=lambda: date(2026, 12, 8)).ok
+    window = make_library()
+    _refusal(box)
+    wait_for(qtbot, lambda: window.bringButton.isVisible())
+    assert window.replyLine.text() == "› You deleted this on 8 Dec: How to tie a bowline knot (YouTube)."
+    assert window.bringButton.text() == "Bring back my note" and window.replyButton.text() == "File it anyway"
+    assert window.replyButton.isVisible()
+    layout = window._reply_layout
+    assert layout.indexOf(window.bringButton) < layout.indexOf(window.replyButton)  # Bring back my note comes first
+    assert window.bringButton.property("tone") == "accent" and window.replyButton.property("tone") == "plain"
+    qtbot.mouseClick(window.bringButton, Qt.MouseButton.LeftButton)
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Brought back: How to tie a bowline knot.")
+    assert (repo / rel).is_file() and not find_in_list(repo) and window.readButton.isVisible()
+
+
+def test_bring_back_my_note_says_when_the_history_has_no_copy_and_file_it_anyway_still_works(make_library, qtbot, box,
+                                                                                               store):
+    window = make_library()
+    _refusal(box, title="Never saved", video_id="zzz999")
+    wait_for(qtbot, lambda: window.bringButton.isVisible())
+    qtbot.mouseClick(window.bringButton, Qt.MouseButton.LeftButton)
+    wait_for(qtbot, lambda: window.replyLine.text().startswith("› No saved copy of this note was found"))
+    assert window.replyLine.text() == ("› No saved copy of this note was found in the library's history. File it anyway "
+                                       "transcribes it again.")
+    _refusal(box, title="Never saved", video_id="zzz999")
+    wait_for(qtbot, lambda: window.replyButton.isVisible() and window.replyButton.text() == "File it anyway")
+    qtbot.mouseClick(window.replyButton, Qt.MouseButton.LeftButton)
+    wait_for(qtbot, lambda: store.snapshot().waiting != [])
+    assert store.snapshot().waiting[0].again == 1
 

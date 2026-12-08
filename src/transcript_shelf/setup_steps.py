@@ -36,7 +36,7 @@ from pathlib import Path
 from transcript_shelf import captions, checker, engine_setup, net, proc, resources, rules, switcher
 from transcript_shelf.cleanup import remove_run
 from transcript_shelf.commit import (
-    backup_privacy, connect_origin, is_note_path, marker_committed, parse_github_remote, push_backup,
+    backup_privacy, connect_origin, git_lock, is_note_path, marker_committed, parse_github_remote, push_backup,
 )
 from transcript_shelf.deleted import read_deleted
 from transcript_shelf.engine_setup import SetupStep
@@ -814,24 +814,25 @@ def test_push(home: Path, settings: Settings, address: str, *, folder: Path, git
     answer = check_backup(address, folder, github, git)
     if answer != "private":
         return StepResult(False, _NOT_PRIVATE.get(answer, _NOT_PRIVATE["unknown"]))
-    try:
+    with git_lock():  # these are git writes in the library, like a batch's and a delete's: one at a time with them
         try:
-            connected = connect_origin(folder, address, git)  # the rule Settings applies too (commit.connect_origin)
-        except OSError:
-            raise _GitNotRun from None
-        if connected == "different":
-            return StepResult(False, _DIFFERENT_ORIGIN)
-        if connected == "failed":
-            return StepResult(False, _GIT_FAILED)
-        problem = save_values(home, {"TRANSCRIPTS_REMOTE": address})
-        if problem is not None:
-            return StepResult(False, problem)
-        committed = _git(git, folder, "commit", "--only", "--allow-empty", "-m", "transcripts: backup test")
-        if committed.timed_out or committed.code != 0:
-            return StepResult(False, _NO_TEST_COMMIT)
-    except _GitNotRun:
-        return StepResult(False, _GIT_NOT_RUN)
-    pushed = push_backup(replace(settings, transcripts_remote=address), git, privacy=lambda remote: "private")
+            try:
+                connected = connect_origin(folder, address, git)  # the rule Settings applies too (commit.connect_origin)
+            except OSError:
+                raise _GitNotRun from None
+            if connected == "different":
+                return StepResult(False, _DIFFERENT_ORIGIN)
+            if connected == "failed":
+                return StepResult(False, _GIT_FAILED)
+            problem = save_values(home, {"TRANSCRIPTS_REMOTE": address})
+            if problem is not None:
+                return StepResult(False, problem)
+            committed = _git(git, folder, "commit", "--only", "--allow-empty", "-m", "transcripts: backup test")
+            if committed.timed_out or committed.code != 0:
+                return StepResult(False, _NO_TEST_COMMIT)
+        except _GitNotRun:
+            return StepResult(False, _GIT_NOT_RUN)
+        pushed = push_backup(replace(settings, transcripts_remote=address), git, privacy=lambda remote: "private")
     if pushed.state == "pushed":
         return StepResult(True, _PUSH_WORKED)
     return StepResult(False, pushed.message or _PUSH_FAILED)

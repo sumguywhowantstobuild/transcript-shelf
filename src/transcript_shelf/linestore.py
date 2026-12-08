@@ -455,6 +455,26 @@ class LineStore:
     def filed_since(self, at: float) -> int:
         return self._conn().execute("SELECT count(*) FROM filed WHERE filed_at >= ?", (at,)).fetchone()[0]
 
+    def filed_remove(self, rel: str, folder: str | None = None) -> list[FiledNote]:
+        """Take the filed row of a note that was deleted off the board: the rows for ``rel`` filed in this transcripts folder
+        (``folder`` is its ``line.folder_key``; a row from before the folder was recorded counts as this one). Rows for the
+        same name in another folder stay. The rows that went, so a note brought back can have its row again (``filed_add``)."""
+        where = "rel = ? AND (folder = ? OR folder IS NULL)"
+        with self._write() as c:
+            rows = c.execute("SELECT rel, title, platform, tags, filed_at, folder, filing_id, captions FROM filed "
+                             f"WHERE {where} ORDER BY rowid", (rel, folder)).fetchall()
+            c.execute(f"DELETE FROM filed WHERE {where}", (rel, folder))
+        return [FiledNote(r, title, platform, tuple(json.loads(tags)), filed_at, fold, filing_id, captions)
+                for r, title, platform, tags, filed_at, fold, filing_id, captions in rows]
+
+    def filed_add(self, note: FiledNote) -> None:
+        """Put a filed row back (a deleted note that was brought back), as it was: its own time, tags, folder and captions."""
+        with self._write() as c:
+            c.execute("INSERT INTO filed (rel, title, platform, tags, filed_at, folder, filing_id, captions) "
+                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      (note.rel, note.title, note.platform, json.dumps(list(note.tags)), note.filed_at, note.folder,
+                       note.filing_id, note.captions))
+
     def prune_filed(self, now: float | None = None) -> None:
         """Forget filed notes older than 30 days (the notes themselves are untouched)."""
         cutoff = (time.time() if now is None else now) - FILED_KEPT_SECONDS

@@ -461,7 +461,7 @@ def test_deleted_video_refused_with_date_and_title(ctx, line, repo, ytdlp_calls,
     outcome = process(item, ctx)
     assert outcome == Outcome("deleted", None, "You deleted this on 2026-11-03: How to tie a bowline knot",
                               "How to tie a bowline knot", "youtube", url="https://youtu.be/abc123?si=x",
-                              topic="Python", deleted_on=date(2026, 11, 3))
+                              topic="Python", deleted_on=date(2026, 11, 3), video_id="abc123")  # (the id: Bring back my note)
     calls = ytdlp_calls()
     assert len(calls) == 1 and "-j" in calls[0]  # the details only: no download
     assert downloads(calls) == [] and engine_calls() == []
@@ -499,7 +499,7 @@ def test_the_refusal_is_a_reply_with_the_button_not_a_needs_you_row(ctx, line, r
     work_one(ctx, finished_reporter(box, today=lambda: date(2026, 11, 19)))
     (reply,) = box.take_replies()
     assert reply == Reply("plain", "You deleted this on 3 Nov: How to tie a bowline knot (YouTube).",
-                          again=(LINK, "n8n"))
+                          again=(LINK, "n8n"), restore_video=("youtube", "abc123"))  # File it anyway, and Bring back my note
     assert line.snapshot().failed == []
 
 

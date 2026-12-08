@@ -230,7 +230,7 @@ class _Checks:
         ctx = Context(settings, tools_from(settings, shutil.which), self._line, date.today, step_reporter(box),
                       say=box.say, backup=box.set_backup, on_bytes=box.set_bytes, on_progress=box.set_progress,
                       on_info=info_reporter(box), on_failed=failed_reporter(box),
-                      wants_backup=box.take_backup_request, quitting=self._quitting,
+                      wants_backup=box.take_backup_request, wants_push=box.take_push_request, quitting=self._quitting,
                       on_hand_changes=box.set_hand_changes, on_deleted_list=box.set_deleted_list_problem,
                       live=self.live, gate=self._gate, on_device=box.set_device)
         threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()

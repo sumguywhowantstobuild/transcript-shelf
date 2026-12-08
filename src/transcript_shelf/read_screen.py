@@ -3,8 +3,13 @@
 The bar holds ``‹ Board``, the label READ and the note's title. The words fill the left, scrollable and selectable, each
 paragraph led by its time in the accent text colour. A 280 px rail holds ABOUT (platform, length, when it was filed, the
 source link as plain text), COPY AND SAVE (Copy all, Save as text…, Save subtitles…) and THE FILE (Open file, Show in
-folder); a footer line says what was done. Narrow, the rail drops below the text. A note the checker refuses shows the
-WARN box and only THE FILE.
+folder, then, after a divider, Delete… in a study library); a footer line says what was done. Narrow, the rail drops below
+the text. A note the checker refuses shows the WARN box and only THE FILE.
+
+Delete… asks first (``DeleteQuestion``: the title and site as plain text, Cancel the default, closing it cancels), and nothing
+is deleted until the answer is Delete. What the question says is read from the note and its history in a job (``DeleteHooks``),
+and the delete itself is a job too: the git lock can be held by a push for a minute or more, so the panel never waits on its own
+thread. While a job runs every button is off and the footer says "Deleting…"; the answer goes to the window (``deleted``).
 
 Everything that comes from the note is a stranger's text: titles, links and speech reach the screen only as plain text
 (``ui.plain``, a tooltip through ``ui.tip``, a text view filled one character run at a time), never through Qt's rich
@@ -16,18 +21,22 @@ caption lookup are passed in (the window passes the real ones), so a test answer
 """
 
 import math
+import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QTextBlockFormat, QTextCharFormat, QTextOption
 from PySide6.QtWidgets import (
-    QBoxLayout, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
-    QTextEdit, QVBoxLayout, QWidget,
+    QBoxLayout, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
+    QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from transcript_shelf import progress, savefile, theme, ui
+from transcript_shelf.background import Ticket
 from transcript_shelf.captions_store import CAPTIONS_DIR
+from transcript_shelf.commit import NOT_DELETED_CHANGED, DeleteFacts, DeleteResult
 from transcript_shelf.notetext import MAX_BYTES, NoteText, export_text, note_text
 from transcript_shelf.paragraphs import format_time
 from transcript_shelf.repo import note_path
@@ -79,6 +88,126 @@ def to_clipboard(text: str) -> None:
 
 def _words(note: NoteText) -> int:
     return sum(len(block.text.split()) for block in note.blocks)
+
+
+# ---- the question before a delete ---------------------------------------------------------------------------------------
+
+DELETING = "Deleting…"
+DELETE_LINK_WORDS = ("It leaves your folder and is added to the deleted list, so the same video isn't filed again. It stays "
+                     "in the library's history: while the video is still online, paste its link again and choose Bring "
+                     "back my note to get it back, with your edits. Or use Bring it back on the line that says it was "
+                     "deleted.")
+DELETE_FILE_WORDS = ("It leaves your folder. It came from a video file, not a link, so it can be brought back only from the "
+                     "line that says it was deleted, until your next add, drop or delete.")
+DELETE_NO_ID_WORDS = ("It leaves your folder. The video won't be refused if it's shared again. It can be brought back only "
+                      "from the line that says it was deleted, until your next add, drop or delete.")
+DELETE_EDITED_WORDS = " Your edits are saved first, so they come back with it."
+
+
+def delete_words(facts: DeleteFacts) -> str:
+    """What the question says of this note in a study library: what happens, and how it comes back (design D3)."""
+    base = {"link": DELETE_LINK_WORDS, "file": DELETE_FILE_WORDS}.get(facts.kind, DELETE_NO_ID_WORDS)
+    return base + (DELETE_EDITED_WORDS if facts.edited else "")
+
+
+@dataclass(frozen=True)
+class DeletePrompt:
+    """What the question shows. All of it is plain text; the title and the site come from the note."""
+
+    title: str
+    site: str
+    filed: str  # "8 Dec", or "" when the note says no day
+    words: str
+
+
+class DeleteQuestion(QDialog):
+    """The question before a delete, built like the close question: a 400 px dialog, the note's title and site, what happens to
+    it, Delete (the danger outline, on the left) and Cancel (on the right, the default and the focus). Escape, Cancel and the
+    close button all cancel. ``choice`` is ``"delete"`` or ``"cancel"``."""
+
+    def __init__(self, prompt: DeletePrompt, parent=None) -> None:
+        super().__init__(parent)
+        self.choice = "cancel"
+        self.setObjectName("deleteQuestion")
+        self.setWindowTitle("Transcript Shelf")
+        self.setModal(True)
+        self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
+        self.setFixedWidth(400)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(16, 16, 16, 16)
+        column.setSpacing(12)
+        column.addWidget(self._label("deleteTitle", "Delete this note?", theme.sans(15, QFont.Weight.DemiBold)))
+        about = QVBoxLayout()
+        about.setSpacing(2)
+        title = self._label("deleteNoteTitle", prompt.title, theme.sans(13, QFont.Weight.DemiBold))
+        ui.tip(title, prompt.title)
+        meta = self._label("deleteNoteMeta", f"{prompt.site} · filed {prompt.filed}" if prompt.filed else prompt.site,
+                           theme.mono(12))
+        about.addWidget(title)
+        about.addWidget(meta)
+        column.addLayout(about)
+        column.addWidget(self._label("deleteWords", prompt.words, theme.sans(13)))
+        self.deleteButton = _outlined_button("deleteButton", "Delete", height=34)
+        self.deleteButton.setProperty("tone", "danger")
+        self.cancelButton = _outlined_button("cancelButton", "Cancel", height=34)
+        for button in (self.deleteButton, self.cancelButton):
+            button.setFont(theme.sans(13))
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.deleteButton.setAutoDefault(False)
+        self.cancelButton.setAutoDefault(True)
+        self.cancelButton.setDefault(True)  # Enter never deletes
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.deleteButton, 1)
+        row.addWidget(self.cancelButton, 1)
+        column.addLayout(row)
+        self.deleteButton.clicked.connect(self._delete)
+        self.cancelButton.clicked.connect(self.reject)
+        self.cancelButton.setFocus()
+
+    @staticmethod
+    def _label(name: str, text: str, font: QFont) -> QLabel:
+        label = QLabel()
+        label.setObjectName(name)
+        label.setFont(font)
+        label.setWordWrap(True)
+        ui.plain(label, text)
+        return label
+
+    def _delete(self) -> None:
+        self.choice = "delete"
+        self.accept()
+
+    def reject(self) -> None:  # Cancel, Escape and the close button all land here
+        self.choice = "cancel"
+        super().reject()
+
+
+def ask_delete(parent: QWidget | None, prompt: DeletePrompt) -> bool:
+    """Show the question and wait for the answer (on the window's thread: it is a modal box). True only for Delete."""
+    question = DeleteQuestion(prompt, parent)
+    question.exec()
+    return question.choice == "delete"
+
+
+@dataclass(frozen=True)
+class DeleteHooks:
+    """What the panel deletes with (the window passes the real ones; a test answers for each). ``facts`` and ``delete`` run
+    through ``submit`` (off the window's thread); ``confirm`` is the question, asked on it."""
+
+    facts: Callable[[str], "DeleteFacts | str"]  # the note's name -> what the question says, or why it cannot be deleted
+    delete: Callable[[str], DeleteResult]  # the note's name -> the answer
+    submit: Callable[[Callable[[], object]], Ticket]
+    confirm: Callable[[QWidget, DeletePrompt], bool] = ask_delete
+
+
+@dataclass(frozen=True)
+class DeleteDone:
+    """How a delete ended, for the window: the note's name, its title and the answer."""
+
+    rel: str
+    title: str
+    result: DeleteResult
 
 
 class _TextView(QTextEdit):
@@ -194,14 +323,17 @@ class _Value(QTextEdit):
 class ReadScreen(QWidget):
     """``leave`` is sent by ``‹ Board``. ``rel`` is the note's name in ``repo`` (the transcripts folder); ``filing_id`` and
     ``captions`` are what the row says about the subtitles kept for it (``captions``: "short", "kept" (the long captions),
-    "failed", "none", or None for a row filed before they were kept); ``home`` is the working folder the caption lookup is given."""
+    "failed", "none", or None for a row filed before they were kept); ``home`` is the working folder the caption lookup is given.
+    ``delete`` (a study library only; None offers no Delete…) is what the panel deletes with; ``deleted`` says how a delete
+    ended (a ``DeleteDone``)."""
 
     leave = Signal()
+    deleted = Signal(object)
 
     def __init__(self, repo: Path, rel: str, *, home: Path, filing_id: int | None, captions: str | None,
                  open_outside: Callable[[str | Path], None], caption_file: Callable[[Path, int], Path | None] = caption_file,
                  save: Callable = savefile.save_as, copy: Callable[[str], None] = to_clipboard,
-                 narrow: bool = False) -> None:
+                 narrow: bool = False, delete: DeleteHooks | None = None) -> None:
         super().__init__()
         self._repo = repo
         self._rel = rel
@@ -213,6 +345,12 @@ class ReadScreen(QWidget):
         self._save = save
         self._copy = copy
         self._narrow = narrow
+        self._hooks = delete
+        self._job: tuple[Ticket, str] | None = None  # the facts or the delete in flight, and which
+        self._asked_title = ""  # the title the question showed, for the answer
+        self._timer = QTimer(self)  # reads the job's ticket; the screen's own thread never waits on it
+        self._timer.setInterval(40)
+        self._timer.timeout.connect(self._poll_job)
         self.setObjectName("readPage")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         column = QVBoxLayout(self)
@@ -375,6 +513,16 @@ class ReadScreen(QWidget):
         row.addWidget(self.openButton, 1)
         row.addWidget(self.folderButton, 1)
         column.addLayout(row)
+        self.deleteButton: QPushButton | None = None
+        if self._hooks is not None:  # a study library: Delete… is the last action, after a divider
+            divider = QFrame()
+            divider.setObjectName("readDivider")
+            divider.setFixedHeight(1)
+            self.deleteButton = self._rail_button(_outlined_button("deleteNote", "Delete…", height=32), 32, 12)
+            self.deleteButton.setProperty("tone", "danger")
+            self.deleteButton.clicked.connect(self._delete_clicked)
+            column.addWidget(divider)
+            column.addWidget(self.deleteButton)
         return holder
 
     def _build_footer(self) -> QFrame:
@@ -553,3 +701,100 @@ class ReadScreen(QWidget):
         path = self._path()
         if path is not None:
             self._open(path.parent)
+
+    # ---- Delete… ----------------------------------------------------------------------------------------------------
+
+    def _deletable(self) -> bool:
+        """Whether the note is, now, a regular file at its checked place (``note_path``: no link in the way): the folder can
+        change while the panel is open, and the question can stay up a long time."""
+        path = note_path(self._repo, self._rel)
+        try:
+            return (path is not None and not os.path.islink(path) and not os.path.isjunction(path) and path.is_file())
+        except OSError:
+            return False
+
+    def _buttons_off(self, off: bool) -> None:
+        """Every button of the panel is off while a job runs (the ‹ Board button too: the answer would have no panel to go
+        to), and back as they were when it ends."""
+        for button in (self.backButton, self.copyButton, self.saveTextButton, self.saveSubsButton, self.openButton,
+                       self.folderButton, self.deleteButton):
+            if button is not None:
+                button.setEnabled(not off)
+        if not off and self._note is not None:
+            self._refresh_subtitles()  # Save subtitles… is on or off by what was kept, not by this
+
+    def _start(self, kind: str, job: Callable[[], object]) -> None:
+        self._job = (self._hooks.submit(job), kind)
+        self._timer.start()
+
+    def _delete_clicked(self) -> None:
+        if self._hooks is None or self._job is not None:
+            return
+        if not self._deletable():
+            self._refused(NOT_DELETED_CHANGED)
+            return
+        self._buttons_off(True)
+        hooks, rel = self._hooks, self._rel  # (the job holds these, never the panel)
+        self._start("facts", lambda: hooks.facts(rel))
+
+    def hand_over(self) -> tuple[Ticket, str, str] | None:
+        """The window is closing the panel while the delete itself is still running (a tray notice was clicked while a push
+        held the git lock): the panel lets go of the job's ticket, with the note's name and title, so the window takes the
+        answer and the board still hears of the delete. None when no delete is running (a question still being read for is
+        let go: nothing has been deleted)."""
+        if self._job is None or self._job[1] != "delete":
+            return None
+        ticket = self._job[0]
+        self._job = None
+        self._timer.stop()
+        return ticket, self._rel, self._asked_title
+
+    def _refused(self, words: str) -> None:
+        """The delete did not happen: the reason in the footer, and the window is told (it says it on the reply line too)."""
+        self._say(words, "bad")
+        self.deleted.emit(DeleteDone(self._rel, self._asked_title, DeleteResult(False, words)))
+
+    def _poll_job(self) -> None:
+        if self._job is None:
+            self._timer.stop()
+            return
+        ticket, kind = self._job
+        if not ticket.done:
+            return
+        self._job = None
+        self._timer.stop()
+        if ticket.error is not None:  # the job itself broke: told in plain words, and the panel is as it was
+            self._buttons_off(False)
+            self._refused("Not deleted: something went wrong, so nothing was changed. Try again in a moment.")
+            return
+        if kind == "facts":
+            self._facts_in(ticket.result)
+        else:
+            self._delete_in(ticket.result)
+
+    def _facts_in(self, found: "DeleteFacts | str") -> None:
+        if isinstance(found, str):  # it cannot be deleted now: the reason, and no question
+            self._buttons_off(False)
+            self._refused(found)
+            return
+        filed = self._note.filed if self._note is not None else None
+        prompt = DeletePrompt(found.title, progress.site_name(found.platform), f"{filed.day} {filed:%b}" if filed else "",
+                              delete_words(found))
+        self._asked_title = found.title
+        answer = self._hooks.confirm(self, prompt)
+        if not answer or not self._deletable():  # Cancel or closing deletes nothing; the note is checked again at the click
+            self._buttons_off(False)
+            if answer:
+                self._refused(NOT_DELETED_CHANGED)
+            return
+        self._say(DELETING)
+        hooks, rel = self._hooks, self._rel
+        self._start("delete", lambda: hooks.delete(rel))
+
+    def _delete_in(self, result: DeleteResult) -> None:
+        self._buttons_off(False)
+        if result.ok:
+            self._say(result.message, "done")
+            self.deleted.emit(DeleteDone(self._rel, self._asked_title, result))
+        else:
+            self._refused(result.message)

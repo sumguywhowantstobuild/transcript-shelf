@@ -1084,6 +1084,26 @@ def test_try_now_pushes_once_the_line_is_idle_and_says_how_it_went(pushing, line
     assert said[1] == "Backup: 1 note pushed" and in_sync(repo, bare) and backup_counts[-1].state == "up_to_date"
 
 
+def test_a_push_asked_for_after_a_delete_goes_out_and_posts_no_reply(pushing, line, repo, bare, said, backup_counts):
+    """Design D4: the push a delete asks for is silent (no "Backup: n pushed", no "still waits"), unlike Try now."""
+    asked = threading.Event()
+
+    def wants_push() -> bool:  # the box's request: taken once
+        if asked.is_set():
+            asked.clear()
+            return True
+        return False
+
+    finish = run_worker(replace(pushing, wants_push=wants_push))
+    wait_for(lambda: in_sync(repo, bare))  # the push at start (it waits for the privacy check)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "transcripts: delete")  # what a delete leaves
+    assert not in_sync(repo, bare)
+    asked.set()
+    wait_for(lambda: in_sync(repo, bare) and not asked.is_set())
+    finish()
+    assert said == [] and backup_counts[-1].state == "up_to_date"
+
+
 def test_a_push_that_blows_up_after_it_started_is_not_left_saying_backing_up(pushing, backup_counts, monkeypatch):
     def broken(settings, git, on_sending=None, privacy=None, still_wanted=None):
         on_sending(2)
