@@ -268,11 +268,50 @@ def test_failing_note_shows_message_with_open_file(make, repo, outside):
     assert outside.caption_asked == []  # no captions are looked up for a note that is not shown
 
 
-def test_a_note_that_vanished_is_not_shown(make, repo):
+def test_a_note_that_is_gone_says_so_and_offers_only_show_in_folder(make, repo, outside):
+    """Plan 4 design D8: a GONE box ("This note isn't in the folder any more." / "It may have been deleted or moved."), and
+    THE FILE offers only Show in folder (no Open file, Open in Obsidian or Delete… for a file that isn't there)."""
     rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
     (repo / rel).unlink()
-    screen = make(rel=rel)
+    screen = make(rel=rel, delete=object())
+    assert child(screen, QLabel, "readWarnTag").text() == "GONE"
+    assert child(screen, QLabel, "readWarnText").text() == "This note isn't in the folder any more."
+    assert child(screen, QLabel, "readWarnNote").text() == "It may have been deleted or moved."
+    assert child(screen, QLabel, "readWarnText").isVisibleTo(screen)
+    assert shown(screen, QPushButton, "showFolder")
+    for name in ("openFile", "openObsidian", "deleteNote", "copyAll"):
+        assert not child(screen, QPushButton, name).isVisibleTo(screen), name  # built, and hidden
+    child(screen, QPushButton, "showFolder").click()
+    assert outside.opened == [repo / "tiktok"]
+
+
+def test_a_refused_note_keeps_its_warn_words_and_open_file(make, repo):
+    bad = render_note(info(), [], PARAGRAPHS, TODAY, "").replace("type: transcript", "type: note")
+    screen = make(rel=put(repo, bad))
+    assert child(screen, QLabel, "readWarnTag").text() == "WARN"
     assert child(screen, QLabel, "readWarnText").text() == NOT_SHOWN
+    assert shown(screen, QPushButton, "openFile") and shown(screen, QPushButton, "showFolder")
+
+
+@pytest.mark.parametrize("size", [(1040, 700), (720, 520)])
+@pytest.mark.parametrize("gone", [True, False])
+def test_the_warn_box_is_wide_enough_for_its_words(make, repo, qtbot, size, gone):
+    """The 0.2.0 box was squeezed one word wide (its wrapped labels in a left-aligned box with no width of its own): every
+    label now shows all its lines at the box's width, and the box is the design's width where the panel has the room."""
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, "").replace(
+        "type: transcript", "type: transcript" if gone else "type: note"))
+    if gone:
+        (repo / rel).unlink()
+    screen = make(rel=rel)
+    screen.resize(*size)
+    qtbot.wait(50)
+    box = child(screen, QFrame, "readWarn")
+    room = box.parentWidget().width() - 56  # the holder's 28 px margins
+    assert box.width() == min(480, room)  # the drawing's 480 px, or all the room a narrow panel has
+    labels = [child(screen, QLabel, name) for name in ("readWarnTag", "readWarnText", "readWarnNote")]
+    assert all(label.width() > 200 for label in labels)
+    for label in labels[1:]:
+        assert label.heightForWidth(label.width()) <= label.height(), label.objectName()
 
 
 # ---- Copy all and Save as text ----------------------------------------------------------------------------------------

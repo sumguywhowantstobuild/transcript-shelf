@@ -220,6 +220,8 @@ QScrollArea#readRail[narrow="true"] { border: 0; border-top: 1px solid $hair; }
 QWidget#readRailContent QPushButton[role="outlined"]:disabled { color: $muted; border: 1px solid $hair; }
 QFrame#readWarn { background: transparent; border: 1px solid $warnLine; border-radius: 6px; }
 QLabel#readWarnTag { color: $warn; }
+QFrame#readWarn[kind="gone"] { border-color: $hair; }
+QLabel#readWarnTag[kind="gone"] { color: $info; }
 QLabel#readWarnText { color: $text; }
 QLabel#readWarnNote { color: $muted; }
 

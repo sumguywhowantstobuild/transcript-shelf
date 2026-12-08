@@ -44,6 +44,9 @@ from transcript_shelf.window import NOT_IN_FOLDER, _ElidedLabel, _label, _outlin
 
 NOT_SHOWN = "This note doesn't match the transcript rules, so it can't be shown here."
 WARN_NOTE = "It may have been changed by hand. Open file shows it as it is."
+GONE_TEXT = "This note isn't in the folder any more."  # plan 4 design D8
+GONE_NOTE = "It may have been deleted or moved."
+_WARN_WIDTH = 480  # the box's own width where the panel has the room (design drawing read.html, states 13 and 14: 480 px)
 NOTHING_TO_SAVE = "Nothing to copy or save from this note."
 SUBS_SHORT = "Short lines timed to the speech, for a video player."  # the row says "short"
 SUBS_LONG = "Long captions, about 30 seconds each, timed by the engine."  # the row says "kept"
@@ -58,6 +61,15 @@ RAIL_WIDTH = 280
 TEXT_WIDTH = 640  # the text column's widest line
 _NARROW_RAIL_HEIGHT = 300  # the rail below the text, scrolling inside this
 _WIDGET_MAX = 16777215
+
+
+class _WarnBox(QFrame):
+    """The WARN or GONE box. It asks for its full width, so a left-aligned layout gives it that (where there is room) and
+    its wrapped words have their lines; a box sized from its wrapped labels' own small hints was squeezed one word wide."""
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        return QSize(max(hint.width(), _WARN_WIDTH), hint.height())
 
 
 def subtitles_state(note: NoteText, captions: str | None, caption_there: bool) -> tuple[str, str]:
@@ -403,9 +415,9 @@ class ReadScreen(QWidget):
         holder = QWidget()
         outer = QVBoxLayout(holder)
         outer.setContentsMargins(28, 24, 28, 24)
-        box = QFrame()
+        box = _WarnBox()
         box.setObjectName("readWarn")
-        box.setMaximumWidth(520)
+        box.setMaximumWidth(_WARN_WIDTH)
         inner = QVBoxLayout(box)
         inner.setContentsMargins(16, 16, 16, 16)
         inner.setSpacing(10)
@@ -417,6 +429,7 @@ class ReadScreen(QWidget):
         ui.plain(note, WARN_NOTE)
         for each in (tag, text, note):
             inner.addWidget(each)
+        self._warnBox, self._warnTag, self._warnText, self._warnNote = box, tag, text, note
         outer.addWidget(box, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         outer.addStretch(1)
         return holder
@@ -523,8 +536,10 @@ class ReadScreen(QWidget):
         row.addWidget(self.folderButton, 1)
         column.addLayout(row)
         self.deleteButton: QPushButton | None = None
+        self._divider: QFrame | None = None
         if self._hooks is not None:  # Delete… is the last action, after a divider
             divider = QFrame()
+            self._divider = divider
             divider.setObjectName("readDivider")
             divider.setFixedHeight(1)
             self.deleteButton = self._rail_button(_outlined_button("deleteNote", "Delete…", height=32), 32, 12)
@@ -591,11 +606,14 @@ class ReadScreen(QWidget):
         ui.plain(self.titleLabel, title)
         ui.tip(self.titleLabel, title)
         if note is None:
+            gone = path is not None and not os.path.lexists(path)  # design D8: not there at all, not a note it refuses
+            self._show_box(gone)
             self._left.setCurrentIndex(1)
             self._about.hide()
             self._actions.hide()
             self._say(NOTHING_TO_SAVE)
             return
+        self._show_box(False)
         self._left.setCurrentIndex(0)
         self.textView.show_blocks(note, theme.tokens()["accentText"])
         self._values["Platform"].set_text("X, written post" if note.platform == "x" and not note.timed
@@ -607,6 +625,18 @@ class ReadScreen(QWidget):
         self._values["Source"].set_text(note.url or "No link")
         self._refresh_subtitles()
         self._say_count()
+
+    def _show_box(self, gone: bool) -> None:
+        """The box's words and THE FILE's buttons: a note that is gone shows GONE and only Show in folder (nothing to open,
+        read or delete); a note the checker refuses keeps WARN and every file action, as before."""
+        ui.plain(self._warnTag, "GONE" if gone else "WARN")
+        ui.plain(self._warnText, GONE_TEXT if gone else NOT_SHOWN)
+        ui.plain(self._warnNote, GONE_NOTE if gone else WARN_NOTE)
+        for widget in (self._warnBox, self._warnTag):
+            _set_property(widget, "kind", "gone" if gone else "")
+        for widget in (self.openButton, self.obsidianButton, self.deleteButton, self._divider):
+            if widget is not None:
+                widget.setVisible(not gone)
 
     def _say_count(self) -> None:
         """The footer's resting line: the note's word count."""
