@@ -412,9 +412,19 @@ def page_files(out: Path) -> list[Path]:
 # The build: what comes from the release, and from nothing else.
 # =============================================================================================================================
 
-def test_the_committed_release_file_is_exactly_the_coming_soon_value():
-    text = (SITE / "release.json").read_text(encoding="utf-8")
-    assert json.loads(text) == {"tag": None} and re.fullmatch(r"\{\s*\"tag\"\s*:\s*null\s*\}\s*", text), text
+def test_the_committed_release_file_is_one_the_build_accepts():
+    """Coming soon, or one complete release (Task 15 Step 5 named v0.2.0); the build itself checks it against GitHub."""
+    selected = sb().read_release(SITE / "release.json")
+    assert selected is None or set(selected) == {"tag", "sha256"}, selected
+
+
+def coming_soon_copy(tmp: Path) -> Path:
+    """The committed pages with release.json set to coming soon: built with no token and no network, whatever release
+    the committed file names."""
+    site = tmp / "site-src"
+    shutil.copytree(SITE, site)
+    (site / "release.json").write_text('{"tag": null}\n', encoding="utf-8", newline="\n")
+    return site
 
 
 def test_site_build_hashes_the_real_installer(world):
@@ -654,7 +664,7 @@ def test_the_build_command_reads_its_token_from_the_environment_and_says_why_it_
 
 def test_the_build_runs_as_a_program_from_any_folder(tmp_path):
     out = tmp_path / "out"
-    done = subprocess.run([sys.executable, "-I", str(SCRIPTS / "site_build.py"), "--site", str(SITE), "--out", str(out)],
+    done = subprocess.run([sys.executable, "-I", str(SCRIPTS / "site_build.py"), "--site", str(coming_soon_copy(tmp_path)), "--out", str(out)],
                           cwd=tmp_path, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     assert done.returncode == 0, done.stderr
     assert (out / "download" / "index.html").is_file() and "Coming soon" in text_of((out / "download" / "index.html").read_text(encoding="utf-8"))
@@ -666,9 +676,10 @@ def test_the_build_runs_as_a_program_from_any_folder(tmp_path):
 
 @pytest.fixture(scope="module")
 def soon_site(tmp_path_factory):
-    """The committed site, built as it is today: the download shown as "coming soon"."""
-    out = tmp_path_factory.mktemp("soon") / "site"
-    sb().build(SITE, out)
+    """The committed pages, built with the download shown as "coming soon"."""
+    tmp = tmp_path_factory.mktemp("soon")
+    out = tmp / "site"
+    sb().build(coming_soon_copy(tmp), out)
     return out
 
 
