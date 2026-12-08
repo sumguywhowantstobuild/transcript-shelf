@@ -345,7 +345,7 @@ def test_the_phone_pages_guide_buttons_land_on_sections_that_exist():
     guide = ROOT / "docs" / name
     assert guide.is_file() and name == "PHONE.md"
     anchors = anchors_of(guide.read_text(encoding="utf-8"))
-    assert len(phone_screen.GUIDE_SECTIONS) == 4
+    assert len(phone_screen.GUIDE_SECTIONS) == 6
     assert [s for s in phone_screen.GUIDE_SECTIONS if s not in anchors] == []
 
 

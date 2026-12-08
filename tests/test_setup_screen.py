@@ -166,6 +166,7 @@ class FakeSteps:
         self.note_count = 3
         self.pushed_settings: list = []
         self.hold_rows: threading.Event | None = None  # a held programs check (the first thing every check asks)
+        self.hold_ytdlp: threading.Event | None = None  # a held yt-dlp download (the folder job queues behind it)
         self.rows_error = False
 
     # marks, steps, finishing
@@ -207,6 +208,8 @@ class FakeSteps:
     def fetch_ytdlp(self, home, target, fetch=None, on_bytes=None):
         self.calls.append(("fetch_ytdlp", target))
         self.threads["fetch_ytdlp"] = threading.get_ident()
+        if self.hold_ytdlp is not None:
+            self.hold_ytdlp.wait(10)
         if self.ytdlp_result.ok:
             self.ytdlp_found = True
         return self.ytdlp_result
@@ -707,6 +710,56 @@ def test_a_refused_reservation_is_shown_as_it_came(qtbot, make, steps, world):
 
 
 # ---- programs ----------------------------------------------------------------------------------------------------------
+
+def test_the_folder_step_says_it_waits_for_the_download_while_ytdlp_is_ahead(qtbot, make, steps, world):
+    """Plan 4 design D11: one background job runs at a time, so a folder job pressed while the yt-dlp download runs waits
+    behind it; the step says so, then says "Preparing the folder…" once its own job starts, then gives its result."""
+    steps.ytdlp_found = False
+    steps.rows_found = False
+    screen = make("KEEP_AS=folder\n", marks=("mode",))
+    settled(qtbot, screen)
+    steps.hold_ytdlp = threading.Event()
+    screen.select("programs")
+    press(screen, "ytdlpGet")
+    qtbot.waitUntil(lambda: bool(steps.called("fetch_ytdlp")), timeout=5000)
+    screen.select("folder")
+    press(screen, "folderUse")
+    assert text_of(screen, "folderResult") == "Waiting for the yt-dlp download to finish, then preparing the folder…"
+    assert not child(screen, QPushButton, "folderUse").isEnabled()
+    qtbot.wait(100)
+    assert not steps.called("prepare_folder")  # it really waits: nothing of the folder job has run behind the download
+    hold_folder = threading.Event()
+    original = steps.prepare_folder
+
+    def held(*args, **kwargs):
+        hold_folder.wait(10)
+        return original(*args, **kwargs)
+
+    steps.prepare_folder = held
+    steps.hold_ytdlp.set()
+    qtbot.waitUntil(lambda: text_of(screen, "folderResult") == "Preparing the folder…", timeout=5000)  # its own job started
+    hold_folder.set()
+    qtbot.waitUntil(lambda: bool(steps.called("prepare_folder")), timeout=5000)
+    qtbot.waitUntil(lambda: text_of(screen, "folderResult") not in (
+        "Preparing the folder…", "Waiting for the yt-dlp download to finish, then preparing the folder…"), timeout=5000)
+
+
+def test_a_folder_job_with_nothing_ahead_says_preparing_the_folder(qtbot, make, steps, world):
+    screen = make("KEEP_AS=folder\n", marks=("mode",))
+    settled(qtbot, screen)
+    hold = threading.Event()
+    original = steps.prepare_folder
+
+    def held(*args, **kwargs):
+        hold.wait(10)
+        return original(*args, **kwargs)
+
+    steps.prepare_folder = held
+    screen.select("folder")
+    press(screen, "folderUse")
+    assert text_of(screen, "folderResult") == "Preparing the folder…"
+    hold.set()
+
 
 def test_programs_rows_winget_and_ytdlp(qtbot, make, steps, world):
     steps.rows_found = False

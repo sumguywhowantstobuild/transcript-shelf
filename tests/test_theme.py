@@ -7,7 +7,7 @@ import sys
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontDatabase, QPalette
+from PySide6.QtGui import QColor, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication
 
 from transcript_shelf import resources, theme
@@ -247,6 +247,41 @@ def test_eliding_never_splits_an_emoji(app):
     assert any(cut.endswith("…") and "\U0001F373\U0001F95A" in cut for cut in cut_after)
     for cut in cut_after:
         assert not any(0xD800 <= ord(char) <= 0xDFFF for char in cut), cut
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+@pytest.mark.parametrize("role, tone", [("primary", None), ("outlined", None), ("outlined", "accent"), ("outlined", "danger")])
+def test_disabled_amber_and_outlined_buttons_look_disabled(app, qtbot, mode, role, tone):
+    """Plan 4 design D11: a disabled amber or outlined button looked exactly like an enabled one (the only disabled rules were
+    the library dialog's and the Read rail's); now its text is muted and its fill or border drops back."""
+    from PySide6.QtWidgets import QPushButton
+
+    theme.apply(app, mode)
+    shots = []
+    for enabled in (True, False):
+        button = QPushButton("Use this folder")
+        button.setProperty("role", role)
+        if tone:
+            button.setProperty("tone", tone)
+        button.setEnabled(enabled)
+        button.resize(160, 34)
+        qtbot.addWidget(button)
+        button.show()
+        qtbot.wait(10)
+        shots.append(button.grab().toImage())
+    on, off = shots
+    tokens = theme.tokens()
+
+    def near(pixel: QColor, token: str) -> bool:
+        want = QColor(tokens[token])
+        return abs(pixel.red() - want.red()) + abs(pixel.green() - want.green()) + abs(pixel.blue() - want.blue()) < 24
+
+    assert on != off  # it looks different when off
+    border = off.pixelColor(0, 17)  # the left border, mid height
+    assert near(border, "line" if role == "primary" else "hair"), border.name()
+    if role == "primary":
+        assert not near(off.pixelColor(6, 17), "accent")  # the amber fill drops back
+        assert near(on.pixelColor(6, 17), "accent")
 
 
 def test_the_app_font_is_plex_sans_with_the_fallbacks_named(app):

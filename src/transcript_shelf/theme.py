@@ -80,6 +80,8 @@ QPushButton[role="outlined"]:checked { background: $sel; }
 QPushButton[role="outlined"]:hover { border: 1px solid $text; }
 QPushButton[role="outlined"][keyFocus="true"]:focus { border: 1px solid $accentText; }
 QPushButton[role="outlined"]:pressed { background: $sel; }
+QPushButton[role="outlined"]:disabled { color: $muted; border: 1px solid $hair; }
+QPushButton[role="outlined"][tone]:disabled { color: $muted; border: 1px solid $hair; }
 QPushButton#replyButton { padding: 0 8px; }
 QPushButton[role="link"] { background: transparent; color: $text; border: 1px solid transparent; border-radius: 3px;
                            padding: 0 2px; }
@@ -182,6 +184,7 @@ QPushButton[role="primary"] { background: $accent; color: $onAccent; border: 1px
                               padding: 0 18px; }
 QPushButton[role="primary"][keyFocus="true"]:focus { border: 1px solid $text; }
 QPushButton[role="primary"]:pressed { background: $accentText; border: 1px solid $accentText; }
+QPushButton[role="primary"]:disabled { background: transparent; color: $muted; border: 1px solid $line; }
 QPushButton[role="choice"] { background: transparent; color: $text; border: 1px solid $line; border-radius: 3px;
                              padding: 0 12px; }
 QPushButton[role="choice"]:hover { border: 1px solid $text; }

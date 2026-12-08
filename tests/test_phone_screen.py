@@ -227,7 +227,8 @@ STEP_WORDS = {
     1: ("Make the phone key", "PHONE'S BROWSER",
         "Signed in to GitHub: a key for the inbox only, with Issues read and write, lasting 366 days. GitHub shows it "
         "once."),
-    2: ("Install HTTP Shortcuts", "GOOGLE PLAY OR F-DROID", "Free and open source. The F-Droid build sends no crash reports."),
+    2: ("Install HTTP Request Shortcuts", "GOOGLE PLAY OR F-DROID",
+        "On Google Play it's called HTTP Request Shortcuts; once installed it shows as HTTP Shortcuts. Free and open source."),
     3: ('Import "Send to Transcript Shelf"', "IN THE APP",
         "Import the ready-made shortcut from the guide, then fill in the inbox name and paste the key into its secret "
         "value. Turn on the app lock. Afterwards copy something else, so the key leaves the clipboard."),
@@ -243,7 +244,7 @@ def test_the_page_has_the_header_the_this_laptop_block_and_the_six_steps_in_the_
     screen = make("")
     page = phone(screen)
     assert text_of(page, "phoneTitle") == "PHONE SETUP"
-    assert text_of(page, "phoneProgress") == "0 of 6 done · about 10 minutes, Android"
+    assert text_of(page, "phoneProgress") == "0 of 5 done · about 10 minutes, Android"
     assert text_of(page, "phoneLaptopLabel") == "THIS LAPTOP"
     assert page.phoneInbox.placeholderText() == "you/transcript-shelf-inbox" and page.phoneInbox.accessibleName() == "Inbox name"
     assert page.phoneKey.placeholderText() == "Paste the key you made for this laptop"
@@ -279,10 +280,10 @@ def test_a_step_ticks_with_mark_done_and_unticks_on_the_second_press(make, numbe
     button = child(page, QPushButton, f"phoneDone{number}")
     button.click()
     assert button.text() == "Done" and page.step_done(number) and text_of(page, "phoneReply") == f"› {REPLIES[number]}"
-    assert text_of(page, "phoneProgress") == "1 of 6 done · about 10 minutes, Android"
+    assert text_of(page, "phoneProgress") == "1 of 5 done · about 10 minutes, Android"
     button.click()
     assert button.text() == "Mark done" and not page.step_done(number) and text_of(page, "phoneReply") == "› Marked not done."
-    assert text_of(page, "phoneProgress") == "0 of 6 done · about 10 minutes, Android"
+    assert text_of(page, "phoneProgress") == "0 of 5 done · about 10 minutes, Android"
 
 
 def test_a_done_step_shows_a_tick_and_a_not_done_one_its_number_and_both_have_a_spoken_name(make):
@@ -306,7 +307,7 @@ def test_the_marks_of_steps_one_to_five_are_kept_across_a_restart_and_step_six_n
     assert link.meta == {"phone_setup_done": "1,3,5"}  # step 6 ticks itself and is never stored
     again = phone(make(""))  # a restart: a new screen over the same line
     assert [again.step_done(n) for n in range(1, 7)] == [True, False, True, False, True, True]
-    assert text_of(again, "phoneProgress") == "4 of 6 done · about 10 minutes, Android"
+    assert text_of(again, "phoneProgress") == "3 of 5 done · about 10 minutes, Android"  # step 6 is not counted
 
 
 @pytest.mark.parametrize("stored", ["x,9,2,2,0,-1", "2,,6,4.5", "٣", "7,8"])
@@ -734,10 +735,11 @@ def test_the_guide_and_update_links_are_the_pages_fixed_https_addresses():
     assert settings_screen.DOWNLOAD_ADDRESS == UPDATE_PAGE
     assert phone_screen.GUIDE_ADDRESS == GUIDE
     assert phone_screen.GUIDE_SECTIONS == ("making-the-phone-key", "installing-http-shortcuts", "importing-the-shortcut",
-                                           "renewing-keys")
+                                           "renewing-keys", "making-the-inbox", "making-the-laptop-key")
     guides = [phone_screen.guide_address(section) for section in phone_screen.GUIDE_SECTIONS]
     assert guides == [f"{GUIDE}#{s}" for s in ("making-the-phone-key", "installing-http-shortcuts", "importing-the-shortcut",
-                                                "renewing-keys")]
+                                                "renewing-keys", "making-the-inbox",
+                                                "making-the-laptop-key")]
     for address in [*guides, UPDATE_PAGE]:
         parts = urlsplit(address)
         assert parts.scheme == "https" and parts.query == "" and parts.username is None and parts.password is None
@@ -917,6 +919,64 @@ def route(link, home, canary, inbox=INBOX, key=True):
         credential.delete()
 
 
+# ---- Plan 4 Task 7 (design D10): the first box, a saved key, five counted steps ----------------------------------------
+
+def test_this_laptop_links_the_guide_for_the_inbox_and_the_laptop_key(make, link, home, canary):
+    route(link, home, canary, "", key=False)
+    page = phone(make(None))
+    assert text_of(page, "phoneLaptopIntro") == ("First make a private, empty repository on GitHub for your inbox, then a key "
+                                                 "that can read it.")
+    assert child(page, QPushButton, "phoneLaptopGuide").text() == "How to make these"
+    assert child(page, QWidget, "phoneLaptopIntro").isVisibleTo(page)  # shown while no key is saved
+    assert child(page, QPushButton, "phoneLaptopGuide").isVisibleTo(page)
+    click(page, "phoneLaptopGuide")
+    assert link.opened == [f"{GUIDE}#making-the-inbox"]
+    route(link, home, canary, INBOX, key=True)  # once a key is saved the line and its link go
+    page = phone(make(None))
+    assert not child(page, QWidget, "phoneLaptopIntro").isVisibleTo(page)
+    assert not child(page, QPushButton, "phoneLaptopGuide").isVisibleTo(page)
+
+
+def test_a_saved_key_shows_dots_and_the_replace_words_and_the_field_stays_empty(make, link, home, canary):
+    route(link, home, canary, INBOX, key=True)
+    page = phone(make(None))
+    assert page.phoneKey.text() == ""  # the dots are the placeholder only: Check and save can never send them
+    assert page.phoneKey.placeholderText() == "•••••••••••• Saved. Paste a new key only to replace it."
+    route(link, home, canary, INBOX, key=False)
+    page = phone(make(None))
+    assert page.phoneKey.placeholderText() == "Paste the key you made for this laptop"
+
+
+def test_the_page_is_done_at_five_of_five_and_step_six_is_marked_optional(make, link, home, canary):
+    route(link, home, canary, INBOX, key=True)
+    page = phone(make(None))
+    assert text_of(page, "phoneOptional6") == "OPTIONAL"
+    assert not child(page, QWidget, "phoneDoneLine").isVisibleTo(page)
+    page.phoneExpiry.setText("2027-12-09")  # step 4 is ticked with the date the keys expire
+    for number in range(1, 6):
+        click(page, f"phoneDone{number}")
+    assert text_of(page, "phoneProgress") == "5 of 5 done · about 10 minutes, Android"
+    assert text_of(page, "phoneDoneLine") == "Phone setup is done. Share a post any time; it arrives here."
+    assert child(page, QWidget, "phoneDoneLine").isVisibleTo(page)
+    assert not page.step_done(6)  # the arrival check stays, on its own, as an optional confirm
+
+
+def test_five_of_five_without_the_inbox_or_key_says_shares_cant_arrive(make, link, home, canary):
+    route(link, home, canary, "", key=False)
+    page = phone(make(None))
+    page.phoneExpiry.setText("2027-12-09")
+    for number in range(1, 6):
+        click(page, f"phoneDone{number}")
+    assert text_of(page, "phoneDoneLine") == ("The steps are ticked, but the inbox name and laptop key below aren't saved "
+                                              "yet, so shares can't arrive.")
+
+
+def test_step_two_names_http_request_shortcuts(make):
+    page = phone(make(""))
+    assert text_of(page, "phoneTitle2") == "Install HTTP Request Shortcuts"
+    assert "On Google Play it's called HTTP Request Shortcuts" in text_of(page, "phoneText2")
+
+
 @pytest.mark.parametrize("inbox, key", [("", False), (INBOX, False), ("", True)])
 def test_check_now_is_off_without_an_inbox_and_a_key(make, link, home, canary, inbox, key):
     route(link, home, canary, inbox, key)
@@ -978,7 +1038,7 @@ def test_step_six_ticks_itself_when_a_share_has_arrived_and_says_so(make, qtbot,
     link.receipts = [100.0]
     wait_for(qtbot, lambda: text_of(page, "phoneStatus") == "1 picked up from your phone. The phone route works.")
     assert page.step_done(6)
-    assert text_of(page, "phoneProgress") == "1 of 6 done · about 10 minutes, Android"
+    assert text_of(page, "phoneProgress") == "0 of 5 done · about 10 minutes, Android"  # step 6 is optional, not counted
     assert text_of(page, "phoneReply") == "› Picked up 1 from your phone. It is in the line now."
     link.receipts = [100.0, 200.0, 300.0]
     wait_for(qtbot, lambda: text_of(page, "phoneStatus").startswith("3 picked up"))
@@ -1108,7 +1168,7 @@ def test_phone_panel_ticks_on_first_share(quiet, qtbot):
     quiet.inbox_github.issues = [issue(101, 1, LINK_A)]
     click(page, "phoneCheckNow")
     wait_for(qtbot, lambda: text_of(page, "phoneStatus") == "1 picked up from your phone. The phone route works.")
-    assert page.step_done(6) and page.phoneProgress.text() == "1 of 6 done · about 10 minutes, Android"
+    assert page.step_done(6) and page.phoneProgress.text() == "0 of 5 done · about 10 minutes, Android"
     assert quiet.store.received_since(0) == 1 and quiet.store.meta_get("phone_setup_done") is None
 
 

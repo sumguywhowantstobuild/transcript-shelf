@@ -163,7 +163,7 @@ has among the fonts Windows installs. Windows 10 doesn't ship that font, so ther
   The dots are only a placeholder, never text in the field, so Check and save can never send them.
 - **The page counts five steps:** "N of 5 done". At 5 of 5, with the inbox name and the laptop key saved, a done line
   reads "Phone setup is done. Share a post any time; it arrives here." At 5 of 5 without them, it reads "The steps are
-  ticked, but the inbox name and laptop key above aren't saved yet, so shares can't arrive."
+  ticked, but the inbox name and laptop key below aren't saved yet, so shares can't arrive."
 - **Step 6, "See it arrive here",** carries an OPTIONAL tag and still ticks itself when a share arrives.
 - **Step 2** reads "Install HTTP Request Shortcuts", with the line "On Google Play it's called HTTP Request Shortcuts;
   once installed it shows as HTTP Shortcuts. Free and open source."

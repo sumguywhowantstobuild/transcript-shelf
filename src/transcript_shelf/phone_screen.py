@@ -38,13 +38,15 @@ from transcript_shelf.settings import is_inbox_name, parse_date
 from transcript_shelf.settings_screen import (
     _KEY_CHECK_FAILED, _button, _field, _Group, _show, _text, _tone, days_words, key_check_job, key_failure_words,
 )
-from transcript_shelf.window import NARROW_BELOW, _draw_tick, _FlowLayout, _label, _set_property, _Tick
+from transcript_shelf.window import NARROW_BELOW, _draw_tick, _FlowLayout, _label, _link_button, _set_property, _Tick
 
 # The phone guide on GitHub (``docs/PHONE.md``, written by Task 21), at the anchor of each section the buttons name (a test
 # keeps the four anchors and the file's headings together). The repository is the one the release check reads
 # (``net.RELEASES_PATH``; a test keeps the two together).
 GUIDE_ADDRESS = "https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/docs/PHONE.md"
-GUIDE_SECTIONS = ("making-the-phone-key", "installing-http-shortcuts", "importing-the-shortcut", "renewing-keys")
+# The first four are the steps' own buttons (by position); the last two are THIS LAPTOP's "How to make these" (design D10).
+GUIDE_SECTIONS = ("making-the-phone-key", "installing-http-shortcuts", "importing-the-shortcut", "renewing-keys",
+                  "making-the-inbox", "making-the-laptop-key")
 SHORTCUT_FILE = "phone/send-to-transcript-shelf.json"
 # The import link for the shortcut is published only once the repository is public; while it was private the file was sent to
 # the phone by hand (the phone try). The repository went public on 2026-12-07 (plan 3, Task 12b), so the button opens the
@@ -62,7 +64,8 @@ _NO_ROUTE_RENEW = "Save the inbox name and laptop key first."
 PHONE_STEPS = (
     ("Make the phone key", "PHONE'S BROWSER",
      "Signed in to GitHub: a key for the inbox only, with Issues read and write, lasting 366 days. GitHub shows it once."),
-    ("Install HTTP Shortcuts", "GOOGLE PLAY OR F-DROID", "Free and open source. The F-Droid build sends no crash reports."),
+    ("Install HTTP Request Shortcuts", "GOOGLE PLAY OR F-DROID",
+     "On Google Play it's called HTTP Request Shortcuts; once installed it shows as HTTP Shortcuts. Free and open source."),
     ('Import "Send to Transcript Shelf"', "IN THE APP",
      "Import the ready-made shortcut from the guide, then fill in the inbox name and paste the key into its secret value. "
      "Turn on the app lock. Afterwards copy something else, so the key leaves the clipboard."),
@@ -71,6 +74,12 @@ PHONE_STEPS = (
      'In TikTok, Facebook, Instagram or X: Share, then "Send to Transcript Shelf". "Saved to inbox" should follow.'),
     ("See it arrive here", "HERE", "The laptop checks the inbox every 5 minutes while it is open, and when it opens."),
 )
+KEY_PLACEHOLDER = "Paste the key you made for this laptop"
+KEY_SAVED_PLACEHOLDER = "•••••••••••• Saved. Paste a new key only to replace it."
+LAPTOP_INTRO = "First make a private, empty repository on GitHub for your inbox, then a key that can read it."
+DONE_WORDS = "Phone setup is done. Share a post any time; it arrives here."
+NOT_READY_WORDS = ("The steps are ticked, but the inbox name and laptop key below aren't saved yet, so shares can't "
+                   "arrive.")
 _PHONE_REPLIES = {1: "Phone key made.", 2: "App installed.", 3: "Shortcut imported.", 4: "Expiry date saved.",
                   5: "Share marked done."}
 _HELP = (
@@ -480,8 +489,11 @@ class PhonePage(_Page):
         self.phoneProgress = _label("phoneProgress", theme.mono(12), wrap=True)  # wraps, so a narrow bar never holds it wide
         self.phoneProgress.setProperty("role", "settingsMuted")
         self._bar_row.addWidget(self.phoneProgress, 1)
+        self.phoneDoneLine = _text("phoneDoneLine")
+        _show(self.phoneDoneLine, "")
         self.phoneReply = _mono_line("phoneReply")
         self._footer_row.addWidget(self.phoneReply, 1)
+        self._column.addWidget(self.phoneDoneLine)
         self._column.addWidget(self._build_laptop(saved.inbox_repo))
         self._column.addWidget(self._build_steps())
         self._column.addWidget(self._build_help())
@@ -493,13 +505,20 @@ class PhonePage(_Page):
     def _build_laptop(self, inbox: str) -> QFrame:
         group = _Group("phoneLaptop", "THIS LAPTOP")
         body = group.body
+        self.phoneLaptopIntro = _text("phoneLaptopIntro")
+        ui.plain(self.phoneLaptopIntro, LAPTOP_INTRO)
+        self.phoneLaptopGuide = _link_button("phoneLaptopGuide", "How to make these", True, QFont.Weight.Medium)
+        self.phoneLaptopGuide.setProperty("section", "making-the-inbox")  # read back by the one slot, like the steps' guides
+        self.phoneLaptopGuide.clicked.connect(self._guide_pressed)
+        body.addWidget(self.phoneLaptopIntro)
+        body.addWidget(self.phoneLaptopGuide, 0, Qt.AlignmentFlag.AlignLeft)
         self.phoneInbox = self._stretchy(_field("phoneInbox", "Inbox name", "you/transcript-shelf-inbox"))
         self.phoneInbox.setText(inbox)
         self.phoneInbox.textChanged.connect(self._inbox_typed)
         self.phoneInboxCopy = _button("phoneInboxCopy", "Copy")
         self.phoneInboxCopy.clicked.connect(self._copy_typed)
         body.addLayout(self._pair(self.phoneInbox, self.phoneInboxCopy))
-        self.phoneKey = self._stretchy(_field("phoneKey", "Laptop key", "Paste the key you made for this laptop"))
+        self.phoneKey = self._stretchy(_field("phoneKey", "Laptop key", KEY_PLACEHOLDER))
         self.phoneKey.setEchoMode(QLineEdit.EchoMode.Password)
         self.phoneKey.setClearButtonEnabled(False)
         self.phoneKey.returnPressed.connect(self._check_key)
@@ -556,6 +575,10 @@ class PhonePage(_Page):
                 body.addWidget(_flow(*controls))
             if number == 6:
                 mark.clicked.connect(self._mark_clicked)
+                optional = _text("phoneOptional6", wrap=False, muted=True)
+                optional.setFont(theme.mono(11, spacing_em=0.04))
+                ui.plain(optional, "OPTIONAL")
+                body.insertWidget(1, optional, 0, Qt.AlignmentFlag.AlignLeft)
             outer.addWidget(row)
         return panel
 
@@ -717,6 +740,11 @@ class PhonePage(_Page):
     def _refresh_key_status(self) -> None:
         ui.plain(self.phoneKeyStatus,
                  "A laptop key is saved on this laptop." if self._key_saved else "No laptop key saved yet.")
+        # Design D10: a saved key shows as dots in the placeholder only (the field stays empty, so nothing is ever sent
+        # from it), and the first box's "make these first" line goes once a key is saved.
+        self.phoneKey.setPlaceholderText(KEY_SAVED_PLACEHOLDER if self._key_saved else KEY_PLACEHOLDER)
+        self.phoneLaptopIntro.setVisible(not self._key_saved)
+        self.phoneLaptopGuide.setVisible(not self._key_saved)
 
     def _show_key(self, text: str, kind: str = "") -> None:
         _show(self.phoneKeyResult, text, kind)
@@ -801,8 +829,13 @@ class PhonePage(_Page):
             if number in self._toggles:
                 ui.plain(self._toggles[number], "Done" if done else "Mark done")
                 _set_property(self._toggles[number], "tone", "ok" if done else "")
-        count = len(self._done) + (1 if received else 0)
-        ui.plain(self.phoneProgress, f"{count} of 6 done · about 10 minutes, Android")
+        count = len(self._done)  # steps 1 to 5; step 6 is optional and ticks itself (design D10)
+        ui.plain(self.phoneProgress, f"{count} of 5 done · about 10 minutes, Android")
+        if count == 5:
+            ready = bool(self._screen.saved_settings().inbox_repo) and self._key_saved
+            _show(self.phoneDoneLine, DONE_WORDS if ready else NOT_READY_WORDS, "ok" if ready else "")
+        else:
+            _show(self.phoneDoneLine, "")
         saved = self._screen.saved_settings().inbox_repo
         ui.plain(self.phoneInboxName, saved or "Save the inbox name above first.")
         self.phoneCopy3.setEnabled(bool(saved))
