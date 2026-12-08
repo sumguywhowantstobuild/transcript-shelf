@@ -146,8 +146,13 @@ moved." THE FILE offers only Show in folder.
 
 ### D9. Emoji in titles
 
-"Segoe UI Emoji" goes last in the app's font lists, after the existing fallbacks, so emoji in titles are drawn. Eliding
-a long title never cuts an emoji in half.
+"Segoe UI Emoji" and Windows 11's "Sans Serif Collection" go last in the app's font lists, after the existing fallbacks,
+so emoji and rare symbols in titles are drawn. Eliding a long title never cuts an emoji in half.
+
+Found while building (2026-12-08): the empty box in 0.2.0 was not an emoji. Qt on Windows already falls back to Segoe UI
+Emoji for those. The X post's title began with U+AA5C, a Cham sign used as decoration, which only Sans Serif Collection
+has among the fonts Windows installs. Windows 10 doesn't ship that font, so there such a symbol still shows as a box, as in
+0.2.0 (Windows 10 is untested, as the page says).
 
 ### D10. The phone page
 

@@ -1,6 +1,9 @@
 """The look: colour tokens, the bundled fonts, and the palette and style sheet that ``theme.apply`` sets."""
 
+import os
 import re
+import subprocess
+import sys
 
 import pytest
 from PySide6.QtCore import Qt
@@ -159,6 +162,86 @@ def test_system_mode_hands_the_title_bar_back_to_windows(app, monkeypatch):
     monkeypatch.setattr(hints, "colorScheme", lambda self: Qt.ColorScheme.Light)
     assert theme.apply(app, "system") == "light"
     assert calls == [("unset",)]
+
+
+def test_the_font_lists_end_with_the_emoji_and_symbol_families():
+    """Plan 4 design D9: after the existing fallbacks come Segoe UI Emoji and Windows 11's Sans Serif Collection, which has
+    the rare symbols titles carry (U+AA5C, a Cham sign used as decoration on X, drew as an empty box in 0.2.0)."""
+    assert theme.SANS == ["IBM Plex Sans", "Segoe UI", "sans-serif", "Segoe UI Emoji", "Sans Serif Collection"]
+    assert theme.MONO == ["IBM Plex Mono", "Consolas", "monospace", "Segoe UI Emoji", "Sans Serif Collection"]
+
+
+_DRAWN = r'''
+import sys
+sys.stdout.reconfigure(encoding="utf-8")
+from PySide6.QtGui import QTextLayout
+from PySide6.QtWidgets import QApplication
+from transcript_shelf import theme
+app = QApplication([])
+theme.load_fonts()
+from PySide6.QtGui import QFontDatabase
+
+
+def counts(text, font):
+    layout = QTextLayout(text, font)
+    layout.beginLayout()
+    layout.createLine()
+    layout.endLayout()
+    glyphs = [glyph for run in layout.glyphRuns() for glyph in run.glyphIndexes()]
+    return len(glyphs), sum(1 for glyph in glyphs if glyph == 0)
+
+
+print("collection", "Sans Serif Collection" in QFontDatabase.families())
+for font in (theme.sans(13), theme.mono(12)):
+    print("title", *counts(sys.argv[1], font))
+    print("control", *counts("͸͹", font))  # unassigned Greek: no font has them, so the box must be counted
+'''
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows' own fonts")
+@pytest.mark.parametrize("title", [
+    "꩜ | BBS SHEA - WYN",                # the regression guard: an empty box in 0.2.0, drawn only by Sans Serif Collection
+    "\U0001F373 Five-minute omelette",  # a control: Qt already fell back to Segoe UI Emoji
+    "Chess ♞ openings",                 # a control: Segoe UI Symbol
+])
+def test_a_title_with_an_emoji_or_rare_symbol_is_drawn_without_the_missing_glyph(title):
+    """Drawn with Windows' own font engine (a child process on the ``windows`` platform: the tests' offscreen platform does
+    no font fallback), no character of the title lands on glyph 0, the empty box; the same detector counts the box for two
+    unassigned characters, so it can fail."""
+    done = subprocess.run([sys.executable, "-c", _DRAWN, title], capture_output=True, text=True, encoding="utf-8",
+                          env={**os.environ, "QT_QPA_PLATFORM": "windows"}, timeout=120)
+    assert done.returncode == 0, done.stderr
+    lines = [line.split() for line in done.stdout.splitlines()]
+    has_collection = lines[0] == ["collection", "True"]
+    if "꩜" in title and not has_collection:
+        # Windows 10 has no Sans Serif Collection: the box stays there, as in 0.2.0 (design D9). On CI a skip would hide it.
+        assert not os.environ.get("CI"), "Sans Serif Collection is missing on the CI runner"
+        pytest.skip("this Windows has no Sans Serif Collection")
+    titles = [(int(total), int(missing)) for kind, total, missing in lines[1:] if kind == "title"]
+    controls = [(int(total), int(missing)) for kind, total, missing in lines[1:] if kind == "control"]
+    assert len(titles) == len(controls) == 2, done.stdout
+    assert all(total >= len(title.split()) and missing == 0 for total, missing in titles), done.stdout
+    assert all(missing >= 1 for _, missing in controls), done.stdout
+
+
+def test_eliding_never_splits_an_emoji(app):
+    """A long title that ends in an emoji, cut at every width: never half an emoji (a lone surrogate)."""
+    from PySide6.QtGui import QFontMetrics
+
+    title = "How to make a five-minute omelette that actually works \U0001F373\U0001F95A"
+    metrics = QFontMetrics(theme.sans(13))
+    cuts = [metrics.elidedText(title, Qt.TextElideMode.ElideRight, width)
+            for width in range(10, metrics.horizontalAdvance(title) + 20, 3)]
+    for cut in cuts:
+        assert not any(0xD800 <= ord(char) <= 0xDFFF for char in cut), cut
+    assert any(cut.endswith("…") and len(cut) > 1 for cut in cuts)  # some were really cut
+    assert cuts[-1] == title  # the widest is the whole title
+    middle = "How to make \U0001F373\U0001F95A a five-minute omelette that actually works"  # emoji kept whole when cut after
+    cut_after = [metrics.elidedText(middle, Qt.TextElideMode.ElideRight, width)
+                 for width in range(10, metrics.horizontalAdvance(middle) + 20)]
+    assert any(cut.endswith("…") and "\U0001F373\U0001F95A" in cut for cut in cut_after)
+    for cut in cut_after:
+        assert not any(0xD800 <= ord(char) <= 0xDFFF for char in cut), cut
 
 
 def test_the_app_font_is_plex_sans_with_the_fallbacks_named(app):

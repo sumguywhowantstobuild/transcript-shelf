@@ -34,8 +34,10 @@ TOKENS: dict[str, dict[str, str]] = {
 FONT_FILES = ("fonts/IBMPlexSans-Regular.ttf", "fonts/IBMPlexSans-Medium.ttf",
               "fonts/IBMPlexMono-Regular.ttf", "fonts/IBMPlexMono-Medium.ttf")
 
-SANS = ["IBM Plex Sans", "Segoe UI", "sans-serif"]
-MONO = ["IBM Plex Mono", "Consolas", "monospace"]
+# Last in each list: Windows' emoji font and Windows 11's Sans Serif Collection, which has the rare symbols titles carry
+# (a Cham sign, U+AA5C, used as decoration on X, drew as an empty box in 0.2.0; plan 4 design D9).
+SANS = ["IBM Plex Sans", "Segoe UI", "sans-serif", "Segoe UI Emoji", "Sans Serif Collection"]
+MONO = ["IBM Plex Mono", "Consolas", "monospace", "Segoe UI Emoji", "Sans Serif Collection"]
 
 _loaded: list[str] | None = None  # the families loaded, once per process
 _mode = "dark"  # what ``apply`` last used, for the parts that paint themselves
