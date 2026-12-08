@@ -1407,6 +1407,254 @@ def test_no_sideways_scroll_tap_targets_and_visible_focus(state, browser, served
     assert focus[0] == "A" and focus[1] == "solid" and focus[2] >= 2, focus
 
 
+# ---- The page on a phone: nothing squeezed into a sliver, nothing drawn on top of a text ------------------------------------
+
+PHONE_SIZES = [(360, 740), (390, 844), (412, 915)]  # the three widths phones commonly have, with a usual height each
+
+# Run in the page. For every visible element that holds text of its own: a text of 25 characters or more must not sit in a
+# box narrower than 120 px (a sentence squeezed into a column of one word per line), and the element the browser draws at
+# the middle of each text's first line must be that element, one inside it or one around it (a text under a button or a
+# picture is read by no one). The page is scrolled to each text first, so that the point is on screen. The skip link is
+# parked above the page on purpose until it has focus; it is counted apart and not measured (a test asserts there is exactly one).
+# Its limit: the browser's hit test returns the element that owns a pseudo-element and ignores box-shadows and outlines, so a
+# cover drawn by a ::before or ::after of the text's own element or of one around it, or by a ring drawn with a box-shadow or
+# an outline, is not seen here; those parts are for the look by eye.
+PHONE_PROBE = """
+var minSqueeze = arguments[0], minHidden = arguments[1], narrow = arguments[2];
+document.documentElement.style.scrollBehavior = 'auto';
+var vw = document.documentElement.clientWidth, vh = window.innerHeight;
+var squeezed = [], covered = [], measured = 0, parked = 0;
+var label = function (e) { return e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className ? '.' + e.className.trim().split(/\\s+/).join('.') : ''); };
+var all = document.querySelectorAll('body *');
+for (var i = 0; i < all.length; i++) {
+  var el = all[i], cs = getComputedStyle(el);
+  if (cs.visibility === 'hidden' || cs.display === 'none' || /^(script|style|noscript)$/i.test(el.tagName)) continue;
+  var nodes = Array.prototype.filter.call(el.childNodes, function (n) { return n.nodeType === 3 && n.textContent.trim().length >= 1; });
+  if (!nodes.length) continue;
+  var own = nodes.map(function (n) { return n.textContent.trim(); }).join(' ');
+  var r = el.getBoundingClientRect();
+  if (r.width <= 2 || r.height <= 2) continue;
+  if (r.bottom + window.scrollY <= 0) { parked += 1; continue; }
+  if (own.length < Math.min(minSqueeze, minHidden)) continue;
+  measured += 1;
+  if (own.length >= minSqueeze && r.width < narrow) squeezed.push({text: own.slice(0, 40), width: Math.round(r.width), element: label(el)});
+  if (own.length < minHidden) continue;
+  window.scrollTo(0, Math.max(0, r.top + window.scrollY - 250));
+  var first = nodes.filter(function (n) { return n.textContent.trim().length >= 1; })[0];
+  var range = document.createRange();
+  range.selectNodeContents(first);
+  var line = Array.prototype.filter.call(range.getClientRects(), function (z) { return z.width > 2 && z.height > 2; })[0];
+  if (!line) continue;
+  var x = line.left + line.width / 2, y = line.top + line.height / 2;
+  if (x < 0 || x > vw || y < 0 || y > vh) { covered.push({text: own.slice(0, 40), by: 'nothing: it is drawn outside the screen', element: label(el)}); continue; }
+  var top = document.elementFromPoint(x, y);
+  if (top && top !== el && !el.contains(top) && !top.contains(el)) covered.push({text: own.slice(0, 40), by: label(top), element: label(el)});
+}
+window.scrollTo(0, 0);
+return {measured: measured, parked: parked, squeezed: squeezed, covered: covered, width: vw};
+"""
+
+
+def phone_probe(edge) -> dict:
+    return edge.execute(PHONE_PROBE, 25, 4, 120)
+
+
+def phone_problems(found: dict) -> list[str]:
+    """What the probe found wrong, in words. A probe that measured nothing is itself a problem: a clean empty list would then
+    mean nothing."""
+    problems = [f"measured nothing ({found})"] if found["measured"] <= 0 else []
+    problems += [f"squeezed to {s['width']} px: {s['element']} {s['text']!r}" for s in found["squeezed"]]
+    problems += [f"covered by {c['by']}: {c['element']} {c['text']!r}" for c in found["covered"]]
+    return problems
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_nothing_is_squeezed_or_covered_at_phone_size(state, browser, served, capsys):
+    server = served[state]
+    counts, problems = {}, []
+    for key in URLS:
+        for width, height in PHONE_SIZES:
+            load(browser, server, key, width, height, "light")
+            found = phone_probe(browser)
+            assert found["width"] == width, (key, width, found["width"])
+            counts[(key, width)] = found["measured"]
+            assert found["parked"] == 1, (key, width, found["parked"])  # only the skip link is parked; a text moved above the page is not
+            problems += [f"{key} at {width}: {p}" for p in phone_problems(found)]
+    with capsys.disabled():
+        print("\n" + "\n".join(f"phone check {state:8} {key:10} {width}: measured {n} texts" for (key, width), n in counts.items()))
+    assert len(counts) == 12 and all(n > 5 for n in counts.values()), counts  # it looked at something on every page
+    assert problems == [], "\n".join(problems)
+
+
+def test_the_phone_check_fires_on_a_squeezed_and_on_a_covered_text(browser, tmp_path):
+    """The same probe on small planted pages: one with a sentence squeezed into a narrow column, one with a text under a box,
+    each refused; a clean one and an empty one are told apart (the clean one passes, the empty one is refused as 'measured
+    nothing')."""
+    sentence = "Every place the app contacts, named in full, as the code does it."
+    pages = {
+        "squeezed": f'<div id="narrow" style="width:70px">{sentence}</div>',
+        "covered": f'<p style="margin:40px 0">{sentence}</p><div style="position:absolute;left:0;top:0;width:100%;height:200px;background:#c00"></div>',
+        "clean": f'<div id="wide">{sentence}</div><p style="margin:40px 0">{sentence}</p>',
+        "empty": "",
+    }
+    seen = {}
+    for name, body in pages.items():
+        site = tmp_path / name
+        site.mkdir()
+        (site / "index.html").write_text(f"<!DOCTYPE html><html lang=\"en\"><head><title>Made-up</title></head><body>{body}</body></html>", encoding="utf-8")
+        (site / "404.html").write_text("<!DOCTYPE html><html><body></body></html>", encoding="utf-8")
+        server = SiteServer(site, None)
+        try:
+            load(browser, server, "index", 390, 844, "light")
+            seen[name] = phone_probe(browser)
+        finally:
+            server.close()
+    assert any("squeezed to" in p for p in phone_problems(seen["squeezed"])), seen["squeezed"]
+    assert any("covered by div" in p for p in phone_problems(seen["covered"])), seen["covered"]
+    assert phone_problems(seen["clean"]) == [] and seen["clean"]["measured"] == 2, seen["clean"]
+    assert any("measured nothing" in p for p in phone_problems(seen["empty"])), seen["empty"]
+    # One found fault of each kind is not the other kind.
+    assert not seen["squeezed"]["covered"] and not seen["covered"]["squeezed"]
+
+
+# Run in the page: a line of text that is not inside a control (a button, a link drawn as a button, a chip, a tag) and whose glyph
+# box is under 2 px from it above or below, or overlaps it, while they share some width. The control's box is grown by its outline
+# (width plus offset), because that is what is drawn. A control inline in the text's own line is not measured (see below). Text is excluded by its own node, so a sentence that is a bare node in the
+# control's parent (a flex box holding text and a button) is measured too.
+TOUCH_PROBE = """
+var controls = Array.from(document.querySelectorAll('a.btn, .btn, .ss-link, .ss-btns span, .chip, .link-row a, .site-nav a, .foot-links a, .optional-tag'))
+  .filter(function (e) { var r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2 && getComputedStyle(e).visibility !== 'hidden'; });
+var lines = 0, touching = [];
+var all = document.querySelectorAll('body *');
+for (var i = 0; i < all.length; i++) {
+  var el = all[i];
+  Array.prototype.forEach.call(el.childNodes, function (n) {
+    if (n.nodeType !== 3 || n.textContent.trim().length < 4) return;
+    var range = document.createRange();
+    range.selectNodeContents(n);
+    Array.prototype.forEach.call(range.getClientRects(), function (z) {
+      if (z.width <= 2 || z.height <= 2) return;
+      lines += 1;
+      controls.forEach(function (c) {
+        if (c.contains(n)) return;
+        var cs = getComputedStyle(c);
+        // A control that flows inside the text's own line (an inline tag in a heading) sits where the line puts it; only a
+        // control that is a box of its own (a block, a flex item) has a gap to keep from the text around it.
+        if (/^inline/.test(cs.display) && c.parentNode === n.parentNode) return;
+        var cr = c.getBoundingClientRect();
+        var grow = cs.outlineStyle !== 'none' ? (parseFloat(cs.outlineWidth) || 0) + (parseFloat(cs.outlineOffset) || 0) : 0;
+        if (Math.min(cr.right + grow, z.right) - Math.max(cr.left - grow, z.left) <= 2) return;
+        var gap = Math.max(cr.top - grow - z.bottom, z.top - cr.bottom - grow);
+        if (gap < 2) touching.push((c.className || c.tagName) + ' touches ' + JSON.stringify(n.textContent.trim().slice(0, 30)));
+      });
+    });
+  });
+}
+return {controls: controls.length, lines: lines, touching: touching};
+"""
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_no_text_touches_a_button_or_link_at_phone_size(state, browser, served):
+    server = served[state]
+    problems, looked = [], 0
+    for key in URLS:
+        for width, height in PHONE_SIZES:
+            load(browser, server, key, width, height, "light")
+            found = browser.execute(TOUCH_PROBE)
+            assert found["controls"] >= 2 and found["lines"] > 5, (key, width, found)  # it looked at something
+            looked += 1
+            problems += [f"{key} at {width}: {p}" for p in found["touching"]]
+    assert looked == 12
+    assert problems == [], "\n".join(problems)
+
+
+def test_the_touch_check_fires_on_a_text_against_a_button(browser, tmp_path):
+    """Planted pages: a text directly above a button, a text overlapping it by about 5 px, a text 3 px above a button with a 2 px
+    outline (drawn touching it), and a sentence that is a bare node in the button's own parent are each refused; the same
+    pages with a clear gap pass (and each counts one control and at least one line)."""
+    button = 'class="btn" href="#" style="display:block;width:200px;{style}"'
+    above = '<p style="margin:20px 0 0">Some text just above a button</p><a ' + button + '>Button</a>'
+    bare = '<div style="display:flex;flex-direction:column;width:200px;margin-top:20px">Some text that is a bare node of the box<a ' + button + '>Button</a></div>'
+    pages = {
+        "touching": above.format(style="margin-top:0"),
+        "overlapping": above.format(style="margin-top:-5px"),
+        "outlined": above.format(style="margin-top:2px;outline:2px solid #c00"),  # 3 px below the text's own box
+        "bare text in the parent": bare.format(style="margin-top:0"),
+        "clear": above.format(style="margin-top:16px"),
+        "clear and outlined": above.format(style="margin-top:16px;outline:2px solid #c00"),
+        "clear bare text in the parent": bare.format(style="margin-top:16px"),
+        # A tag that flows in its heading's own line is where the line puts it: not a fault (the page has three of them).
+        "clear tag inline in a heading": '<h2 style="width:200px">Some heading that wraps <span class="optional-tag" style="display:inline-block;padding:8px 14px">Tag</span></h2>',
+    }
+    seen = {}
+    for name, body in pages.items():
+        site = tmp_path / name.replace(" ", "-")
+        site.mkdir()
+        (site / "index.html").write_text(f"<!DOCTYPE html><html lang=\"en\"><head><title>Made-up</title></head><body>{body}</body></html>", encoding="utf-8")
+        (site / "404.html").write_text("<!DOCTYPE html><html><body></body></html>", encoding="utf-8")
+        server = SiteServer(site, None)
+        try:
+            load(browser, server, "index", 390, 844, "light")
+            seen[name] = browser.execute(TOUCH_PROBE)
+        finally:
+            server.close()
+    for name, found in seen.items():
+        assert found["controls"] == 1 and found["lines"] >= 1, (name, found)  # each page was looked at
+        if name.startswith("clear"):
+            assert found["touching"] == [], (name, found)
+        else:
+            assert found["touching"] and "btn touches" in found["touching"][0], (name, found)
+
+
+# The parts of the download page that a person must see before running an unsigned file, each as a selector on that page.
+DOWNLOAD_MUST_SEE = {"the fingerprint": ".fingerprint", "the download button": ".dl-card .btn-big",
+                     "the unsigned warning": ".page-head .lead", "the stop sign": ".stop-sign", "the blocked case": ".case.blocked"}
+
+VISIBLE_AND_UNCOVERED = """
+var found = [], parts = arguments[0];
+Object.keys(parts).forEach(function (name) {
+  var el = document.querySelector(parts[name]);
+  if (!el) { found.push([name, 'is not on the page']); return; }
+  el.scrollIntoView({behavior: 'instant', block: 'center'});
+  var r = el.getBoundingClientRect(), cs = getComputedStyle(el), vw = document.documentElement.clientWidth;
+  if (cs.display === 'none' || cs.visibility === 'hidden' || r.width < 2 || r.height < 2) { found.push([name, 'is not visible']); return; }
+  if (r.left < -0.5 || r.right > vw + 0.5) { found.push([name, 'goes outside the screen: ' + Math.round(r.left) + ' to ' + Math.round(r.right) + ' of ' + vw]); return; }
+  var tried = 0, hidden = [];
+  [0.2, 0.5, 0.8].forEach(function (fx) { [0.2, 0.5, 0.8].forEach(function (fy) {
+    var x = r.left + r.width * fx, y = r.top + r.height * fy;
+    if (y < 0 || y > window.innerHeight) return;
+    tried += 1;
+    var top = document.elementFromPoint(x, y);
+    if (!top || !el.contains(top)) hidden.push(top ? top.tagName.toLowerCase() + '.' + top.className : 'nothing');
+  }); });
+  if (tried < 3) found.push([name, 'could not be looked at: only ' + tried + ' points are on the screen']);
+  else if (hidden.length) found.push([name, 'is covered by ' + hidden[0] + ' at ' + hidden.length + ' of ' + tried + ' points']);
+});
+window.scrollTo(0, 0);
+return found;
+"""
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_the_download_pages_fingerprint_button_and_warning_are_uncovered_at_phone_size(state, browser, served):
+    server = served[state]
+    looked = 0
+    for width, height in PHONE_SIZES:
+        load(browser, server, "download", width, height, "light")
+        problems = browser.execute(VISIBLE_AND_UNCOVERED, DOWNLOAD_MUST_SEE)
+        assert problems == [], (state, width, problems)
+        looked += len(DOWNLOAD_MUST_SEE)
+    assert looked == 3 * len(DOWNLOAD_MUST_SEE)
+    # The check can fail: a selector that is not on the page, and a box laid over the button, are both reported.
+    load(browser, server, "download", 390, 844, "light")
+    assert browser.execute(VISIBLE_AND_UNCOVERED, {"the nothing": ".no-such-part"}) == [["the nothing", "is not on the page"]]
+    browser.execute("var b = document.querySelector('.dl-card .btn-big').getBoundingClientRect(); var c = document.createElement('div');"
+                    "c.id = 'planted-cover'; c.style.cssText = 'position:absolute;background:#c00;left:' + b.left + 'px;top:' + (b.top + scrollY) + 'px;width:' + b.width + 'px;height:' + b.height + 'px'; document.body.appendChild(c);")
+    covered = browser.execute(VISIBLE_AND_UNCOVERED, {"the download button": ".dl-card .btn-big"})
+    assert covered and "is covered by div" in covered[0][1], covered
+
+
 def test_motion_stops_when_the_person_asks_for_less(browser, served):
     server = served["soon"]
     load(browser, server, "index", 1280, 800, "dark", reduced_motion=False)
