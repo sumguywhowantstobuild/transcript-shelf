@@ -349,6 +349,211 @@ def test_the_phone_pages_guide_buttons_land_on_sections_that_exist():
     assert [s for s in phone_screen.GUIDE_SECTIONS if s not in anchors] == []
 
 
+# ---- the phone guide a stranger follows --------------------------------------------------------------------------------
+
+PHONE_GUIDE = ROOT / "docs" / "PHONE.md"
+APP_NAME = re.compile(r"HTTP (?:Request )?Shortcuts")
+MENU = "⋮"  # the three dots that open the phone app's menu
+# The phone app's own labels, as HTTP Shortcuts 4.10.0 writes them (res/values/strings.xml at its tag v4.10.0, read on
+# 2026-12-08; each key is the string's name there). The guide's steps are held to these, so no label comes from memory.
+# The main menu (MainMenu.kt) holds Global Variables, Import / Export and Settings; the share switch is on the shortcut
+# editor's Trigger & Execution Settings screen (ExecutionSettingsContent.kt); the lock closes again after 10 minutes
+# (AppLockController.kt, AUTO_LOCK_TIMEOUT). Both stores list the app as "HTTP Request Shortcuts"; its app_name is
+# "HTTP Shortcuts".
+APP_LABELS = {
+    "title_settings": "Settings",
+    "settings_lock_app_title": "Lock App",
+    "title_variables": "Global Variables",
+    "label_allow_share_into": "Allow Receiving Value from Share Dialog",
+    "action_edit": "Edit",
+    "label_execution_settings": "Trigger & Execution Settings",
+    "label_launcher_shortcut": "Show as app shortcut on launcher",
+    "title_import_export": "Import / Export",
+    "settings_import_from_file": "Import from File",
+}
+
+
+def section_of(text: str, heading: str) -> str:
+    """The lines under ``## heading``, up to the next heading of that level. Fails when there is no such section."""
+    lines = text.splitlines()
+    assert f"## {heading}" in lines, f"no section {heading!r}"
+    start = lines.index(f"## {heading}") + 1
+    end = next((at for at in range(start, len(lines)) if lines[at].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
+def numbered_steps(section: str) -> list[str]:
+    """The numbered steps of a section, in order, each with its wrapped and indented lines joined into one. Fails when
+    there are none, and when they are not numbered 1, 2, 3 and so on."""
+    steps: list[tuple[int, str]] = []
+    for line in section.splitlines():
+        if match := re.match(r"(\d+)\. (.+)", line):
+            steps.append((int(match.group(1)), match.group(2).strip()))
+        elif steps and line.startswith("   ") and line.strip():
+            steps[-1] = (steps[-1][0], f"{steps[-1][1]} {line.strip()}")
+    assert steps, "no numbered steps found"
+    assert [number for number, _ in steps] == list(range(1, len(steps) + 1)), "the steps are not numbered 1, 2, 3"
+    return [words for _, words in steps]
+
+
+def in_order(text: str, *pieces: str) -> bool:
+    """Whether every piece is in ``text``, each after the one before it."""
+    at = 0
+    for piece in pieces:
+        at = text.find(piece, at)
+        if at < 0:
+            return False
+        at += len(piece)
+    return True
+
+
+def first_app_mention(text: str) -> tuple[str, str]:
+    """The phone app's name as a guide first writes it, and the paragraph it stands in (its lines joined). Fails when the
+    guide never names the app."""
+    for paragraph in re.split(r"\n\s*\n", text):
+        flat = " ".join(paragraph.split())  # a name wrapped over two lines is still the name
+        if match := APP_NAME.search(flat):
+            return match.group(0), flat
+    raise AssertionError("the guide never names the phone app")
+
+
+def check_the_making_steps(guide: str) -> None:
+    """The inbox and the laptop key each have numbered steps of their own, in the order the phone page asks for them
+    (THIS LAPTOP wants the inbox name and the laptop key before step 1's phone key), naming what GitHub and the phone page
+    show, and the key's repository as the one just made."""
+    assert in_order(guide, "\n## Making the inbox\n", "\n## Making the laptop key\n", "\n## Making the phone key\n"), (
+        "the inbox, the laptop key and the phone key are not in the order the phone page asks for them")
+    inbox = numbered_steps(section_of(guide, "Making the inbox"))
+    assert len(inbox) >= 4, inbox
+    assert in_order(" ".join(inbox), "**New repository**", "**Private**", "**Create repository**"), inbox
+    laptop = numbered_steps(section_of(guide, "Making the laptop key"))
+    assert len(laptop) >= 7, laptop
+    assert in_order(" ".join(laptop), "**Settings**", "**Developer settings**", "**Fine-grained tokens**",
+                    "**Generate new token**", "**Only select repositories**", "**Issues**", "**Read and write**",
+                    "**Generate token**", "**Laptop key**", "**Check and save**"), laptop
+    access = [step for step in laptop if "Only select repositories" in step]
+    assert len(access) == 1, access
+    assert "the repository you just made" in access[0] and "`<your-github-name>/transcript-shelf-inbox`" in access[0], access
+    for name in ("Making the laptop key", "Making the phone key"):
+        assert "pick the inbox" not in section_of(guide, name), name
+    assert "the repository you just made" in " ".join(section_of(guide, "Making the phone key").split())
+
+
+def check_the_first_mention(name: str, text: str) -> None:
+    """A stranger searches the store for the name a guide gives first, so that name is the listing's."""
+    first, around = first_app_mention(text)
+    assert first == "HTTP Request Shortcuts", (name, first)
+    assert "Google Play" in around, (name, around)
+    if name == "PHONE.md":
+        assert in_order(around, "HTTP Request Shortcuts", "once installed", "HTTP Shortcuts"), around
+
+
+def check_the_lock_and_the_share_switch(guide: str) -> None:
+    """The import steps say where the app's lock and the share switch are, in the app's own labels, and what each does."""
+    steps = numbered_steps(section_of(guide, "Importing the shortcut"))
+    lock = [step for step in steps if APP_LABELS["settings_lock_app_title"] in step]
+    assert len(lock) == 1, lock
+    assert in_order(lock[0], MENU, f"**{APP_LABELS['title_settings']}**", f"**{APP_LABELS['settings_lock_app_title']}**"), lock
+    assert "password" in lock[0] and "10 minutes" in lock[0], lock
+    share = [step for step in steps if APP_LABELS["label_launcher_shortcut"] in step]
+    assert len(share) == 1, share
+    assert in_order(share[0], MENU, f"**{APP_LABELS['title_variables']}**", "`shared_text`",
+                    f'"{APP_LABELS["label_allow_share_into"]}"'), share
+    assert in_order(share[0], f"**{APP_LABELS['action_edit']}**", f"**{APP_LABELS['label_execution_settings']}**",
+                    f'"{APP_LABELS["label_launcher_shortcut"]}"'), share
+    assert "Share menu" in share[0], share
+    bring_in = [step for step in steps if APP_LABELS["settings_import_from_file"] in step]
+    assert len(bring_in) == 1 and in_order(bring_in[0], MENU, f"**{APP_LABELS['title_import_export']}**",
+                                           f"**{APP_LABELS['settings_import_from_file']}**"), bring_in
+    whole = " ".join(section_of(guide, "Importing the shortcut").split())
+    assert re.search(r"HTTP Shortcuts 4\.10\.0[^.]*20\d\d-[01]\d-[0-3]\d", whole), "the labels' version and date are not named"
+    assert APP_LABELS["label_execution_settings"] in section_of(guide, "Detours")
+
+
+def check_get_the_shortcut(guide: str) -> None:
+    """The button opens the guide's import section (``phone_screen._get_shortcut`` once the repository is public), so the
+    guide no longer says it shows the file in a folder window."""
+    first = numbered_steps(section_of(guide, "Importing the shortcut"))[0]
+    assert "**Get the shortcut**" in first and "opens this section" in first, first
+    assert "folder window" not in guide
+
+
+# The guide's shape before these checks: prose where the steps should be, the phone key first, the app's installed name
+# first, and neither place named. Each check must refuse it.
+GUIDE_BEFORE = """# The phone route
+
+## Making the inbox
+
+On GitHub, make a new repository. Make it **private**, and leave it empty.
+
+## Making the phone key
+
+- Repository access: **Only select repositories**, and pick the inbox, only.
+
+## Making the laptop key
+
+Make it the same way. The phone key lives only in HTTP Shortcuts.
+
+## Importing the shortcut
+
+1. **Get the file.** **Get the shortcut** shows the file in a folder window.
+2. **Turn on the app's lock** in HTTP Shortcuts' own settings.
+3. On the shortcut, "Show as app shortcut on launcher" must be ticked.
+
+## Detours
+
+- Tick "Show as app shortcut on launcher" on the shortcut.
+"""
+
+
+def test_the_phone_guide_checks_fire_on_a_guide_without_the_steps():
+    for check in (check_the_making_steps, check_the_lock_and_the_share_switch, check_get_the_shortcut):
+        with pytest.raises(AssertionError):
+            check(GUIDE_BEFORE)
+    with pytest.raises(AssertionError, match="HTTP Shortcuts"):
+        check_the_first_mention("PHONE.md", GUIDE_BEFORE)
+    with pytest.raises(AssertionError, match="never names"):
+        first_app_mention("A guide about something else.")
+    with pytest.raises(AssertionError, match="no numbered steps"):
+        numbered_steps("Prose only.\n\n- a bullet\n")
+    with pytest.raises(AssertionError, match="not numbered"):
+        numbered_steps("1. first\n3. third\n")
+    with pytest.raises(AssertionError, match="no section"):
+        section_of(GUIDE_BEFORE, "Renewing keys")
+    assert numbered_steps("1. first\n   and more\n\n2. second\n\nAfter the list.\n") == ["first and more", "second"]
+    assert in_order("a then b then c", "a", "b", "c") and not in_order("b then a", "a", "b")
+    assert first_app_mention("x\n\nGet HTTP Request\nShortcuts on Google Play.")[0] == "HTTP Request Shortcuts"
+
+
+def test_the_phone_guide_numbers_the_steps_to_make_the_inbox_and_the_laptop_key():
+    check_the_making_steps(PHONE_GUIDE.read_text(encoding="utf-8"))
+
+
+def test_the_phone_guide_names_the_play_store_listing_at_first_mention():
+    """ "HTTP Request Shortcuts" on Google Play (and on F-Droid), "HTTP Shortcuts" once installed: every guide that names
+    the app gives the listing's name first, and the phone guide says which is which."""
+    named = 0
+    for path in GUIDES:
+        if path.name == "UPKEEP.md":
+            continue  # it names the app only where it is uninstalled from the phone, which shows the installed name
+        text = path.read_text(encoding="utf-8")
+        if APP_NAME.search(text):
+            named += 1
+            check_the_first_mention(path.name, text)
+    assert named == 3, "the README, the setup guide and the phone guide each name the phone app"
+    install = " ".join(section_of(PHONE_GUIDE.read_text(encoding="utf-8"), "Installing HTTP Shortcuts").split())
+    assert in_order(install, "Google Play", "F-Droid", "HTTP Request Shortcuts") and "4.10.0" in install, install
+
+
+def test_the_phone_guide_says_where_the_lock_and_the_share_switch_are():
+    check_the_lock_and_the_share_switch(PHONE_GUIDE.read_text(encoding="utf-8"))
+
+
+def test_get_the_shortcut_is_described_as_opening_the_guide():
+    assert phone_screen.REPO_IS_PUBLIC is True  # were it False, the button would show the file's folder and the guide must say so
+    check_get_the_shortcut(PHONE_GUIDE.read_text(encoding="utf-8"))
+
+
 # ---- the 0.2.0 release documents --------------------------------------------------------------------------------------
 
 def changelog_section(version: str) -> str:

@@ -85,8 +85,9 @@ Where things live:
      button.
    - Passed: 2026-11-27 on the earlier setup screen. The current screen: not yet (phase 7 live check).
 
-6. **Phone inbox (optional).** Needs a GitHub account. **Set up the phone inbox…** opens Settings' phone setup; the
-   whole route is in [PHONE.md](PHONE.md). **Not now** settles the step and you can come back from Settings later.
+6. **Phone inbox (optional).** Needs a GitHub account. **Set up the phone inbox…** opens Settings' phone setup. The
+   page asks for an inbox name and a laptop key first: [PHONE.md](PHONE.md#making-the-inbox) has numbered steps for
+   making both, and the rest of the route. **Not now** settles the step and you can come back from Settings later.
    - Check: the row reads "Set up", or "Later" if you pressed **Not now**.
    - Passed: 2026-11-26 for the phone route itself, on a real Android phone (four sites shared, the failure
      dialogs, a key renewal). The phone step inside the current setup screen: not yet (phase 7 live check).
@@ -211,10 +212,11 @@ the ones you want first).
 
 ## The phone route
 
-Sharing a post from your phone needs a GitHub account, an Android phone and the free app HTTP Shortcuts. The whole
-route is in [PHONE.md](PHONE.md): making the inbox and the two keys (fine-grained, the inbox only, Issues read and
-write, 366 days, made the same day), installing the app, importing the shortcut, and renewing the keys before they
-expire. Transcript Shelf's own guide buttons in Settings open that file.
+Sharing a post from your phone needs a GitHub account, an Android phone and a free app that Google Play lists as
+"HTTP Request Shortcuts" (once installed it shows as "HTTP Shortcuts"). The whole route is in [PHONE.md](PHONE.md),
+step by step: making the inbox and the two keys (fine-grained, the inbox only, Issues read and write, 366 days, made
+the same day), installing the app, importing the shortcut, where its lock and its share switch are, and renewing the
+keys before they expire. Transcript Shelf's own guide buttons in Settings open that file.
 
 ## Detours that cost time
 

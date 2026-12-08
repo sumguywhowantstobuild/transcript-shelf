@@ -3,48 +3,73 @@
 Share a post from your phone (TikTok, Facebook, Instagram or X), and its link waits in a private GitHub inbox until
 Transcript Shelf, running on your laptop, collects it and files the transcript. Nothing else happens on the phone.
 
-This route is optional. It needs a free GitHub account and an Android phone, and takes about 10 minutes, once. Pasting
-a link or dropping a video file at the laptop works without any of this, and is the main way in. How the route fits
-into first setup is in [SETUP.md](SETUP.md).
+This route is optional. It needs a free GitHub account, an Android phone and a free app that Google Play lists as
+**HTTP Request Shortcuts** (once installed it shows as **HTTP Shortcuts**, the name this guide uses from here on). It
+takes about 10 minutes, once. Pasting a link or dropping a video file at the laptop works without any of this, and is
+the main way in. How the route fits into first setup is in [SETUP.md](SETUP.md).
 
 How it works, in short: your phone adds one item (a GitHub "issue") to a private repository, the inbox, using the
 **phone key**. Transcript Shelf on the laptop reads the inbox's open items with the **laptop key**, adds each link to its
 line, and only then closes the item. Two keys, so either can be cut off on its own.
 
+Do the sections in order. Transcript Shelf's phone page (Settings, **Set up the phone…**) asks for the inbox name and
+the laptop key before anything else, so those two come first here; the page's numbered steps then follow the rest.
+
 ## Making the inbox
 
-On GitHub, make a new repository, for example `<your-github-name>/transcript-shelf-inbox`. Make it **private**, and leave
-it empty. Transcript Shelf and the phone shortcut both refuse an inbox that is public, because the whole shared text goes
-into it.
+The inbox is a private, empty repository on your own GitHub account. Make it first: both keys are made for it.
 
-## Making the phone key
+1. On GitHub, signed in, choose **+** at the top right, then **New repository**.
+2. Owner: your own account. Repository name: for example `transcript-shelf-inbox`.
+3. Choose **Private**. Transcript Shelf and the phone shortcut both refuse an inbox that is public, because the whole
+   shared text goes into it.
+4. Leave it empty: no README, no .gitignore and no licence.
+5. Press **Create repository**.
 
-In a browser, signed in to GitHub: your profile picture, **Settings**, **Developer settings**, **Personal access
-tokens**, **Fine-grained tokens**, **Generate new token**. Then:
-
-- Token name: for example "Transcript Shelf phone".
-- Expiration: a custom date 366 days from today. Write the date down; you will enter it in Transcript Shelf.
-- Resource owner: your own account.
-- Repository access: **Only select repositories**, and pick the inbox, only.
-- Permissions: under Repository permissions, set **Issues** to **Read and write**. Leave everything else at No
-  access. (GitHub adds read-only Metadata for any repository key by itself.)
-- **Generate token.** GitHub shows the key once. Keep the page open until it is pasted into the shortcut (see
-  "Importing the shortcut").
+Wherever Transcript Shelf or the shortcut asks for the inbox name, it is `<your-github-name>/transcript-shelf-inbox`:
+your GitHub name, a slash, then the repository's name (not its web address).
 
 ## Making the laptop key
 
-Make it the same way, **on the same day**, with the same one repository, the same Issues read and write permission and
-the same expiry date. Name it differently, for example "Transcript Shelf laptop". Both keys must be made the same day so
-that one date covers both and you renew them together.
+A key is what GitHub calls a fine-grained personal access token. Make this one on the laptop, in a browser signed in
+to GitHub:
+
+1. Your profile picture at the top right, **Settings**, then **Developer settings** in the left sidebar.
+2. **Personal access tokens**, **Fine-grained tokens**, **Generate new token**.
+3. Token name: for example "Transcript Shelf laptop".
+4. Expiration: a custom date 366 days from today. Write the date down; you will enter it in Transcript Shelf.
+5. Resource owner: your own account.
+6. Repository access: **Only select repositories**, and pick the repository you just made
+   (`<your-github-name>/transcript-shelf-inbox`), only.
+7. Permissions: under Repository permissions, set **Issues** to **Read and write**. Leave everything else at No
+   access. (GitHub adds read-only Metadata for any repository key by itself.)
+8. Press **Generate token**. GitHub shows the key once: copy it.
+9. In Transcript Shelf: Settings, **Set up the phone…**. Type the inbox name in **Inbox name**, paste the key in
+   **Laptop key**, then press **Check and save**. Transcript Shelf checks the key once against the repository you just
+   made (it must be private, and the key must be able to read its issues) and saves the name and the key only if
+   GitHub says yes.
+10. Copy something else (a few words) so the key leaves the clipboard.
+
+Make the phone key the same day (the next section), so that one expiry date covers both keys.
+
+## Making the phone key
+
+Make a second key **on the same day**, this time in the phone's browser, so the key never has to be sent from one
+device to another. Follow steps 1 to 8 of "Making the laptop key", with two differences:
+
+- Token name: for example "Transcript Shelf phone".
+- Expiration: the same date as the laptop key, so that one date covers both keys and you renew them together.
+
+Everything else is the same: your own account, **Only select repositories** with the repository you just made
+(`<your-github-name>/transcript-shelf-inbox`) and no other, and **Issues** set to **Read and write**. GitHub shows the
+key once. Keep the page open until the key is pasted into the shortcut (see "Importing the shortcut").
 
 ## Where each key lives
 
 - **The laptop key** lives only in Windows Credential Manager (a generic credential named
-  `transcript-shelf/inbox-key`, kept on this laptop only). You paste it into Transcript Shelf once, in Settings, **Set
-  up the phone…**, the **Laptop key** box, then **Check and save**. Transcript Shelf checks it once against the inbox
-  (the inbox must be private and the key must be able to read its issues) and saves it only if GitHub says yes. It
-  is never written to a file, a log or a message, and it is never shown on screen. Uninstalling Transcript Shelf removes
-  it.
+  `transcript-shelf/inbox-key`, kept on this laptop only). You paste it into Transcript Shelf once (step 9 of "Making
+  the laptop key"). It is never written to a file, a log or a message, and it is never shown on screen: once it is
+  saved, its box shows dots and "Saved. Paste a new key only to replace it." Uninstalling Transcript Shelf removes it.
 - **The phone key** lives only in HTTP Shortcuts, as a secret variable that is kept out of exports, behind the app's
   lock (see "Importing the shortcut"). It is never in the shortcut file.
 
@@ -52,36 +77,47 @@ Then write the expiry date into Transcript Shelf: Settings, **Phone inbox**, **E
 setup page. One date covers both keys. From 14 days before it, the board reminds you to renew. Transcript Shelf does not
 rely on GitHub sending an email.
 
-Checked against GitHub's own documentation on 2026-12-02 (managing personal access tokens): the menu path above, that
-a fine-grained key can be limited to selected repositories, and that GitHub shows the key once.
+Checked against GitHub's own documentation: the buttons for a new repository and the menu path for a key on 2026-12-08
+(creating a new repository; managing personal access tokens), and on 2026-12-02 that a fine-grained key can be limited
+to selected repositories and that GitHub shows the key once.
 
 ## Installing HTTP Shortcuts
 
-The share button is an app called **HTTP Shortcuts**, by Waboodoo (on Google Play its listing is called "HTTP Request
-Shortcuts"). It is free and open source, has no ads, and runs on Android 8 or newer. Install it from Google Play or
-from F-Droid. The F-Droid build sends no crash reports. The shortcut file was made for version 4.10.0 (released
-2026-11-13, the latest when this guide was written).
+Search Google Play or F-Droid for **HTTP Request Shortcuts**, by Waboodoo: both stores list the app under that name.
+Once it is installed, its icon and its own screens say **HTTP Shortcuts**. It is free and open source, has no ads, and
+runs on Android 8 or newer. The F-Droid build sends no crash reports. The shortcut file was made for version 4.10.0
+(released 2026-11-13, the latest when this guide was written; the stores' names were read on 2026-12-08).
 
 ## Importing the shortcut
 
-1. **Get the file.** In Transcript Shelf, Settings, **Set up the phone…**, step 3, **Get the shortcut** shows
-   `send-to-transcript-shelf.json` in a folder window. (From source it is `src\transcript_shelf\phone\send-to-transcript-shelf.json`.)
-   Send the file to the phone yourself, for example by email to yourself, then open it with HTTP Shortcuts. Or, on the
-   phone, open [the file in the project's repository](https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/src/transcript_shelf/phone/send-to-transcript-shelf.json)
-   and save it with GitHub's **Download raw file** button (or open **Raw** and save the page as a file). It is the same
-   file, and it contains no key.
-2. **Import it.** The app imports one shortcut named **Send to Transcript Shelf** and four variables: `shared_text`,
-   `phone_key`, `inbox` and `link`.
-3. **Fill in two values.** `inbox` is the inbox name, `<your-github-name>/transcript-shelf-inbox`. `phone_key` is the
-   phone key you made. The import has already set `phone_key` to "Treat value as secret" and "Exclude stored value
-   from exports"; check both boxes are still ticked if you edit it.
-4. **Turn on the app's lock** in HTTP Shortcuts' own settings. The app's documentation says a secret variable is
-   still reachable from a shortcut or an export, and recommends a lock to protect it fully.
-5. **Check the two share boxes.** On the variable `shared_text` (the one that receives what you share; `link` is
-   filled in by the shortcut's script, not by you), "Allow Receiving Value from Share Dialog" must be ticked. On the
-   shortcut, "Show as app shortcut on launcher" must be ticked: that box is what puts **Send to Transcript Shelf** in the
-   Share menu (Android's Direct Share). The import ticks both. The first time you share, Android may list it under
-   More; after that it moves up.
+The names in bold are the app's own, as HTTP Shortcuts 4.10.0 shows them (read from the app's own text on 2026-12-08).
+**⋮** is the three-dot menu at the top right of the app's main screen.
+
+1. **Get the file.** The file is `send-to-transcript-shelf.json`, and it has to reach the phone. On the laptop, in
+   Transcript Shelf, Settings, **Set up the phone…**, step 3, **Get the shortcut** opens this section of the guide in
+   the laptop's browser. Open the same page on the phone (send yourself its address, for example by email). There, tap
+   [the file in the project's repository](https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/src/transcript_shelf/phone/send-to-transcript-shelf.json)
+   and save it with GitHub's **Download raw file** button (or open **Raw** and save the page as a file). It contains no
+   key. (Running from source, the same file is `src\transcript_shelf\phone\send-to-transcript-shelf.json`; send it to
+   the phone yourself, for example by email to yourself.)
+2. **Import it.** In HTTP Shortcuts: **⋮**, **Import / Export**, **Import from File**, and pick the saved file (or open
+   the saved file with HTTP Shortcuts). The app imports one shortcut named **Send to Transcript Shelf** and four
+   variables: `shared_text`, `phone_key`, `inbox` and `link`.
+3. **Fill in two values.** **⋮**, **Global Variables**. Open `inbox` and enter the inbox name,
+   `<your-github-name>/transcript-shelf-inbox` (the repository you just made). Open `phone_key` and paste the phone
+   key. The import has already set `phone_key` to "Treat value as secret" and "Exclude stored value from exports";
+   check both boxes are still ticked if you edit it.
+4. **Check the two share boxes.** The import ticks both, so this is a look, not a change. On the variable: **⋮**,
+   **Global Variables**, `shared_text` (the one that receives what you share; `link` is filled in by the shortcut's
+   script, not by you): "Allow Receiving Value from Share Dialog" must be ticked. On the shortcut: press and hold
+   **Send to Transcript Shelf**, **Edit**, **Trigger & Execution Settings**: "Show as app shortcut on launcher" must be
+   ticked. Despite its name, that switch is what puts **Send to Transcript Shelf** in Android's Share menu. The first
+   time you share, Android may list it under More; after that it moves up.
+5. **Turn on the app's lock.** **⋮**, **Settings**, **Lock App**, and choose a password. With the lock on, nobody can
+   change the shortcut or read its key without that password, and the app locks itself again after 10 minutes in the
+   background. While it is locked, an open padlock (**Unlock**) at the top of the main screen takes the place of
+   **⋮**: tap it and enter the password before you change anything. The app's documentation says a secret variable
+   is otherwise still reachable from a shortcut or an export, and recommends the lock to protect it fully.
 6. **Copy something else** (a few words) so the key leaves the clipboard.
 
 What the shortcut does when you share: it finds the first web link in what was shared (it ignores the words around
@@ -152,12 +188,14 @@ why both are renewed together.
    that is not a link is left open and listed.
 4. When you have a phone again, make a new phone key (see Renewing keys, step 1) and import the shortcut again.
 
-The app lock on HTTP Shortcuts is what keeps the key from a person who has your unlocked phone but not your app.
+The app's lock is what keeps the key from a person who has your unlocked phone but not the lock's password.
 
 ## Detours
 
-- **"Send to Transcript Shelf" is not in the Share menu.** Tick "Show as app shortcut on launcher" on the shortcut, and
-  "Allow Receiving Value from Share Dialog" on the `shared_text` variable. The first time, look under More.
+- **"Send to Transcript Shelf" is not in the Share menu.** In HTTP Shortcuts (tap the open padlock first if the lock
+  is on): press and hold the shortcut, **Edit**, **Trigger & Execution Settings**, and tick "Show as app shortcut on
+  launcher". Then **⋮**, **Global Variables**, `shared_text`, and tick "Allow Receiving Value from Share Dialog". The
+  first time, look under More.
 - **The shortcut asks "Text to send" every time.** HTTP Shortcuts merges an imported file with older variables of the
   same name, and an old `shared_text` made for an earlier try won. Delete the old variables (and, if needed, the old
   shortcut), then import the file again.
