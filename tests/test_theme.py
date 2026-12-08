@@ -179,7 +179,7 @@ from PySide6.QtWidgets import QApplication
 from transcript_shelf import theme
 app = QApplication([])
 theme.load_fonts()
-from PySide6.QtGui import QFontDatabase
+from PySide6.QtGui import QFont, QFontDatabase
 
 
 def counts(text, font):
@@ -194,7 +194,12 @@ def counts(text, font):
 print("collection", "Sans Serif Collection" in QFontDatabase.families())
 for font in (theme.sans(13), theme.mono(12)):
     print("title", *counts(sys.argv[1], font))
-    print("control", *counts("͸͹", font))  # unassigned Greek: no font has them, so the box must be counted
+    # The control: the bundled Plex alone, with fallback off, has no glyph for the Cham sign, so the detector must count the
+    # box there on any machine (an unassigned character was drawn by some font on CI's runner, so it proved nothing).
+    alone = QFont(font)
+    alone.setFamilies([font.families()[0]])
+    alone.setStyleStrategy(QFont.StyleStrategy.NoFontMerging)
+    print("control", *counts(chr(0xAA5C), alone))
 '''
 
 
