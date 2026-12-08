@@ -1049,14 +1049,31 @@ def _transcript_notes(folder: Path) -> tuple[list[str], dict[str, list[str]]]:
     return notes, others
 
 
+# The SHA-256 of each folder README an earlier version wrote into people's folders, kept beside the one this version ships so
+# a folder made by that version is still recognised as the app's own (and replaced by "Make it a study library") and a README
+# the person changed is still kept. Newest last; 0.2.0's is the first.
+EARLIER_FOLDER_READMES = ("e26ad69bedfabfa51b457e677052f91b29973ce88759be78868bee8d07cdad70",)
+
+
+def _is_folder_readme(path: Path) -> bool:
+    """A plain file (not a link) that is byte for byte the folder README this version ships or one an earlier version shipped."""
+    if _same_bytes(path, _shipped("folder-readme.md")):
+        return True
+    try:
+        if _is_link(path) or not path.is_file():
+            return False
+        return hashlib.sha256(path.read_bytes()).hexdigest() in EARLIER_FOLDER_READMES
+    except OSError:
+        return False
+
+
 def _readme_state(folder: Path) -> str:
-    """``replace`` when README.md is not there or is byte for byte a README the tool shipped (the folder's, or the library's
-    when an earlier run already replaced it); ``keep`` for any other."""
+    """``replace`` when README.md is not there or is byte for byte a README the tool shipped (the folder's, this version's or
+    an earlier one's, or the library's when an earlier run already replaced it); ``keep`` for any other."""
     path = folder / "README.md"
     if not os.path.lexists(path):
         return "replace"
-    ours = (_shipped("folder-readme.md"), _shipped("README.md"))
-    return "replace" if any(_same_bytes(path, data) for data in ours) else "keep"
+    return "replace" if _is_folder_readme(path) or _same_bytes(path, _shipped("README.md")) else "keep"
 
 
 def library_preview(home: Path, settings: Settings, git=proc.run) -> LibraryPreview | str:
@@ -1236,11 +1253,14 @@ def _place_readme(folder: Path, preview: LibraryPreview, made: _Made, kept: list
     if not os.path.lexists(path):
         _write_exclusive(path, library, made.files)  # the run's own from the moment it exists, so a failed write is cleaned up
         return True
-    original = _shipped("folder-readme.md")
-    if not _same_bytes(path, original):  # changed since the preview: not ours to replace
+    if not _is_folder_readme(path):  # changed since the preview: not ours to replace
         kept.append("README.md")
         return False
-    made.readme = original
+    try:
+        made.readme = path.read_bytes()  # the bytes that were there (this version's or an earlier one's), for a rollback
+    except OSError:
+        kept.append("README.md")
+        return False
     _replace_file(path, library)
     return True
 

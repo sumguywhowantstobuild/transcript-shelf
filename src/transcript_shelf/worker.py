@@ -790,10 +790,13 @@ class _Backup:
 
 
 def _scan_hand_changes(ctx: Context) -> None:
-    """Tell the window which notes a person deleted or changed by hand and whether the deleted list can be read. The
-    tool only looks: it never stages, commits or restores them. Nothing here may stop the worker."""
+    """Tell the window which notes a person deleted, edited, added or renamed by hand and whether the deleted list can be
+    read. The tool only looks: it never stages, commits or restores them (only the person's click on a notice does). A note
+    the app filed is known by the line's filed rows. Nothing here may stop the worker."""
     try:
-        ctx.on_hand_changes(hand_changes(ctx.settings.transcripts, ctx.git, ctx.line.outbox_pending()))
+        repo = ctx.settings.transcripts
+        filed = ctx.line.filed_rels(folder_key(repo)) if hasattr(ctx.line, "filed_rels") else ()
+        ctx.on_hand_changes(hand_changes(repo, ctx.git, ctx.line.outbox_pending(), filed))
         ctx.on_deleted_list(read_deleted(ctx.settings.transcripts).problem)
     except Exception:
         pass

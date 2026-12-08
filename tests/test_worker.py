@@ -971,14 +971,18 @@ def test_edited_note_not_sent_and_the_session_is_told(ctx, line, repo, said):
     path.parent.mkdir()
     path.write_bytes(b"as filed\n")
     line.outbox_add(NOTE, sha_of(path))
+    from transcript_shelf.line import FiledNote, folder_key
+
+    line.add(link_for("filed"), "")  # the filing that wrote it left its row for the board
+    line.done(line.next().id, FiledNote(NOTE, "As filed", "youtube", (), time.time(), folder_key(repo)))
     path.write_bytes(b"as a session edited it\n")
     seen = []
     finish = run_worker(replace(ctx, on_hand_changes=seen.append))
     wait_for(lambda: line.outbox_pending() == [] and bool(seen))
     finish()
-    # Task 12: the "Left for you" notice carries it, so there is no second message on the reply line
+    # the "Changed in your folder" notice carries it, so there is no second message on the reply line
     assert subjects(repo) == ["first"] and said == []
-    assert seen[-1].changed == ((NOTE, NOTE.split("/")[1]),)
+    assert seen[-1].edited == ((NOTE, NOTE.split("/")[1]),) and seen[-1].added == ()  # the app filed it: not "added by hand"
 
 
 def in_sync(repo, bare) -> bool:

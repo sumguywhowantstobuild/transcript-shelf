@@ -318,7 +318,7 @@ def test_hand_changes_never_look_at_a_note_behind_a_link(repo, tmp_path):
     (real / "x.md").write_text("---\ntitle: Behind a link\n---\n", encoding="utf-8")
     make_dir_link(repo / "youtube", real)
     fake = Spy(lambda cmd, kw: Result(0, "?? youtube/x.md\0", "") if "status" in cmd else None)
-    assert commit.hand_changes(repo, git=fake) == commit.HandChanges((), (), None)  # not reported, not opened
+    assert commit.hand_changes(repo, git=fake) == commit.HandChanges()  # not reported, not opened
 
 
 def test_git_that_hangs_on_the_commit_refuses_and_keeps_the_rows(store, settings, repo):

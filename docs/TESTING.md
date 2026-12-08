@@ -265,9 +265,10 @@ account with no such entry (the copy then makes its own, to be deleted afterward
     process, Suspend Process). *See:* after 10 minutes with no new text the run is stopped with "No new text for 10
     minutes, so the run was stopped.", a "link needs you" notification, the audio kept, and the next link goes ahead;
     **Retry** works.
-14. **A deleted video re-shared** (study library). Ask a session to delete a note (see the folder's `how-to.md`), then
-    paste its link again. *See:* "You deleted this on <date>" with **File it anyway**; filing it again takes it off the
-    deleted list. In a plain folder, deleting the file lets the same link be filed again.
+14. **A deleted video re-shared** (study library). Open a note with **Read**, choose **Delete…** and confirm, then paste
+    its link again. *See:* "You deleted this on <date>" with **Bring back my note** beside **File it anyway**; filing it
+    again takes it off the deleted list. In a plain folder, **Delete…** sends the note to the Recycle Bin, and the same
+    link can be filed again.
 15. **Close mid-run.** Quit while a link runs. *See:* the question "keep going in the tray" or quit now; after
     **Quit now**, no `python.exe`, `ffmpeg.exe` or `yt-dlp.exe` is left running; reopening carries on the link once.
 

@@ -1,9 +1,9 @@
 """The deleted list: ``deleted.json`` at the top of the transcripts repo.
 
-A note is deleted from the app (the Read panel's Delete, which adds its video here with ``add_entry``) or by a session
-(Claude, on request); the tool then refuses to file that video again unless it is told ``again``, and takes the video off
-the list when it is filed anyway (or when the note is brought back). The file is outside
-input written by someone else, so it is read defensively: only a regular file that really is in the repo (never a link
+A note is deleted from the app (the Read panel's Delete, or Finish deleting on the notice for a note deleted by hand, which
+add its video here with ``add_entry``) or by a session on request; the tool then refuses to file that video again unless
+it is told ``again``, and takes the video off the list when it is filed anyway (or when the note is brought back). The file
+is outside input written by someone else, so it is read defensively: only a regular file that really is in the repo (never a link
 or junction, and never through one), at most ``MAX_BYTES`` long, and only the one shape below. Anything else is a
 *problem*: no entries, and the tool says so instead of refusing videos from a list it cannot trust.
 

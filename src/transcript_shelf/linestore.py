@@ -455,6 +455,13 @@ class LineStore:
     def filed_since(self, at: float) -> int:
         return self._conn().execute("SELECT count(*) FROM filed WHERE filed_at >= ?", (at,)).fetchone()[0]
 
+    def filed_rels(self, folder: str | None = None) -> set[str]:
+        """The path of every note the app filed in this transcripts folder (``folder`` is its ``line.folder_key``; a row from
+        before the folder was recorded counts as this one), whatever day it was filed. The hand-change scan knows a note the
+        app filed by this, even after its outbox row is gone."""
+        rows = self._conn().execute("SELECT rel FROM filed WHERE folder = ? OR folder IS NULL", (folder,)).fetchall()
+        return {rel for (rel,) in rows}
+
     def filed_remove(self, rel: str, folder: str | None = None) -> list[FiledNote]:
         """Take the filed row of a note that was deleted off the board: the rows for ``rel`` filed in this transcripts folder
         (``folder`` is its ``line.folder_key``; a row from before the folder was recorded counts as this one). Rows for the

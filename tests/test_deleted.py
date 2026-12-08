@@ -15,11 +15,15 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from test_captions_store import make_file_link
+from test_commit import Spy
+from test_delete import FailOn, add_tag, committed_paths, ended, file_it, in_thread, state, subjects
+from test_repo import make_dir_link
 
-from transcript_shelf import commit, deleted, worker
-from transcript_shelf.commit import HandChanges, flush_outbox, hand_changes
+from transcript_shelf import commit, deleted, notices, worker
+from transcript_shelf.commit import DeleteResult, HandChanges, flush_outbox, hand_changes
 from transcript_shelf.deleted import Deleted, DeletedList, find_deleted, read_deleted, take_off
-from transcript_shelf.line import FiledNote
+from transcript_shelf.line import FiledNote, folder_key
 from transcript_shelf.linestore import LineStore
 from transcript_shelf.proc import Result, run
 from transcript_shelf.progress import ProgressBox, Reply, finished_reporter
@@ -781,8 +785,8 @@ def test_hand_deleted_note_notice_and_never_committed(ctx, line, repo, seen, mon
     finish = run_worker(ctx)
     wait_for(lambda: line.snapshot().done == 1 and line.outbox_pending() == [])
     finish()
-    assert seen.hand[0] == HandChanges((NOTE,), (), None)  # at start
-    assert seen.hand[-1] == HandChanges((NOTE,), (), None)  # and after the batch
+    assert seen.hand[0] == HandChanges(deleted=((NOTE, "A talk"),))  # at start
+    assert seen.hand[-1] == HandChanges(deleted=((NOTE, "A talk"),))  # and after the batch
     assert len(seen.hand) >= 2
     assert git(repo, "status", "--porcelain", "--", NOTE).stdout == f" D {NOTE}\n"  # still not staged, not committed
     assert NOTE not in committed_in_head(repo) and git(repo, "rev-parse", "HEAD~1").stdout == head
@@ -796,7 +800,7 @@ def test_hand_changed_note_left_for_you(ctx, line, repo, seen):
     finish = run_worker(ctx)
     changes = seen_last(seen)
     finish()
-    assert changes == HandChanges((), ((NOTE, "n8n error handling in 10 minutes"),), None)
+    assert changes == HandChanges(edited=((NOTE, "n8n error handling in 10 minutes"),))
     assert git(repo, "rev-parse", "HEAD").stdout == head and git(repo, "diff", "--cached", "--name-only").stdout == ""
     assert path.read_text(encoding="utf-8").endswith("fixed by hand\n")  # the tool never restores it
     assert seen.said == []
@@ -807,12 +811,15 @@ def test_a_note_changed_before_its_batch_is_left_for_you_not_said(ctx, line, rep
     path.parent.mkdir()
     path.write_text('---\ntitle: "A talk"\n---\nas filed\n', encoding="utf-8")
     line.outbox_add(NOTE, sha_of(path))
+    line.add(LINK, "")  # the filing that wrote it left its row on the board's list
+    line.done(line.next().id, FiledNote(NOTE, "A talk", "youtube", (), time.time(), folder_key(repo)))
     path.write_text('---\ntitle: "A talk"\n---\nas a session edited it\n', encoding="utf-8")
     finish = run_worker(ctx)
     wait_for(lambda: line.outbox_pending() == [])
     changes = seen_last(seen)
     finish()
-    assert changes.changed == ((NOTE, "A talk"),)
+    assert changes.edited == ((NOTE, "A talk"),)  # the tool filed it (its outbox row said so): edited, not "added by hand"
+    assert changes.added == ()
     assert seen.said == []  # no second message: the notice carries it
     assert git(repo, "log", "--format=%s").stdout.split("\n")[0] == "first"  # nothing committed
 
@@ -835,7 +842,7 @@ def test_a_note_still_waiting_in_the_outbox_with_its_hash_is_not_a_change(ctx, l
     wait_for(lambda: bool(seen.hand))
     finish()
     assert line.outbox_pending() == [(NOTE, sha_of(path))]
-    assert all(changes == HandChanges((), (), None) for changes in seen.hand)
+    assert all(changes == HandChanges() for changes in seen.hand)
 
 
 def test_the_window_asking_for_the_backup_looks_again_too(ctx, line, repo, seen):
@@ -844,7 +851,7 @@ def test_the_window_asking_for_the_backup_looks_again_too(ctx, line, repo, seen)
     finish = run_worker(replace(ctx, wants_backup=lambda: next(asks, False)))
     wait_for(lambda: bool(seen.hand))
     path.unlink()  # deleted by hand after the first look
-    wait_for(lambda: seen.hand[-1].deleted == (NOTE,))  # the ask made the next look
+    wait_for(lambda: seen.hand[-1].deleted == ((NOTE, "A talk"),))  # the ask made the next look
     finish()
 
 
@@ -854,17 +861,17 @@ def test_notices_clear_after_session_commit(ctx, line, repo, seen):
     path.unlink()
     other.write_text('---\ntitle: "Another"\n---\nchanged\n', encoding="utf-8")
     worker._scan_hand_changes(ctx)
-    assert seen.hand[-1] == HandChanges((NOTE,), ((OTHER_NOTE, "Another"),), None)
+    assert seen.hand[-1] == HandChanges(deleted=((NOTE, "A talk"),), edited=((OTHER_NOTE, "Another"),))
     commit_all(repo, "a session saves both")  # "finish deleting it" and "save it"
     worker._scan_hand_changes(ctx)
-    assert seen.hand[-1] == HandChanges((), (), None)
+    assert seen.hand[-1] == HandChanges()
 
 
 def test_a_session_that_only_staged_its_work_is_not_a_notice(repo):
     path = file_committed_note(repo)
     path.unlink()
     git(repo, "add", "-A")  # staged deletion: the session is mid-way
-    assert hand_changes(repo, run) == HandChanges((), (), None)
+    assert hand_changes(repo, run) == HandChanges()
 
 
 def test_a_new_note_a_session_staged_is_not_a_notice(repo):
@@ -872,7 +879,7 @@ def test_a_new_note_a_session_staged_is_not_a_notice(repo):
     path.parent.mkdir()
     path.write_text("x\n", encoding="utf-8")
     git(repo, "add", "--", NOTE)
-    assert hand_changes(repo, run) == HandChanges((), (), None)
+    assert hand_changes(repo, run) == HandChanges()
 
 
 # -- hand_changes on its own ------------------------------------------------------------------------------------
@@ -893,15 +900,16 @@ def test_hand_changes_finds_the_deleted_and_the_changed_and_nothing_else(repo):
     write_list(repo, [])
     (repo / "notes" / "2026-11-02-elsewhere.md").write_text("changed\n", encoding="utf-8")
     found = hand_changes(repo, run)
-    assert found == HandChanges(("youtube/2026-11-02-gone-1.md",), (("tiktok/2026-11-02-edit-2.md", "Edited"),), None)
+    assert found == HandChanges(deleted=(("youtube/2026-11-02-gone-1.md", "Gone"),),
+                                edited=(("tiktok/2026-11-02-edit-2.md", "Edited"),))
     assert steady.read_text(encoding="utf-8").endswith("x\n")
 
 
 def test_hand_changes_counts_what_it_found_and_is_empty_on_a_clean_repo(repo):
     file_committed_note(repo)
-    assert hand_changes(repo, run) == HandChanges((), (), None)
+    assert hand_changes(repo, run) == HandChanges()
     (repo / NOTE).unlink()
-    assert hand_changes(repo, run).deleted == (NOTE,)  # the check fires on a change, not only on none
+    assert hand_changes(repo, run).deleted == ((NOTE, "A talk"),)  # the check fires on a change, not only on none
 
 
 def test_hand_changes_sorts_and_reads_the_title_or_falls_back_to_the_file_name(repo):
@@ -910,39 +918,42 @@ def test_hand_changes_sorts_and_reads_the_title_or_falls_back_to_the_file_name(r
     for name in ("b-2", "a-1"):
         path = repo / f"youtube/2026-11-02-{name}.md"
         path.write_text(path.read_text(encoding="utf-8") + "more\n", encoding="utf-8")
-    assert hand_changes(repo, run).changed == (("youtube/2026-11-02-a-1.md", "2026-11-02-a-1.md"),
-                                               ("youtube/2026-11-02-b-2.md", 'With "quotes" inside'))
+    assert hand_changes(repo, run).edited == (("youtube/2026-11-02-a-1.md", "2026-11-02-a-1.md"),
+                                              ("youtube/2026-11-02-b-2.md", 'With "quotes" inside'))
 
 
 def test_a_long_title_is_cut_and_markup_stays_plain_text(repo):
     rel = "youtube/2026-11-02-a-1.md"
     path = file_committed_note(repo, rel, "---\ntitle: \"<b>x</b> " + "long " * 100 + "\"\n---\nx\n")
     path.write_text(path.read_text(encoding="utf-8") + "more\n", encoding="utf-8")
-    (_, title), = hand_changes(repo, run).changed
+    (_, title), = hand_changes(repo, run).edited
     assert title.startswith("<b>x</b> long") and len(title) <= 121 and title.endswith("…")
+    path.unlink()  # the same for a deleted note's title, read from the history
+    (_, gone_title), = hand_changes(repo, run).deleted
+    assert gone_title.startswith("<b>x</b> long") and len(gone_title) <= 121 and gone_title.endswith("…")
 
 
 def test_paths_with_spaces_and_unicode_are_found(repo):
     rel = "other/2026-11-02-café vidéo-1.md"
     path = file_committed_note(repo, rel, '---\ntitle: "Café"\n---\nx\n')
     path.unlink()
-    assert hand_changes(repo, run).deleted == (rel,)
+    assert hand_changes(repo, run).deleted == ((rel, "Café"),)
 
 
 def test_a_changed_note_waiting_in_the_outbox_is_changed_only_when_its_hash_differs(repo):
     path = file_committed_note(repo)
     path.write_text("edited\n", encoding="utf-8")
     pending = [(NOTE, sha_of(path))]
-    assert hand_changes(repo, run, pending) == HandChanges((), (), None)  # the tool filed exactly these bytes
-    assert hand_changes(repo, run, [(NOTE, "0" * 64)]).changed == ((NOTE, NOTE.split("/")[1]),)
-    assert hand_changes(repo, run, [(OTHER_NOTE, sha_of(path))]).changed  # another note's row does not count
+    assert hand_changes(repo, run, pending) == HandChanges()  # the tool filed exactly these bytes
+    assert hand_changes(repo, run, [(NOTE, "0" * 64)]).edited == ((NOTE, NOTE.split("/")[1]),)
+    assert hand_changes(repo, run, [(OTHER_NOTE, sha_of(path))]).edited  # another note's row does not count
 
 
 def test_a_git_status_that_fails_changes_nothing_shown(repo):
     def failing(cmd, **kwargs):
         return Result(128, "", "fatal: not a git repository")
     found = hand_changes(repo, failing)
-    assert found.deleted == () and found.changed == () and found.problem
+    assert found.deleted == () and found.edited == () and found.added == () and found.renamed == () and found.problem
 
 
 def test_a_git_that_cannot_be_run_is_a_problem_not_a_crash(repo):
@@ -964,6 +975,15 @@ def test_hand_changes_asks_git_with_an_argument_list_and_never_stages_or_commits
     hand_changes(repo, spy)
     assert len(calls) == 1 and calls[0][:3] == ["git", "-C", str(repo)] and "status" in calls[0]
     assert "-z" in calls[0] and not any(word in calls[0] for word in ("add", "commit", "checkout", "restore", "stash"))
+    # with changes to look at it also reads the history (titles, renames), and still only reads
+    file_committed_note(repo).unlink()
+    (repo / OTHER_NOTE).parent.mkdir(exist_ok=True)
+    (repo / OTHER_NOTE).write_text("---\ntitle: \"New\"\n---\nx\n", encoding="utf-8")
+    calls.clear()
+    assert hand_changes(repo, spy).deleted
+    assert len(calls) > 1
+    writes = ("add", "commit", "checkout", "restore", "stash", "rm", "reset", "update-index", "mv")
+    assert not any(word in call for call in calls for word in writes)
 
 
 def test_the_worker_scan_never_stops_the_worker(ctx, line, repo, seen, monkeypatch):
@@ -985,3 +1005,566 @@ def test_deleted_json_titles_are_plain_in_the_reply(ctx, line, repo):
     line.add(LINK, "")
     work_one(ctx, finished_reporter(box, today=lambda: TODAY))
     assert '<img src="' in box.take_replies()[0].text  # kept as the characters: the window shows it as plain text
+
+
+# -- Task 3: finish deleting, bring it back and save my edit, from the notices, with no Claude ---------------------------------
+# The words are the approved design's own, written out in full: a change to them is a failing test.
+
+DAY = date(2026, 12, 8)
+FINISH_CHANGED = "Not finished: the folder changed while the notice was showing. Look at the notices again."
+FINISH_SAVE = ("Not finished: the library's history couldn't be saved, so everything was put back as it was. Try again in a "
+               "moment.")
+FINISH_LIST = "Not finished: the deleted list (deleted.json) can't be read. Fix that first (see the notice above)."
+SAVE_CHANGED = "Not saved: the folder changed while the notice was showing. Look at the notices again."
+SAVE_FAILED = ("Not saved: the library's history couldn't be saved, so everything was put back as it was. Try again in a "
+               "moment.")
+BACK_CHANGED = "Not brought back: the folder changed while the notice was showing. Look at the notices again."
+STATE_WORDS = ("{verb}: the library is in the middle of a merge, or not on its main branch. Finish that first, then try "
+               "again.")
+NO_SAVED_LIST = "No saved copy of the deleted list was found in the library's history."
+
+
+def three_notes(repo) -> list[str]:
+    return [file_it(repo, video_id=f"n{n}", title=f"Note number {n}") for n in (1, 2, 3)]
+
+
+def deleted_rels(repo) -> tuple[str, ...]:
+    return tuple(rel for rel, _ in hand_changes(repo, run).deleted)
+
+
+def finish(repo, home, rels, **kwargs) -> DeleteResult:
+    return commit.finish_hand_delete(repo, rels, home=home, today=lambda: DAY, **kwargs)
+
+
+def restore(repo, home, rels, **kwargs) -> DeleteResult:
+    return commit.restore_hand_deleted(repo, rels, home=home, **kwargs)
+
+
+def commits(repo) -> int:
+    return int(git(repo, "rev-list", "--count", "HEAD").stdout)
+
+
+def test_finish_deleting_commits_the_deletions_and_their_entries_in_one_commit(repo, home):
+    first, second, third = three_notes(repo)
+    dropped = file_it(repo, video_id="file-abc123", title="From a dropped file")  # a note made from a video file
+    for rel in (first, second, dropped):
+        (repo / rel).unlink()
+    before = commits(repo)
+    result = finish(repo, home, deleted_rels(repo))
+    assert result == DeleteResult(True, "Finished deleting 3 notes.")
+    assert commits(repo) == before + 1 and subjects(repo, 1) == ["transcripts: delete"]  # the same shape as Task 1's
+    assert committed_paths(repo) == sorted([first, second, dropped, "deleted.json"])  # exactly these, and the list
+    for video_id, title in (("n1", "Note number 1"), ("n2", "Note number 2")):  # platform, id and title from the history
+        entry = find_deleted(repo, "youtube", video_id)
+        assert entry is not None and entry.title == title and entry.deleted_on == DAY
+    assert [entry.video_id for entry in read_deleted(repo).entries] == ["n1", "n2"]  # a dropped file's note: no entry
+    assert git(repo, "show", f"HEAD^:{first}").stdout.startswith("---")  # still in the history
+    assert (repo / third).is_file() and git(repo, "status", "--porcelain").stdout == ""
+
+
+def test_finish_deleting_one_note_says_its_title(repo, home):
+    (rel,) = three_notes(repo)[:1]
+    (repo / rel).unlink()
+    assert finish(repo, home, (rel,)) == DeleteResult(True, "Finished deleting: Note number 1.")
+    assert finish(repo, home, ()) == DeleteResult(False, FINISH_CHANGED)  # nothing named: nothing done
+
+
+def test_finish_deleting_acts_only_on_the_paths_the_notice_showed(repo, home):
+    first, second, third = three_notes(repo)
+    (repo / first).unlink()
+    (repo / second).unlink()
+    shown = deleted_rels(repo)  # what the notice carries
+    (repo / third).unlink()  # deleted after the notice was shown
+    assert finish(repo, home, shown).ok
+    assert committed_paths(repo) == sorted([first, second, "deleted.json"])
+    assert deleted_rels(repo) == (third,)  # left for the next notice
+    assert find_deleted(repo, "youtube", "n3") is None
+    # the folder changed between showing and click: a note the notice named is back (put back by hand), so it is refused
+    git(repo, "checkout", "--", third)
+    other = file_it(repo, video_id="n4", title="Note number 4")
+    (repo / other).unlink()
+    asked = deleted_rels(repo)
+    assert asked == (other,)
+    (repo / other).write_text("a note put back by hand\n", encoding="utf-8")
+    before = state(repo)
+    assert finish(repo, home, asked) == DeleteResult(False, FINISH_CHANGED)
+    assert state(repo) == before  # nothing was changed, nothing staged
+
+
+def test_finish_deleting_refuses_a_path_that_is_not_a_note_path_and_never_reaches_git(repo, home, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "2026-12-08-x.md").write_bytes(b"outside")
+    make_dir_link(repo / "youtube", outside)  # a platform folder that is a junction to somewhere else
+    spy = Spy()
+    for rels in (("youtube/2026-12-08-x.md",), ("../outside/2026-12-08-x.md",), ("README.md",), ("youtube/a.md", "youtube/a.md"),
+                 ("youtube/a/b.md",)):
+        assert finish(repo, home, rels, git=spy) == DeleteResult(False, FINISH_CHANGED)
+        assert commit.save_hand_edit(repo, rels, home=home, git=spy) == DeleteResult(False, SAVE_CHANGED)
+        assert commit.restore_hand_deleted(repo, rels, home=home, git=spy) == DeleteResult(False, BACK_CHANGED)
+    assert spy.calls == [] and (outside / "2026-12-08-x.md").read_bytes() == b"outside"
+    os.rmdir(repo / "youtube")  # the junction itself, never what it points to
+
+
+def test_a_renamed_note_is_not_put_on_the_deleted_list(repo, home):
+    rel = file_it(repo, video_id="m5", title="Market structure basics")
+    new = "youtube/market-notes.md"  # Obsidian renames to whatever the person types: no date, no id in the name
+    (repo / rel).rename(repo / new)
+    found = hand_changes(repo, run)
+    assert found == HandChanges(renamed=((rel, new, "Market structure basics"),))  # not deleted, not added
+    assert finish(repo, home, (rel,)) == DeleteResult(False, FINISH_CHANGED)  # "Finish deleting" is never offered for it
+    assert not (repo / "deleted.json").exists() and find_deleted(repo, "youtube", "m5") is None
+    result = commit.save_hand_edit(repo, (new,), gone=(rel,), home=home)  # "Save the new name"
+    assert result == DeleteResult(True, "Saved the new name.")
+    assert git(repo, "show", "--name-only", "--no-renames", "--format=", "HEAD").stdout.split() == sorted([rel, new])
+    assert subjects(repo, 1) == ["transcripts: rename a note"]
+    assert git(repo, "diff-tree", "-M", "--name-status", "--no-commit-id", "-r", "HEAD").stdout.startswith("R")
+    assert find_deleted(repo, "youtube", "m5") is None and hand_changes(repo, run) == HandChanges()
+    # the check fires on the other side: with no matching id the same disappearance is a delete and an added note
+    other = file_it(repo, video_id="m6", title="Another one")
+    (repo / other).unlink()
+    (repo / "youtube" / "my-own-notes.md").write_text("---\ntitle: \"Mine\"\n---\nx\n", encoding="utf-8")
+    found = hand_changes(repo, run)
+    assert found.deleted == ((other, "Another one"),) and found.renamed == ()
+    assert found.added == (("youtube/my-own-notes.md", "my-own-notes.md"),)
+
+
+def test_a_rename_is_matched_by_front_matter_never_by_the_file_name(repo):
+    rel = file_it(repo, video_id="m5", title="Market structure basics")
+    other = file_it(repo, video_id="m7", title="Not the same video")
+    other_bytes = (repo / other).read_bytes()
+    (repo / rel).unlink()
+    (repo / other).unlink()
+    # a new note whose name holds the first video's id but whose front matter is the second video's: it is the second one's
+    # rename, and the first is still just deleted
+    (repo / "youtube" / "note-about-m5.md").write_bytes(other_bytes)
+    found = hand_changes(repo, run)
+    assert found.renamed == ((other, "youtube/note-about-m5.md", "Not the same video"),)
+    assert found.deleted == ((rel, "Market structure basics"),) and found.added == ()
+
+
+def test_a_note_the_app_filed_is_never_called_added_by_hand(repo):
+    mine = file_it(repo, committed=False, video_id="f1", title="Filed by the app")
+    by_hand = file_it(repo, committed=False, video_id="h1", title="Made by hand")
+    by_hand_name = by_hand.partition("/")[2]
+    found = hand_changes(repo, run, filed={mine})  # the line's filed rows know the first one
+    assert found.edited == ((mine, "Filed by the app"),) and found.added == ((by_hand, by_hand_name),)
+    nothing_known = hand_changes(repo, run)  # the check fires: with no filed rows both are "added"
+    assert sorted(rel for rel, _ in nothing_known.added) == sorted([mine, by_hand]) and nothing_known.edited == ()
+    exact = hand_changes(repo, run, [(mine, sha_of(repo / mine))], {mine})  # still waiting, as filed: nothing to say
+    assert exact.edited == () and exact.added == ((by_hand, by_hand_name),)
+
+
+def test_the_buttons_act_on_the_five_named_notes_and_the_rest_come_next(repo, home):
+    rels = [file_it(repo, video_id=f"p{n}", title=f"Pending note {n}") for n in range(8)]
+    for rel in rels:
+        (repo / rel).unlink()
+    found = hand_changes(repo, run)
+    assert len(found.deleted) == 8
+    notice = notices.hand_deleted_notice(found.deleted)
+    assert len(notice.paths) == 5 and "8 notes were deleted outside the app" in notice.text
+    assert "3 more after these." in notice.text and notice.paths == tuple(rel for rel, _ in found.deleted[:5])
+    assert finish(repo, home, notice.paths).ok
+    assert committed_paths(repo) == sorted([*notice.paths, "deleted.json"])  # the five and the list, nothing else
+    after = hand_changes(repo, run)
+    assert len(after.deleted) == 3 and not set(notice.paths) & {rel for rel, _ in after.deleted}
+    following = notices.hand_deleted_notice(after.deleted)  # the rest come in the next notice
+    assert len(following.paths) == 3 and "more after these" not in following.text
+    assert restore(repo, home, following.paths).ok and deleted_rels(repo) == ()  # and Bring them back acts on its own three
+
+
+def test_bring_it_back_restores_the_note_from_the_last_commit_and_clears_the_notice(repo, home):
+    rel = file_it(repo, video_id="v9", title="Filed twice")
+    first = (repo / rel).read_bytes()
+    assert commit.delete_note(repo, rel, home=home, today=lambda: DAY).ok  # deleted from the app, earlier in the history
+    second = file_it(repo, video_id="v9", title="Filed twice", text=first.decode("utf-8").replace('"knots"', '"knots", "again"'))
+    as_head_has_it = (repo / second).read_bytes()
+    assert as_head_has_it != first and b'"again"' in as_head_has_it
+    listed = (repo / "deleted.json").read_bytes()
+    (repo / rel).unlink()
+    head = git(repo, "rev-parse", "HEAD").stdout
+    result = restore(repo, home, deleted_rels(repo))
+    assert result == DeleteResult(True, "Brought back: Filed twice.")
+    assert (repo / rel).read_bytes() == as_head_has_it  # as HEAD had it, not the older version
+    assert git(repo, "rev-parse", "HEAD").stdout == head and (repo / "deleted.json").read_bytes() == listed  # nothing committed
+    assert git(repo, "status", "--porcelain").stdout == "" and hand_changes(repo, run) == HandChanges()  # the notice clears
+    # a file already at that place is never overwritten
+    (repo / rel).write_text("put back by hand already\n", encoding="utf-8")
+    assert restore(repo, home, (rel,)) == DeleteResult(False, "Not brought back: a note is already at that place in your "
+                                                             "folder.")
+    assert (repo / rel).read_text(encoding="utf-8") == "put back by hand already\n"
+
+
+def test_bring_it_back_acts_only_on_the_notice_s_paths_and_all_or_nothing(repo, home):
+    first, second, third = three_notes(repo)
+    for rel in (first, second, third):
+        (repo / rel).unlink()
+    shown = (first, second)
+    assert restore(repo, home, shown).ok
+    assert (repo / first).is_file() and (repo / second).is_file() and not (repo / third).exists()  # the third waits
+    # one of the paths is no longer deleted by hand (a session staged its deletion meanwhile): none of them is touched
+    (repo / first).unlink()
+    (repo / second).unlink()
+    git(repo, "rm", "-q", "--cached", "--", first)
+    before = state(repo)
+    assert restore(repo, home, (first, second)) == DeleteResult(False, BACK_CHANGED)
+    assert state(repo) == before and not (repo / second).exists() and not (repo / first).exists()
+
+
+def test_save_my_edit_commits_only_those_notes_and_never_by_itself(repo, home):
+    mine, theirs, _steady = three_notes(repo)
+    add_tag(repo / mine, "mine")
+    add_tag(repo / theirs, "theirs")
+    new = file_it(repo, committed=False, video_id="n9", title="Made in Obsidian")
+    head = git(repo, "rev-parse", "HEAD").stdout
+    found = hand_changes(repo, run)  # looking, however often, commits nothing
+    hand_changes(repo, run)
+    assert git(repo, "rev-parse", "HEAD").stdout == head and git(repo, "diff", "--cached", "--name-only").stdout == ""
+    assert [rel for rel, _ in found.edited] == sorted([mine, theirs]) and [rel for rel, _ in found.added] == [new]
+    result = commit.save_hand_edit(repo, (mine,), home=home)
+    assert result == DeleteResult(True, "Saved your edit.")
+    assert committed_paths(repo) == [mine] and subjects(repo, 1) == ["transcripts: save an edit"]
+    assert "theirs" in (repo / theirs).read_text(encoding="utf-8")
+    assert [rel for rel, _ in hand_changes(repo, run).edited] == [theirs]  # another hand-changed note: left out
+    result = commit.save_hand_edit(repo, (new,), home=home)  # a new note is added first
+    assert result == DeleteResult(True, "Saved the new note.")
+    assert committed_paths(repo) == [new] and subjects(repo, 1) == ["transcripts: save a note"]
+    assert [rel for rel, _ in hand_changes(repo, run).edited] == [theirs] and hand_changes(repo, run).added == ()
+    both = commit.save_hand_edit(repo, (theirs,), home=home)
+    assert both == DeleteResult(True, "Saved your edit.") and hand_changes(repo, run) == HandChanges()
+
+
+def test_save_my_edits_says_so_in_the_plural_and_refuses_a_note_that_changed_back(repo, home):
+    first, second, _ = three_notes(repo)
+    add_tag(repo / first, "one")
+    add_tag(repo / second, "two")
+    assert commit.save_hand_edit(repo, (first, second), home=home) == DeleteResult(True, "Saved your edits.")
+    assert committed_paths(repo) == sorted([first, second])
+    # a note that is no longer changed (saved or put back since the notice was shown) is not "saved" again
+    assert commit.save_hand_edit(repo, (first,), home=home) == DeleteResult(False, SAVE_CHANGED)
+    # a note too big to be a note is never put into the history (or sent to the backup)
+    big = file_it(repo, committed=False, video_id="big1", title="Huge", text="---\ntitle: \"Huge\"\n---\n" + "x" * 8_400_000)
+    assert commit.save_hand_edit(repo, (big,), home=home) == DeleteResult(
+        False, f"Not saved: {big.partition('/')[2]} is too big to be a note, so nothing was saved.")
+    assert (repo / big).is_file() and git(repo, "ls-files", "--", big).stdout == ""
+
+
+def test_a_failed_hand_commit_puts_everything_back(repo, home):
+    gone, edited, staged_elsewhere = three_notes(repo)
+    new = file_it(repo, committed=False, video_id="n8", title="By hand")
+    # another note staged beforehand, then changed again in the folder: its staged bytes are not the folder's
+    staged_text = (repo / staged_elsewhere).read_text(encoding="utf-8") + "\nstaged line\n"
+    (repo / staged_elsewhere).write_text(staged_text, encoding="utf-8", newline="")
+    git(repo, "add", "--", staged_elsewhere)
+    (repo / staged_elsewhere).write_text(staged_text + "\nfolder line\n", encoding="utf-8", newline="")
+    (repo / gone).unlink()
+    add_tag(repo / edited, "mine")
+    before = state(repo)
+    assert before["index"] and before["status"]
+    failing = FailOn("commit")
+    assert finish(repo, home, (gone,), git=failing) == DeleteResult(False, FINISH_SAVE)
+    assert any("commit" in cmd for cmd in failing.calls)  # the failure was reached after the first change
+    assert state(repo) == before  # folder, index, status, commit and deleted.json: as they were
+    assert commit.save_hand_edit(repo, (edited,), home=home, git=failing) == DeleteResult(False, SAVE_FAILED)
+    assert state(repo) == before
+    assert commit.save_hand_edit(repo, (new,), home=home, git=failing) == DeleteResult(False, SAVE_FAILED)
+    assert state(repo) == before and git(repo, "ls-files", "--", new).stdout == ""  # the new note is not left staged
+    staged = git(repo, "show", f":{staged_elsewhere}").stdout
+    assert "staged line" in staged and "folder line" not in staged  # the other note kept its staged bytes
+    assert finish(repo, home, (gone,)).ok and commit.save_hand_edit(repo, (edited, new), home=home).ok  # a later try works
+
+
+def test_a_failed_save_of_a_renamed_note_puts_the_old_name_back_in_the_index(repo, home):
+    rel = file_it(repo, video_id="m5", title="Market structure basics")
+    (repo / rel).rename(repo / "youtube" / "market-notes.md")
+    before = state(repo)
+    assert commit.save_hand_edit(repo, ("youtube/market-notes.md",), gone=(rel,), home=home,
+                                 git=FailOn("commit")) == DeleteResult(False, SAVE_FAILED)
+    assert state(repo) == before
+
+
+def test_hand_commits_off_main_or_mid_merge_are_refused_in_plain_words(repo, home):
+    gone, edited, _ = three_notes(repo)
+    (repo / gone).unlink()
+    add_tag(repo / edited, "mine")
+    git(repo, "checkout", "-q", "-b", "scratch")
+    before = state(repo)
+    spy = Spy()
+    assert finish(repo, home, (gone,), git=spy) == DeleteResult(False, STATE_WORDS.format(verb="Not finished"))
+    assert commit.save_hand_edit(repo, (edited,), home=home, git=spy) == DeleteResult(
+        False, STATE_WORDS.format(verb="Not saved"))
+    assert not any("rm" in cmd or "commit" in cmd or "add" in cmd for cmd, _ in spy.calls)
+    assert state(repo) == before
+    git(repo, "checkout", "-q", "main")
+    (repo / ".git" / "MERGE_HEAD").write_text(git(repo, "rev-parse", "HEAD").stdout, encoding="utf-8")  # a merge begun
+    assert finish(repo, home, (gone,)) == DeleteResult(False, STATE_WORDS.format(verb="Not finished"))
+    assert commit.save_hand_edit(repo, (edited,), home=home) == DeleteResult(False, STATE_WORDS.format(verb="Not saved"))
+    (repo / ".git" / "MERGE_HEAD").unlink()
+    assert finish(repo, home, (gone,)).ok
+
+
+def test_finish_deleting_never_rewrites_a_deleted_list_it_cannot_read(repo, home):
+    gone, _, _ = three_notes(repo)
+    (repo / gone).unlink()
+    (repo / "deleted.json").write_text("{ not json", encoding="utf-8")
+    before = state(repo)
+    assert finish(repo, home, (gone,)) == DeleteResult(False, FINISH_LIST)
+    assert state(repo) == before and (repo / "deleted.json").read_text(encoding="utf-8") == "{ not json"
+
+
+def test_the_hand_commits_wait_for_the_one_git_lock(repo, home):
+    gone, edited, _ = three_notes(repo)
+    (repo / gone).unlink()
+    add_tag(repo / edited, "mine")
+    with commit.git_lock():  # a push (or the worker's batch) holds it
+        deleting = in_thread(finish, repo, home, (gone,))
+        saving = in_thread(commit.save_hand_edit, repo, (edited,), home=home)
+        time.sleep(0.4)
+        assert deleting.thread.is_alive() and saving.thread.is_alive()
+        assert git(repo, "status", "--porcelain").stdout.count("\n") == 2  # nothing yet: both wait
+    assert ended(deleting).ok and ended(saving).ok
+    assert hand_changes(repo, run) == HandChanges()
+
+
+def test_a_deleted_notes_outbox_row_and_the_lists_go_with_a_finished_delete(repo, home, line):
+    gone, _, _ = three_notes(repo)
+    (repo / gone).unlink()
+    write_list(repo, [])
+    line.outbox_add("deleted.json", sha_of(repo / "deleted.json"))
+    assert finish(repo, home, (gone,), store=line).ok
+    assert line.outbox_pending() == [] and "deleted.json" in committed_paths(repo)
+
+
+# -- the deleted list that cannot be read: Bring back the last saved copy -------------------------------------------------------
+
+
+def test_bring_back_the_last_saved_list_restores_it_under_the_state_check(repo, home):
+    write_list(repo, [ENTRY])
+    commit_all(repo, "a list")
+    saved = (repo / "deleted.json").read_bytes()
+    (repo / "deleted.json").write_text("{ not json", encoding="utf-8")
+    assert read_deleted(repo).problem is not None
+    head = git(repo, "rev-parse", "HEAD").stdout
+    git(repo, "checkout", "-q", "-b", "scratch")
+    assert commit.restore_deleted_list(repo, home=home) == DeleteResult(False, STATE_WORDS.format(verb="Not brought back"))
+    assert (repo / "deleted.json").read_text(encoding="utf-8") == "{ not json"  # refused, untouched
+    git(repo, "checkout", "-q", "main")
+    result = commit.restore_deleted_list(repo, home=home)
+    assert result == DeleteResult(True, "Brought back the last saved copy of the deleted list.")
+    assert (repo / "deleted.json").read_bytes() == saved and read_deleted(repo).problem is None
+    assert git(repo, "rev-parse", "HEAD").stdout == head and git(repo, "status", "--porcelain").stdout == ""
+
+
+def test_bring_back_the_last_saved_list_refuses_a_link_and_says_when_none(repo, home, tmp_path):
+    # nothing in the history: the design's words, and the broken file is left alone
+    (repo / "deleted.json").write_text("{ not json", encoding="utf-8")
+    assert commit.restore_deleted_list(repo, home=home) == DeleteResult(False, NO_SAVED_LIST)
+    assert (repo / "deleted.json").read_text(encoding="utf-8") == "{ not json"
+    write_list(repo, [ENTRY])
+    commit_all(repo, "a list")
+    (repo / "deleted.json").unlink()
+    # a link (or a stand-in for one): never written through
+    target = tmp_path / "elsewhere.json"
+    target.write_text("outside\n", encoding="utf-8")
+    with pytest.MonkeyPatch.context() as link_patch:  # (a stand-in link is a patch on what the system says about the path)
+        make_file_link(repo / "deleted.json", target, link_patch)
+        spy = Spy()
+        refused = commit.restore_deleted_list(repo, home=home, git=spy)
+        assert not refused.ok and refused.message.startswith("Not brought back: deleted.json is a link")
+        assert target.read_text(encoding="utf-8") == "outside\n" and not any("restore" in cmd for cmd, _ in spy.calls)
+        (repo / "deleted.json").unlink()
+    # a junction (a folder that stands where the file should be): refused too
+    outside = tmp_path / "outside-folder"
+    outside.mkdir()
+    (outside / "x.txt").write_bytes(b"x")
+    make_dir_link(repo / "deleted.json", outside)
+    refused = commit.restore_deleted_list(repo, home=home)
+    assert not refused.ok and "deleted.json is a link" in refused.message and (outside / "x.txt").read_bytes() == b"x"
+    os.rmdir(repo / "deleted.json")
+    # absent altogether: it comes back from the history
+    assert commit.restore_deleted_list(repo, home=home).ok and read_deleted(repo).entries
+
+
+def test_the_last_saved_copy_that_cannot_be_read_either_is_not_put_in_place(repo, home):
+    (repo / "deleted.json").write_text("{ also not json", encoding="utf-8")
+    commit_all(repo, "a broken list was saved")
+    (repo / "deleted.json").write_text("{ not json", encoding="utf-8")
+    result = commit.restore_deleted_list(repo, home=home)
+    assert not result.ok and (repo / "deleted.json").read_text(encoding="utf-8") == "{ not json"
+
+
+# -- the fix round: what the review found ------------------------------------------------------------------------------------
+
+FILED_ALREADY = "Not brought back: this video is already filed in your folder."
+
+
+def test_a_note_edited_again_after_the_notice_is_not_saved_by_it(repo, home):
+    """Finding 1: a note that changes after the notice appeared waits for the next notice (design D6)."""
+    mine, other, _ = three_notes(repo)
+    add_tag(repo / mine, "first")
+    add_tag(repo / other, "other")
+    found = hand_changes(repo, run)
+    notice = notices.hand_edited_notice(found.edited, dict(found.hashes))
+    assert len(notice.paths) == len(notice.hashes) == 2 and all(len(each) == 64 for each in notice.hashes)
+    add_tag(repo / mine, "second")  # edited again, after the notice was shown
+    before = state(repo)
+    assert commit.save_hand_edit(repo, notice.paths, hashes=notice.hashes, home=home) == DeleteResult(False, SAVE_CHANGED)
+    assert state(repo) == before  # nothing was committed or staged
+    fresh = hand_changes(repo, run)  # the next notice carries what the file holds now
+    again = notices.hand_edited_notice(fresh.edited, dict(fresh.hashes))
+    assert again.hashes != notice.hashes
+    assert commit.save_hand_edit(repo, again.paths, hashes=again.hashes, home=home) == DeleteResult(True, "Saved your edits.")
+    assert '"second"' in git(repo, "show", f"HEAD:{mine}").stdout
+
+
+def test_added_and_renamed_notices_carry_their_hashes_too(repo, home):
+    rel = file_it(repo, video_id="m5", title="Market structure basics")
+    (repo / rel).rename(repo / "youtube" / "market-notes.md")
+    new = file_it(repo, committed=False, video_id="n9", title="Made in Obsidian")
+    found = hand_changes(repo, run)
+    hashes = dict(found.hashes)
+    assert set(hashes) == {"youtube/market-notes.md", new}  # the new side of a rename, and an added note
+    renamed = notices.hand_renamed_notice(found.renamed, hashes)
+    assert renamed.hashes == (hashes["youtube/market-notes.md"],)
+    added = notices.hand_added_notice(found.added, hashes)
+    assert added.hashes == (hashes[new],)
+    (repo / "youtube" / "market-notes.md").write_text("changed after the notice\n", encoding="utf-8")
+    assert commit.save_hand_edit(repo, renamed.paths, gone=renamed.gone, hashes=renamed.hashes, home=home) == DeleteResult(
+        False, SAVE_CHANGED)
+    assert commit.save_hand_edit(repo, added.paths, hashes=added.hashes, home=home).ok
+
+
+def test_a_note_whose_video_is_filed_again_under_another_name_gets_no_entry_and_is_not_brought_back(repo, home):
+    """Finding 2: Finish deleting never lists a video whose note exists under another name; Bring it back does not restore a
+    second note for it (as Task 1's bring_back)."""
+    gone = file_it(repo, video_id="v1", title="Lost one")
+    file_it(repo, video_id="v1", title="Same video again")  # the app filed it again, committed
+    (repo / gone).unlink()
+    result = finish(repo, home, (gone,))
+    assert result.ok and committed_paths(repo) == [gone]  # the deletion only: no deleted-list entry, no list
+    assert find_deleted(repo, "youtube", "v1") is None
+    other = file_it(repo, video_id="v2", title="Lost two")
+    file_it(repo, video_id="v2", title="Same video two")
+    (repo / other).unlink()
+    before = state(repo)
+    assert restore(repo, home, (other,)) == DeleteResult(False, FILED_ALREADY)
+    assert state(repo) == before and not (repo / other).exists()
+
+
+def test_the_click_looks_at_the_folder_as_the_scan_did(repo, home, line):
+    """Finding 3: the check at the click gets the outbox rows and the filed paths the scan was given."""
+    gone = file_it(repo, video_id="v1", title="Lost one")
+    copy = (repo / gone).read_bytes()
+    (repo / gone).unlink()
+    odd = "youtube/filed-copy.md"  # the app filed it (its row is on the board), edited it before its batch: no outbox row
+    (repo / odd).write_bytes(copy)
+    assert hand_changes(repo, run, filed={odd}).deleted == ((gone, "Lost one"),)  # what the notice shows
+    assert hand_changes(repo, run).renamed  # ...which the click would call a rename, if it were not given the same
+    assert finish(repo, home, (gone,)) == DeleteResult(False, FINISH_CHANGED)  # (given nothing: the old loop)
+    assert finish(repo, home, (gone,), filed={odd}).ok
+    # the same through the outbox: a note the tool filed and has not committed, exactly as filed, is not a change at all
+    other = file_it(repo, video_id="v2", title="Lost two")
+    copy = (repo / other).read_bytes()
+    (repo / other).unlink()
+    waiting = "youtube/waiting.md"
+    (repo / waiting).write_bytes(copy)
+    line.outbox_add(waiting, sha_of(repo / waiting))
+    assert restore(repo, home, (other,)) == DeleteResult(False, BACK_CHANGED)
+    assert restore(repo, home, (other,), store=line).ok
+
+
+def test_restoring_the_list_is_refused_when_it_reads_again(repo, home):
+    """Finding 4: a list the person fixed by hand since the notice appeared is never replaced by the saved copy."""
+    write_list(repo, [ENTRY])
+    commit_all(repo, "a list")
+    (repo / "deleted.json").write_text("[]\n", encoding="utf-8")  # fixed by hand (and not committed)
+    assert read_deleted(repo).problem is None
+    assert commit.restore_deleted_list(repo, home=home) == DeleteResult(False, BACK_CHANGED)
+    assert (repo / "deleted.json").read_text(encoding="utf-8") == "[]\n"
+    (repo / "deleted.json").write_text("{ not json", encoding="utf-8")  # the check fires on the other side
+    assert commit.restore_deleted_list(repo, home=home).ok
+
+
+def test_a_note_too_big_to_save_is_left_out_of_the_lists_so_the_others_can_be_saved(repo, home):
+    """Finding 6: one oversize note must not make the first five paths unsavable for good."""
+    huge = file_it(repo, video_id="big0", title="A huge note")  # sorts first
+    others = [file_it(repo, video_id=f"e{n}", title=f"Note number {n}") for n in range(1, 6)]
+    (repo / huge).write_bytes((repo / huge).read_bytes() + b"x" * 8_400_000)
+    for rel in others:
+        add_tag(repo / rel, "mine")
+    new_huge = file_it(repo, committed=False, video_id="big1", title="A huge new note",
+                       text="---\ntitle: \"A huge new note\"\n---\n" + "x" * 8_400_000)
+    found = hand_changes(repo, run)
+    assert [rel for rel, _ in found.edited] == sorted(others)  # the big one is not offered
+    assert found.added == () and huge not in dict(found.hashes) and new_huge not in dict(found.hashes)
+    notice = notices.hand_edited_notice(found.edited, dict(found.hashes))
+    assert notice.paths == tuple(sorted(others)) and len(notice.paths) == 5
+    assert commit.save_hand_edit(repo, notice.paths, hashes=notice.hashes, home=home).ok
+    assert hand_changes(repo, run) == HandChanges()
+
+
+def test_the_words_and_the_commit_come_from_the_notices_kind(repo, home):
+    """Finding 7: a note the app filed that is "edited" is saved as an edit, never "the new note"."""
+    mine = file_it(repo, committed=False, video_id="f1", title="Filed by the app")  # untracked, the app's
+    edit = three_notes(repo)[0]
+    add_tag(repo / edit, "mine")
+    assert commit.save_hand_edit(repo, (mine,), kind="edit", home=home) == DeleteResult(True, "Saved your edit.")
+    assert subjects(repo, 1) == ["transcripts: save an edit"]
+    again = file_it(repo, committed=False, video_id="f2", title="Filed by the app too")
+    assert commit.save_hand_edit(repo, (edit, again), kind="edit", home=home) == DeleteResult(True, "Saved your edits.")
+    assert subjects(repo, 1) == ["transcripts: save an edit"]
+    two = [file_it(repo, committed=False, video_id=f"h{n}", title=f"Made by hand {n}") for n in (1, 2)]
+    assert commit.save_hand_edit(repo, tuple(two), kind="new", home=home) == DeleteResult(True, "Saved 2 new notes.")
+    assert subjects(repo, 1) == ["transcripts: save a note"]
+    rel = file_it(repo, video_id="m5", title="Market structure basics")
+    (repo / rel).rename(repo / "youtube" / "market-notes.md")
+    result = commit.save_hand_edit(repo, ("youtube/market-notes.md",), gone=(rel,), kind="rename", home=home)
+    assert result == DeleteResult(True, "Saved the new name.") and subjects(repo, 1) == ["transcripts: rename a note"]
+
+
+class FailsAfterRestoring:
+    """Real git, except that a ``restore`` really happens and is then reported as failed (a hook, a lock that came too late)."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    def __call__(self, cmd, **kwargs):
+        self.calls.append(list(cmd))
+        done = run(cmd, **kwargs)
+        return Result(1, "", "fatal: could not finish") if "restore" in cmd else done
+
+
+def test_a_failed_restore_puts_back_what_it_restored_and_the_folder_it_made(repo, home):
+    """Finding 9: all or nothing for Bring it back, over two paths, one in a platform folder that was removed."""
+    first = file_it(repo, video_id="a1", title="Alpha talk")
+    second = file_it(repo, video_id="77", title="Tiktok talk", platform="tiktok",
+                     page_url="https://www.tiktok.com/@a/video/77")
+    (repo / first).unlink()
+    (repo / second).unlink()
+    (repo / "tiktok").rmdir()  # the whole platform folder is gone as well
+    before = state(repo)
+    shown = deleted_rels(repo)
+    assert len(shown) == 2
+    failing = FailsAfterRestoring()
+    assert restore(repo, home, shown, git=failing) == DeleteResult(
+        False, "Not brought back: git could not restore the notes, so nothing was changed. Try again in a moment.")
+    assert any("restore" in cmd for cmd in failing.calls)
+    assert state(repo) == before and not (repo / first).exists() and not (repo / second).exists()
+    assert not (repo / "tiktok").exists()  # the folder this try made is gone again
+    assert (repo / "youtube").is_dir()  # the one that was there is not touched
+    assert restore(repo, home, shown).ok and (repo / first).is_file() and (repo / second).is_file()  # and a later try works
+
+
+def test_bring_it_back_and_the_list_restore_wait_for_the_one_git_lock(repo, home):
+    gone, _, _ = three_notes(repo)
+    write_list(repo, [ENTRY])
+    commit_all(repo, "a list")
+    (repo / gone).unlink()
+    (repo / "deleted.json").write_text("{ not json", encoding="utf-8")
+    with commit.git_lock():
+        restoring = in_thread(restore, repo, home, (gone,))
+        listing = in_thread(commit.restore_deleted_list, repo, home=home)
+        time.sleep(0.4)
+        assert restoring.thread.is_alive() and listing.thread.is_alive()
+        assert not (repo / gone).exists() and (repo / "deleted.json").read_text(encoding="utf-8") == "{ not json"
+    assert ended(restoring).ok and ended(listing).ok

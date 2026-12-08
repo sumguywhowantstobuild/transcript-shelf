@@ -2327,10 +2327,13 @@ HAND_NOTE = "youtube/2026-11-02-n8n-error-handling-abc123.md"
 HAND_TITLE = "n8n error handling in 10 minutes"
 
 
-def _hand(deleted=(), changed=()):
+def _hand(deleted=(), changed=(), added=(), renamed=()):
+    """What the worker's scan hands over: ``deleted`` names (a bare name gets ``HAND_TITLE``), ``changed`` (edited) pairs,
+    ``added`` pairs and ``renamed`` triples."""
     from transcript_shelf.commit import HandChanges
 
-    return HandChanges(tuple(deleted), tuple(changed), None)
+    return HandChanges(tuple(item if isinstance(item, tuple) else (item, HAND_TITLE) for item in deleted),
+                       tuple(changed), tuple(added), tuple(renamed), None)
 
 
 def deleted_reply(url="https://youtu.be/abc123", topic="n8n") -> Reply:
@@ -2446,69 +2449,90 @@ def test_the_buttons_label_and_the_refusal_are_plain_text(make, qtbot, box):
     assert window.replyButton.text() == "File it anyway"
 
 
-def test_a_note_deleted_by_hand_is_an_info_row_that_stays_until_the_scan_stops_finding_it(make, qtbot, box):
+def test_a_note_deleted_by_hand_is_a_box_that_stays_until_the_scan_stops_finding_it(make, qtbot, box):
     window = make()
     box.set_hand_changes(_hand(deleted=[HAND_NOTE]))
     wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
     frame = notice_frame(window, "hand_deleted")
-    assert frame.objectName() == "noticeRow" and frame.property("level") == "INFO"
-    assert label(frame, "noticeTag").text() == "INFO" and label(frame, "noticeTitle").text() == "Deleted by hand."
-    assert label(frame, "noticeText").text() == ("1 transcript was deleted by hand: ask Claude to finish deleting it. "
-                                                 "This stays until a session does.")
-    assert notice_button(window, "hand_deleted", "noticeFix").text() == "What this means"
-    assert frame.findChildren(QPushButton) == [notice_button(window, "hand_deleted", "noticeFix")]  # nothing to dismiss
+    assert frame.objectName() == "notice" and frame.property("level") == "INFO"  # two buttons: a box of its own
+    assert label(frame, "noticeTag").text() == "INFO" and label(frame, "noticeTitle").text() == "Deleted in your folder."
+    assert label(frame, "noticeText").text() == (f"1 note was deleted outside the app: {HAND_TITLE}. It's still in the "
+                                                 "library's history.")
+    assert notice_button(window, "hand_deleted", "noticeOther").text() == "Bring it back"
+    fix = notice_button(window, "hand_deleted", "noticeFix")
+    assert fix.text() == "Finish deleting" and fix.property("tone") == "accent"  # the main action, second, in the accent
+    assert len(frame.findChildren(QPushButton)) == 2  # nothing to dismiss
     box.set_hand_changes(_hand(deleted=[HAND_NOTE, "tiktok/2026-11-02-b-2.md"]))
-    wait_for(qtbot, lambda: label(notice_frame(window, "hand_deleted"), "noticeText").text().startswith("2 transcripts"))
-    box.set_hand_changes(_hand())  # a session committed the deletion
+    wait_for(qtbot, lambda: label(notice_frame(window, "hand_deleted"), "noticeText").text().startswith("2 notes were"))
+    assert notice_button(window, "hand_deleted", "noticeOther").text() == "Bring them back"
+    box.set_hand_changes(_hand())  # the deletion was finished
     wait_for(qtbot, lambda: "hand_deleted" not in window.notices.keys())
     assert not window.notices.isVisible()
 
 
-def test_what_this_means_answers_on_the_reply_line(make, qtbot, box):
+def test_every_kind_of_hand_change_has_its_own_notice_in_the_designs_words(make, qtbot, box):
     window = make()
-    box.set_hand_changes(_hand(deleted=[HAND_NOTE]))
-    wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
-    qtbot.mouseClick(notice_button(window, "hand_deleted", "noticeFix"), Qt.MouseButton.LeftButton)
-    assert window.replyLine.text() == ('› A note is missing from the folder but still in its history. Ask Claude '
-                                       '"finish deleting it"; Claude saves the deletion and adds it to the deleted list.')
-    assert "hand_deleted" in window.notices.keys()  # explaining is not dismissing
+    box.set_hand_changes(_hand(changed=[(HAND_NOTE, HAND_TITLE)], added=[("youtube/my-own-notes.md", "my-own-notes.md")],
+                               renamed=[("tiktok/2026-11-02-b-2.md", "tiktok/market-notes.md", "Market structure basics")]))
+    wait_for(qtbot, lambda: len([k for k in window.notices.keys() if k.startswith("hand_")]) == 3)
+    edited = notice_frame(window, "hand_edited")
+    assert label(edited, "noticeTitle").text() == "Changed in your folder."
+    assert label(edited, "noticeText").text() == f"You edited {HAND_TITLE}. Your edits aren't in the library's history yet."
+    assert notice_button(window, "hand_edited", "noticeOther").text() == "Open note"
+    assert notice_button(window, "hand_edited", "noticeFix").text() == "Save my edit"
+    renamed = notice_frame(window, "hand_renamed")
+    assert renamed.objectName() == "noticeRow" and label(renamed, "noticeTitle").text() == "Renamed in your folder."
+    assert label(renamed, "noticeText").text() == "Market structure basics was renamed to market-notes.md. It's kept as it is."
+    assert notice_button(window, "hand_renamed", "noticeFix").text() == "Save the new name"
+    added = notice_frame(window, "hand_added")
+    assert label(added, "noticeTitle").text() == "Added to your folder."
+    assert label(added, "noticeText").text() == ("my-own-notes.md was added by hand. It's kept as it is, and isn't part of "
+                                                 "the backup until you save it.")
+    assert notice_button(window, "hand_added", "noticeFix").text() == "Save it"
+    for key in ("hand_renamed", "hand_added"):  # a one-button row takes the level's colours...
+        assert notice_button(window, key, "noticeFix").property("tone") != "accent"
 
 
-def test_changed_notes_are_stacked_boxes_one_per_note_with_open_note(make, qtbot, box, opened, repo):
+def test_save_my_edits_for_several_notes_is_a_row_drawn_in_the_accent_colour(make, qtbot, box):
     window = make()
     box.set_hand_changes(_hand(changed=[(HAND_NOTE, HAND_TITLE), ("tiktok/2026-11-02-b-2.md", "Another")]))
-    key = f"hand_changed:{HAND_NOTE}"
-    wait_for(qtbot, lambda: key in window.notices.keys())
-    frame = notice_frame(window, key)
-    assert frame.objectName() == "notice" and frame.property("level") == "INFO"
-    assert label(frame, "noticeTag").text() == "INFO" and label(frame, "noticeTitle").text() == "Left for you."
-    assert label(frame, "noticeText").text() == (
-        f'"{HAND_TITLE}" was changed after it was filed, so the tool didn\'t save it to the backup. Your change stays '
-        "as you made it; ask Claude to save it. This stays until it is saved.")
-    assert notice_button(window, key, "noticeOther").text() == "Open note"
-    assert frame.findChild(QPushButton, "noticeFix") is None and frame.findChild(QPushButton, "noticeHow") is None
-    assert "hand_changed:tiktok/2026-11-02-b-2.md" in window.notices.keys()
-    qtbot.mouseClick(notice_button(window, key, "noticeOther"), Qt.MouseButton.LeftButton)
+    wait_for(qtbot, lambda: "hand_edited" in window.notices.keys())
+    frame = notice_frame(window, "hand_edited")
+    assert frame.objectName() == "noticeRow"
+    assert label(frame, "noticeText").text() == (f"You edited 2 notes: {HAND_TITLE} · Another. Your edits aren't in the "
+                                                 "library's history yet.")
+    fix = notice_button(window, "hand_edited", "noticeFix")
+    assert fix.text() == "Save my edits" and fix.property("tone") == "accent"  # ...except this one (drawing 9b)
+    assert frame.findChild(QPushButton, "noticeOther") is None  # Open note only for one note
+
+
+def test_open_note_on_the_edited_notice_opens_that_note(make, qtbot, box, opened, repo):
+    window = make()
+    box.set_hand_changes(_hand(changed=[(HAND_NOTE, HAND_TITLE)]))
+    wait_for(qtbot, lambda: "hand_edited" in window.notices.keys())
+    qtbot.mouseClick(notice_button(window, "hand_edited", "noticeOther"), Qt.MouseButton.LeftButton)
     assert opened == [repo / HAND_NOTE]
 
 
-def test_a_changed_note_notice_goes_when_the_scan_no_longer_finds_it_and_the_others_stay(make, qtbot, box):
+def test_a_hand_notice_goes_when_the_scan_no_longer_finds_it_and_the_others_stay(make, qtbot, box):
     window = make()
     box.set_hand_changes(_hand(deleted=[HAND_NOTE], changed=[(HAND_NOTE, HAND_TITLE), ("x/2026-11-02-c-3.md", "C")]))
-    wait_for(qtbot, lambda: len([k for k in window.notices.keys() if k.startswith("hand_")]) == 3)
-    box.set_hand_changes(_hand(deleted=[HAND_NOTE], changed=[("x/2026-11-02-c-3.md", "C")]))
-    wait_for(qtbot, lambda: f"hand_changed:{HAND_NOTE}" not in window.notices.keys())
-    assert sorted(window.notices.keys()) == ["hand_changed:x/2026-11-02-c-3.md", "hand_deleted"]
+    wait_for(qtbot, lambda: len([k for k in window.notices.keys() if k.startswith("hand_")]) == 2)
+    box.set_hand_changes(_hand(deleted=[HAND_NOTE]))
+    wait_for(qtbot, lambda: "hand_edited" not in window.notices.keys())
+    assert sorted(window.notices.keys()) == ["hand_deleted"]
     box.set_hand_changes(_hand())
     wait_for(qtbot, lambda: window.notices.keys() == [])
 
 
-def test_a_title_with_markup_in_a_changed_note_notice_is_shown_as_the_characters(make, qtbot, box):
+def test_a_title_with_markup_in_a_hand_notice_is_shown_as_the_characters(make, qtbot, box):
     window = make()
-    box.set_hand_changes(_hand(changed=[(HAND_NOTE, HOSTILE)]))
-    wait_for(qtbot, lambda: f"hand_changed:{HAND_NOTE}" in window.notices.keys())
-    text = label(notice_frame(window, f"hand_changed:{HAND_NOTE}"), "noticeText")
-    assert text.textFormat() == Qt.TextFormat.PlainText and text.text().startswith(f'"{HOSTILE}" was changed')
+    box.set_hand_changes(_hand(changed=[(HAND_NOTE, HOSTILE)], deleted=[("youtube/2026-11-02-b-2.md", HOSTILE)],
+                               added=[("youtube/x.md", HOSTILE)]))
+    wait_for(qtbot, lambda: len(window.notices.keys()) == 3)
+    for key in ("hand_edited", "hand_deleted", "hand_added"):
+        text = label(notice_frame(window, key), "noticeText")
+        assert text.textFormat() == Qt.TextFormat.PlainText and HOSTILE in text.text()
 
 
 def test_a_scan_that_failed_leaves_the_hand_notices_standing(make, qtbot, box):
@@ -2517,7 +2541,7 @@ def test_a_scan_that_failed_leaves_the_hand_notices_standing(make, qtbot, box):
     window = make()
     box.set_hand_changes(_hand(deleted=[HAND_NOTE]))
     wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
-    box.set_hand_changes(HandChanges((), (), "git status failed"))
+    box.set_hand_changes(HandChanges(problem="git status failed"))
     qtbot.wait(120)  # several polls
     assert "hand_deleted" in window.notices.keys()
 
@@ -2527,21 +2551,25 @@ def test_the_open_note_button_never_opens_a_path_outside_the_repo(make, qtbot, o
 
     window = make()
     for rel in ("../outside.md", "youtube/../../outside.md", "C:/Windows/x.md", "/x.md", "youtube\\..\\x.md", ""):
-        window._notice_action(notice_words.hand_changed_notice(rel, "x"), "open_hand_note")
+        window._notice_action(notice_words.hand_edited_notice(((rel, "x"),)), "open_hand_note")
     assert opened == []
-    window._notice_action(notice_words.hand_changed_notice(HAND_NOTE, "x"), "open_hand_note")
+    window._notice_action(notice_words.hand_edited_notice(((HAND_NOTE, "x"),)), "open_hand_note")
     assert opened == [window._repo / HAND_NOTE]
 
 
-def test_an_unreadable_deleted_list_is_an_info_row_that_clears_when_it_reads_again(make, qtbot, box):
+def test_an_unreadable_deleted_list_is_a_warning_box_that_clears_when_it_reads_again(make, qtbot, box, opened, repo):
     window = make()
     box.set_deleted_list_problem("not a list")
     wait_for(qtbot, lambda: "deleted_list" in window.notices.keys())
     frame = notice_frame(window, "deleted_list")
-    assert frame.objectName() == "noticeRow" and label(frame, "noticeTag").text() == "INFO"
-    assert label(frame, "noticeText").text() == ("deleted.json in the transcripts folder can't be read, so deleted "
-                                                 "videos are not being refused. Ask Claude to fix it.")
-    assert frame.findChildren(QPushButton) == []
+    assert frame.objectName() == "notice" and label(frame, "noticeTag").text() == "WARN"
+    assert label(frame, "noticeTitle").text() == "Deleted list can't be read."
+    assert label(frame, "noticeText").text() == ("deleted.json in your library can't be read, so deleted videos aren't "
+                                                 "being refused. Fix or delete that file, or bring back its last saved copy.")
+    assert notice_button(window, "deleted_list", "noticeOther").text() == "Show in folder"
+    assert notice_button(window, "deleted_list", "noticeFix").text() == "Bring back the last saved copy"
+    qtbot.mouseClick(notice_button(window, "deleted_list", "noticeOther"), Qt.MouseButton.LeftButton)
+    assert opened == [repo]  # the library's folder
     box.set_deleted_list_problem(None)
     wait_for(qtbot, lambda: "deleted_list" not in window.notices.keys())
 
@@ -2566,7 +2594,7 @@ def test_hand_notices_stack_under_the_reply_line_and_never_move_the_add_box(make
     box.set_deleted_list_problem("not a list")
     wait_for(qtbot, lambda: len(window.notices.keys()) == 3)
     assert window.addBox.mapTo(window, QPoint(0, 0)).y() == top
-    assert shown_keys(window) == [f"hand_changed:{HAND_NOTE}", "hand_deleted", "deleted_list"]  # boxes, then rows
+    assert shown_keys(window) == ["hand_deleted", "hand_edited", "deleted_list"]  # (all boxes now; rows come after boxes)
 
 
 @pytest.mark.parametrize("mode", ["dark", "light"])
@@ -2658,7 +2686,7 @@ def test_task12_screenshots_at_the_narrow_width_with_every_button_inside_the_win
         else:
             assert window.notices.isVisible() and window.notices.keys()
             buttons = [b for b in window.notices.findChildren(QPushButton) if b.isVisible()]
-            assert buttons or name == "list-unreadable"  # that notice has no button
+            assert buttons  # every one of these notices has buttons now
         for button in buttons:
             assert _inside_the_window(window, button), (name, button.text())
             buttons_checked += 1
@@ -2667,7 +2695,8 @@ def test_task12_screenshots_at_the_narrow_width_with_every_button_inside_the_win
             for words in frame.findChildren(QLabel):
                 assert _inside_the_window(window, words), (name, words.text())
         window.close()
-    assert buttons_checked == 1 + 1 + 1 + 2  # the refusal's, What this means, Open note, then both in the last state
+    # the refusal's one, then two each for Deleted in your folder, Changed in your folder and the unreadable list, then all six
+    assert buttons_checked == 1 + 2 + 2 + 2 + 6
 
 # ---- Task 10: a video file in place of a link ------------------------------------------------------------------------
 
@@ -3183,7 +3212,7 @@ def test_folder_mode_backup_controls_hidden(make_fake, qtbot, box, repo):
 
     def say_everything_about_the_backup():
         box.set_backup(BackupState("pending", notes=3))
-        box.set_hand_changes(HandChanges(("youtube/a.md",), (("tiktok/b.md", "B"),), None))
+        box.set_hand_changes(HandChanges(deleted=(("youtube/a.md", "A"),), edited=(("tiktok/b.md", "B"),)))
 
     library = make_fake()  # the same words in a library: the chip, the notice and the hand notices are all shown
     say_everything_about_the_backup()
@@ -4675,6 +4704,243 @@ def test_a_refusal_keeps_the_panel_open_and_shows_the_reason(make_library, qtbot
     wait_for(qtbot, lambda: footer.text().startswith("Not deleted: the library is in the middle of a merge"))
     assert window._read_page is page and (repo / rel).is_file() and len(rows(window)) == 1
     assert window.replyLine.text().startswith("› Not deleted: ")  # also where the person lands after ‹ Board
+
+
+# ---- hand changes, with no Claude: Finish deleting, Bring it back, Save my edit (real git, a real line on disk) -------------------
+
+def _more_notes(repo, count, first=1):
+    from test_delete import file_it
+
+    return [file_it(repo, video_id=f"hand{n}", title=f"Hand note {n}") for n in range(first, first + count)]
+
+
+def _scan_into(box, repo, store=None):
+    """What the worker's look would hand the window, read now (a window under test has no worker)."""
+    from transcript_shelf import commit as library_commit
+
+    pending = store.outbox_pending() if store is not None else ()
+    box.set_hand_changes(library_commit.hand_changes(repo, pending=pending))
+
+
+def _click(qtbot, window, key, name):
+    qtbot.mouseClick(notice_button(window, key, name), Qt.MouseButton.LeftButton)
+
+
+def test_finish_deleting_from_the_notice_commits_it_and_the_notice_goes(make_library, qtbot, library, box, store):
+    from test_delete import committed_paths, subjects
+
+    repo, rel = library
+    (other,) = _more_notes(repo, 1)
+    (repo / rel).unlink()
+    (repo / other).unlink()
+    window = make_library()
+    _scan_into(box, repo)
+    wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
+    _click(qtbot, window, "hand_deleted", "noticeFix")  # Finish deleting
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Finished deleting 2 notes.")
+    wait_for(qtbot, lambda: "hand_deleted" not in window.notices.keys())  # the next look finds nothing: the notice is gone
+    assert subjects(repo, 1) == ["transcripts: delete"] and committed_paths(repo) == sorted([rel, other, "deleted.json"])
+    assert find_in_list(repo) and store.filed_today(NOON) == []  # on the list; the note's row left the board
+    wait_for(qtbot, lambda: len(rows(window)) == 0)
+    assert box.take_push_request() is True and box.take_backup_request() is False  # sent, saying nothing
+
+
+def test_the_notice_buttons_act_on_five_named_notes_and_the_rest_come_next_in_the_window(make_library, qtbot, library, box):
+    from test_delete import committed_paths
+
+    repo, rel = library
+    more = _more_notes(repo, 7)
+    for each in (rel, *more):
+        (repo / each).unlink()
+    window = make_library()
+    _scan_into(box, repo)
+    wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
+    text = label(notice_frame(window, "hand_deleted"), "noticeText").text()
+    assert text.startswith("8 notes were deleted outside the app:") and "3 more after these." in text
+    named = window.notices._shown["hand_deleted"][0].paths
+    assert len(named) == 5
+    _click(qtbot, window, "hand_deleted", "noticeFix")
+    wait_for(qtbot, lambda: label(notice_frame(window, "hand_deleted"), "noticeText").text().startswith("3 notes were"))
+    assert committed_paths(repo) == sorted([*named, "deleted.json"])  # the five, and the list: nothing else
+    assert "more after these" not in label(notice_frame(window, "hand_deleted"), "noticeText").text()
+    _click(qtbot, window, "hand_deleted", "noticeOther")  # Bring them back: the three that were next
+    wait_for(qtbot, lambda: "hand_deleted" not in window.notices.keys())
+    assert window.replyLine.text() == "› Brought back 3 notes."
+
+
+def test_bring_it_back_from_the_notice_restores_the_note_as_last_saved_and_commits_nothing(make_library, qtbot, library,
+                                                                                         box):
+    from test_commit import git, head
+
+    repo, rel = library
+    saved = (repo / rel).read_bytes()
+    (repo / rel).unlink()
+    before = head(repo)
+    window = make_library()
+    _scan_into(box, repo)
+    wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
+    _click(qtbot, window, "hand_deleted", "noticeOther")  # Bring it back
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Brought back: How to tie a bowline knot.")
+    wait_for(qtbot, lambda: "hand_deleted" not in window.notices.keys())
+    assert (repo / rel).read_bytes() == saved and head(repo) == before and git(repo, "status", "--porcelain").stdout == ""
+    assert not find_in_list(repo) and box.take_push_request() is False  # nothing was committed: nothing to send
+
+
+def test_save_my_edit_and_save_it_commit_only_what_their_notice_names(make_library, qtbot, library, box):
+    from test_delete import add_tag, committed_paths, file_it, subjects
+
+    repo, rel = library
+    add_tag(repo / rel, "mine")
+    new = file_it(repo, committed=False, video_id="byhand", title="Made in Obsidian")
+    window = make_library()
+    _scan_into(box, repo)
+    wait_for(qtbot, lambda: {"hand_edited", "hand_added"} <= set(window.notices.keys()))
+    _click(qtbot, window, "hand_edited", "noticeFix")  # Save my edit
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Saved your edit.")
+    wait_for(qtbot, lambda: "hand_edited" not in window.notices.keys())
+    assert committed_paths(repo) == [rel] and subjects(repo, 1) == ["transcripts: save an edit"]
+    assert "hand_added" in window.notices.keys() and not (committed_paths(repo) == [new])  # the other notice is not acted on
+    assert box.take_push_request() is True
+    _click(qtbot, window, "hand_added", "noticeFix")  # Save it
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Saved the new note.")
+    wait_for(qtbot, lambda: "hand_added" not in window.notices.keys())
+    assert committed_paths(repo) == [new]
+
+
+def test_a_note_edited_again_after_its_notice_is_not_saved_by_the_click_and_the_notice_is_renewed(make_library, qtbot, library,
+                                                                                                 box):
+    from test_commit import head
+    from test_delete import add_tag
+
+    repo, rel = library
+    add_tag(repo / rel, "first")
+    window = make_library()
+    _scan_into(box, repo)
+    wait_for(qtbot, lambda: "hand_edited" in window.notices.keys())
+    shown = window.notices._shown["hand_edited"][0]
+    before = head(repo)
+    add_tag(repo / rel, "second")  # after the notice was shown
+    _click(qtbot, window, "hand_edited", "noticeFix")
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Not saved: the folder changed while the notice was showing. "
+                            "Look at the notices again.")
+    wait_for(qtbot, lambda: window.notices._shown["hand_edited"][0].hashes != shown.hashes)  # the next notice, as it is now
+    assert head(repo) == before
+    _click(qtbot, window, "hand_edited", "noticeFix")
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Saved your edit.")
+    assert head(repo) != before
+
+
+def test_save_the_new_name_commits_a_rename_and_the_video_is_not_put_on_the_deleted_list(make_library, qtbot, library, box):
+    from test_commit import git
+
+    repo, rel = library
+    (repo / rel).rename(repo / "youtube" / "my-knot-notes.md")
+    window = make_library()
+    _scan_into(box, repo)
+    wait_for(qtbot, lambda: "hand_renamed" in window.notices.keys() and "hand_deleted" not in window.notices.keys())
+    assert label(notice_frame(window, "hand_renamed"), "noticeText").text() == (
+        "How to tie a bowline knot was renamed to my-knot-notes.md. It's kept as it is.")
+    _click(qtbot, window, "hand_renamed", "noticeFix")
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Saved the new name.")
+    wait_for(qtbot, lambda: "hand_renamed" not in window.notices.keys())
+    assert not find_in_list(repo) and git(repo, "ls-files", "--", "youtube/my-knot-notes.md").stdout.strip()
+
+
+def test_bring_back_the_last_saved_copy_from_the_deleted_list_notice(make_library, qtbot, library, box):
+    from test_commit import git
+
+    repo, rel = library
+    (repo / "deleted.json").write_text("[]\n", encoding="utf-8")
+    git(repo, "add", "--", "deleted.json")
+    git(repo, "commit", "-q", "--only", "-m", "a list", "--", "deleted.json")
+    (repo / "deleted.json").write_text("{ not json", encoding="utf-8")
+    window = make_library()
+    box.set_deleted_list_problem("not valid JSON")
+    wait_for(qtbot, lambda: "deleted_list" in window.notices.keys())
+    _click(qtbot, window, "deleted_list", "noticeFix")
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Brought back the last saved copy of the deleted list.")
+    wait_for(qtbot, lambda: "deleted_list" not in window.notices.keys())
+    assert (repo / "deleted.json").read_text(encoding="utf-8") == "[]\n"
+
+
+def test_a_hand_action_runs_off_the_window_thread_and_says_what_it_is_doing(make_library, qtbot, library, box, monkeypatch):
+    import threading
+
+    from transcript_shelf import commit
+
+    repo, rel = library
+    (repo / rel).unlink()
+    threads = []
+    real = commit.finish_hand_delete
+
+    def recording(*args, **kwargs):
+        threads.append(threading.current_thread())
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(commit, "finish_hand_delete", recording)
+    window = make_library()
+    _scan_into(box, repo)
+    wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
+    with commit.git_lock():  # a slow push holds the library's one git lock
+        _click(qtbot, window, "hand_deleted", "noticeFix")
+        wait_for(qtbot, lambda: window.replyLine.text() == "› Finishing…")
+        qtbot.wait(300)  # the window goes on answering
+        window.addBox.setText("typing still works")
+        assert window.addBox.text() == "typing still works" and not (repo / rel).exists()
+        assert threads and all(thread is not threading.main_thread() for thread in threads)
+        _click(qtbot, window, "hand_deleted", "noticeFix")  # a second press while it runs does nothing more
+        qtbot.wait(100)
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Finished deleting: How to tie a bowline knot.")
+    assert len(threads) == 1
+
+
+def test_a_scan_that_fails_after_a_hand_action_does_not_say_nothing_was_changed(make_library, qtbot, library, box, monkeypatch):
+    import sqlite3
+
+    from transcript_shelf import commit
+
+    repo, rel = library
+    (repo / rel).unlink()
+    window = make_library()
+    _scan_into(box, repo)
+    wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
+    real, calls = commit.hand_changes, []
+
+    def second_look_fails(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:  # the look after the action (the action's own check is the first)
+            raise sqlite3.OperationalError("database is locked")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(commit, "hand_changes", second_look_fails)
+    _click(qtbot, window, "hand_deleted", "noticeFix")
+    wait_for(qtbot, lambda: window.replyLine.text() == "› Finished deleting: How to tie a bowline knot.")
+    assert len(calls) == 2 and not (repo / rel).exists() and find_in_list(repo)  # it was done, and the line says so
+    assert box.take_push_request() is True  # and the commit is sent
+
+
+def test_a_hand_action_that_is_refused_keeps_its_notice_and_says_why(make_library, qtbot, library, box):
+    from test_commit import git
+
+    repo, rel = library
+    (repo / rel).unlink()
+    window = make_library()
+    _scan_into(box, repo)
+    wait_for(qtbot, lambda: "hand_deleted" in window.notices.keys())
+    git(repo, "checkout", "-q", "-b", "scratch")
+    _click(qtbot, window, "hand_deleted", "noticeFix")
+    wait_for(qtbot, lambda: window.replyLine.text().startswith("› Not finished: the library is in the middle of a merge"))
+    qtbot.wait(100)
+    assert "hand_deleted" in window.notices.keys() and not find_in_list(repo)  # nothing was changed; it can be tried again
+
+
+def test_the_hand_notice_buttons_do_nothing_in_a_plain_folder(make, qtbot, box, repo):
+    from transcript_shelf import notices as notice_words
+
+    window = make(keep_as="folder")
+    for action in ("hand_finish", "hand_bring_back", "hand_save", "restore_deleted_list"):
+        window._notice_action(notice_words.hand_deleted_notice(((HAND_NOTE, "x"),)), action)
+    assert window._jobs_out == [] and not window.replyRow.isVisible()  # a folder makes no git call: nothing even starts
 
 
 # ---- deleting a note from a plain folder: to the Recycle Bin, never through git ---------------------------------------------

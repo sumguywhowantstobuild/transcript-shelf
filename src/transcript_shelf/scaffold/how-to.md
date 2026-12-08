@@ -117,6 +117,10 @@ each `<rel>`):
 
 ## Deleting a transcript
 
+The app does this with its own buttons: Delete… in a note's Read panel, Bring it back on the line that says a note was
+deleted, and Bring back my note when a deleted video's link is pasted again. The steps below are what those buttons do, for a
+session that is asked to do it by hand.
+
 You say, for example, "delete the transcript about X".
 
 1. The session finds the note, names the match (title, platform, date) and waits for a yes. If several notes match, it
@@ -132,11 +136,12 @@ You say, for example, "delete the transcript about X".
    - It does not push. The tool's next push carries the commit.
 4. The tool now refuses to file that video again unless the link is pasted with `again` after it.
 
-If you deleted a note by hand in Obsidian, the tool says "1 transcript deleted by hand: ask Claude to finish deleting
-it". The session finishes it the same way: it adds the entry to `deleted.json` and commits the deletion and the list
-together. The tool never commits a deletion itself.
+If you deleted a note by hand in Obsidian, the app shows "Deleted in your folder" with two buttons: Finish deleting adds
+the entry to `deleted.json` and commits the deletion and the list together, the same way as above, and Bring them back
+puts the notes back as they were last saved. A session finishes it the same way when asked. The tool never commits a
+deletion itself: only a click on one of those buttons does, for the notes the notice names.
 
-To restore a note deleted by mistake, on your request:
+To restore a note deleted by mistake, on your request (the app's Bring it back and Bring back my note do this):
 
 1. The session finds the commit that deleted it: `git log --diff-filter=D --oneline -- <rel>`.
 2. It brings the note back and stages it: `git restore --source=<commit>^ -- <rel>`, then `git add -- <rel>` (the

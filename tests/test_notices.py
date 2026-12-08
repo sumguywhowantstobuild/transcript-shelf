@@ -278,63 +278,116 @@ def test_bad_settings_line_names_the_line():
 # -- Task 12: notes deleted or changed by hand, and a deleted list that cannot be read ---------------------------------
 
 
-def test_one_note_deleted_by_hand_is_an_info_row_with_what_this_means():
-    found = notices.hand_deleted_notice(1)
+A1, A2 = "youtube/2026-12-08-alpha-a1.md", "tiktok/2026-12-08-bravo-b2.md"
+FIVE = [(f"youtube/2026-12-08-t{n}-id{n}.md", f"Title {n}") for n in range(8)]
+
+
+def test_one_note_deleted_by_hand_is_a_box_with_bring_it_back_and_finish_deleting():
+    found = notices.hand_deleted_notice(((A1, "Alpha talk"),))
     assert found == Notice(
-        "INFO", "hand_deleted", "1 transcript was deleted by hand: ask Claude to finish deleting it. This stays until "
-        "a session does.", "What this means", "hand_deleted_help", title="Deleted by hand")
-    assert not found.stacked  # the one-row form, as drawn
+        "INFO", "hand_deleted", "1 note was deleted outside the app: Alpha talk. It's still in the library's history.",
+        "Finish deleting", "hand_finish", title="Deleted in your folder", other_label="Bring it back",
+        other="hand_bring_back", paths=(A1,))
+    assert found.stacked  # two buttons: a box of its own, the main action (the second button) in the accent colour
 
 
-def test_several_notes_deleted_by_hand_say_so_in_the_plural():
-    found = notices.hand_deleted_notice(3)
-    assert found.text == ("3 transcripts were deleted by hand: ask Claude to finish deleting them. This stays until a "
-                          "session does.")
-    assert (found.key, found.fix) == ("hand_deleted", "hand_deleted_help")
+def test_several_notes_deleted_by_hand_name_each_and_say_so_in_the_plural():
+    found = notices.hand_deleted_notice(((A1, "Alpha talk"), (A2, "Bravo talk")))
+    assert found.text == ("2 notes were deleted outside the app: Alpha talk · Bravo talk. They're still in the library's "
+                          "history.")
+    assert (found.fix_label, found.other_label) == ("Finish deleting", "Bring them back") and found.paths == (A1, A2)
 
 
-def test_what_the_deleted_by_hand_button_explains():
-    assert notices.HAND_DELETED_HELP == (
-        'A note is missing from the folder but still in its history. Ask Claude "finish deleting it"; Claude saves the '
-        "deletion and adds it to the deleted list.")
+def test_a_notice_names_five_and_carries_exactly_those_five_paths():
+    found = notices.hand_deleted_notice(tuple(FIVE))
+    assert found.text == ("8 notes were deleted outside the app: Title 0 · Title 1 · Title 2 · Title 3 · Title 4. "
+                          "3 more after these. They're still in the library's history.")  # the drawing's 8b
+    assert found.paths == tuple(rel for rel, _ in FIVE[:5]) and len(found.paths) == 5
+    seven = notices.hand_edited_notice(tuple(FIVE[:7]))
+    assert seven.paths == tuple(rel for rel, _ in FIVE[:5]) and "2 more after these." in seven.text
+    exactly = notices.hand_edited_notice(tuple(FIVE[:5]))
+    assert "more after these" not in exactly.text and len(exactly.paths) == 5  # the check fires on both sides of five
 
 
-def test_a_note_changed_by_hand_is_an_info_box_with_open_note_and_no_other_button():
-    found = notices.hand_changed_notice("youtube/2026-11-02-a-1.md", "n8n error handling in 10 minutes")
+def test_an_edited_note_has_open_note_and_save_my_edit_and_says_your_edits_are_not_in_the_history():
+    found = notices.hand_edited_notice(((A1, "Alpha talk"),))
     assert found == Notice(
-        "INFO", "hand_changed:youtube/2026-11-02-a-1.md", '"n8n error handling in 10 minutes" was changed after it was '
-        "filed, so the tool didn't save it to the backup. Your change stays as you made it; ask Claude to save it. This "
-        "stays until it is saved.", title="Left for you", other_label="Open note", other="open_hand_note")
-    assert found.stacked and not found.fix_label and not found.steps  # the stacked form; nothing to dismiss
+        "INFO", "hand_edited", "You edited Alpha talk. Your edits aren't in the library's history yet.",
+        "Save my edit", "hand_save", title="Changed in your folder", other_label="Open note", other="open_hand_note",
+        paths=(A1,))
+    assert found.stacked
 
 
-def test_each_changed_note_has_its_own_key():
-    assert notices.hand_changed_notice("a/x.md", "A").key != notices.hand_changed_notice("b/x.md", "A").key
+def test_several_edited_notes_have_one_button_in_the_accent_colour():
+    found = notices.hand_edited_notice(((A1, "Alpha talk"), (A2, "Bravo talk")))
+    assert found == Notice(
+        "INFO", "hand_edited", "You edited 2 notes: Alpha talk · Bravo talk. Your edits aren't in the library's history "
+        "yet.", "Save my edits", "hand_save", title="Changed in your folder", paths=(A1, A2), accent=True)
+    assert not found.stacked  # a row, with its one button drawn as the main action (drawing 9b)
+
+
+def test_a_renamed_note_is_kept_as_it_is_and_saves_under_its_new_name():
+    found = notices.hand_renamed_notice(((A1, "youtube/market-notes.md", "Market structure basics"),))
+    assert found == Notice(
+        "INFO", "hand_renamed", "Market structure basics was renamed to market-notes.md. It's kept as it is.",
+        "Save the new name", "hand_save", title="Renamed in your folder", paths=("youtube/market-notes.md",), gone=(A1,))
+    several = notices.hand_renamed_notice(((A1, "youtube/a.md", "Alpha"), (A2, "tiktok/b.md", "Bravo")))
+    assert several.text == "2 notes were renamed: Alpha to a.md · Bravo to b.md. They're kept as they are."
+    assert several.fix_label == "Save the new names" and several.paths == ("youtube/a.md", "tiktok/b.md")
+    assert several.gone == (A1, A2)
+
+
+def test_a_note_added_by_hand_is_kept_and_not_part_of_the_backup_until_saved():
+    found = notices.hand_added_notice((("youtube/my-own-notes.md", "my-own-notes.md"),))
+    assert found == Notice(
+        "INFO", "hand_added", "my-own-notes.md was added by hand. It's kept as it is, and isn't part of the backup until "
+        "you save it.", "Save it", "hand_save", title="Added to your folder", paths=("youtube/my-own-notes.md",))
+    several = notices.hand_added_notice((("youtube/a.md", "a.md"), ("x/b.md", "b.md")))
+    assert several.text == ("2 notes were added by hand: a.md · b.md. They're kept as they are, and aren't part of the "
+                            "backup until you save them.")
+    assert several.fix_label == "Save them"
+
+
+def test_the_notices_carry_a_hash_for_each_path_they_name():
+    hashes = {A1: "a" * 64, A2: "b" * 64, "youtube/new.md": "c" * 64}
+    assert notices.hand_edited_notice(((A1, "A"), (A2, "B")), hashes).hashes == ("a" * 64, "b" * 64)
+    assert notices.hand_added_notice((("youtube/new.md", "new.md"),), hashes).hashes == ("c" * 64,)
+    assert notices.hand_renamed_notice(((A1, "youtube/new.md", "A"),), hashes).hashes == ("c" * 64,)  # the new name's
+    assert notices.hand_edited_notice(((A1, "A"),)).hashes == ()  # none given: none carried
+    assert notices.hand_edited_notice(tuple((rel, "T") for rel, _ in FIVE), {rel: "d" * 64 for rel, _ in FIVE}).hashes == (
+        ("d" * 64,) * 5)  # the five named, as their paths
 
 
 def test_a_titles_own_quotes_and_markup_stay_in_the_text_as_they_are():
-    found = notices.hand_changed_notice("x/2026-11-02-a-1.md", 'He said "hi" <b>')
-    assert found.text.startswith('"He said "hi" <b>" was changed')
+    found = notices.hand_edited_notice((("x/2026-11-02-a-1.md", 'He said "hi" <b>'),))
+    assert found.text.startswith('You edited He said "hi" <b>. ')
 
 
-def test_an_unreadable_deleted_list_is_an_info_row_with_no_button():
+def test_the_deleted_list_notice_says_what_to_do_in_plain_words():
     found = notices.deleted_list_notice()
     assert found == Notice(
-        "INFO", "deleted_list", "deleted.json in the transcripts folder can't be read, so deleted videos are not being "
-        "refused. Ask Claude to fix it.")
-    assert not found.stacked and not found.fix_label
+        "WARN", "deleted_list", "deleted.json in your library can't be read, so deleted videos aren't being refused. Fix or "
+        "delete that file, or bring back its last saved copy.", "Bring back the last saved copy", "restore_deleted_list",
+        title="Deleted list can't be read", other_label="Show in folder", other="show_in_folder")
+    assert found.stacked and found.level == "WARN"
 
 
-def test_none_of_the_hand_notices_can_be_dismissed():
-    for found in (notices.hand_deleted_notice(1), notices.hand_changed_notice("a/x.md", "A"),
-                  notices.deleted_list_notice()):
-        assert found.level == "INFO" and "dismiss" not in (found.fix, found.other)
+def test_none_of_the_hand_notices_can_be_dismissed_and_none_says_ask_claude():
+    every = (notices.hand_deleted_notice(((A1, "A"),)), notices.hand_edited_notice(((A1, "A"),)),
+             notices.hand_edited_notice(((A1, "A"), (A2, "B"))), notices.hand_renamed_notice(((A1, "x/n.md", "A"),)),
+             notices.hand_added_notice(((A1, "a.md"),)), notices.deleted_list_notice())
+    assert len(every) == 6
+    for found in every:
+        assert "dismiss" not in (found.fix, found.other)
+        words = " ".join((found.title, found.text, found.fix_label, found.other_label)).lower()
+        assert "claude" not in words and "session" not in words
 
 
 def test_the_hand_notice_keys_are_recognised_as_the_hand_ones():
-    assert notices.is_hand_key("hand_deleted") and notices.is_hand_key("deleted_list")
-    assert notices.is_hand_key("hand_changed:youtube/a.md")
-    assert not any(notices.is_hand_key(k) for k in ("backup", "stuck", "info:0", "check:ffmpeg", "hand_changedx"))
+    for key in ("hand_deleted", "hand_edited", "hand_renamed", "hand_added", "deleted_list"):
+        assert notices.is_hand_key(key)
+    assert not any(notices.is_hand_key(k) for k in ("backup", "stuck", "info:0", "check:ffmpeg", "hand_changedx",
+                                                    "hand_changed:youtube/a.md"))
 
 
 def test_a_drive_without_hard_links_is_a_titled_notice_with_a_fix():

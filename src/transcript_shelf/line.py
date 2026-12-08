@@ -109,6 +109,8 @@ class Line(Protocol):
     def snapshot(self) -> Snapshot: ...
     def filed_today(self, now: float | None = None) -> list[FiledNote]: ...  # newest first
     def filed_since(self, at: float) -> int: ...
+    # The path of every note filed in this folder (``folder_key``), whatever day: what a note "the app filed" is known by.
+    def filed_rels(self, folder: str | None = None) -> set[str]: ...
     # A deleted note's filed row comes off the board: the rows for ``rel`` filed in this folder (``folder_key``) go, and are
     # returned; ``filed_add`` puts one back (the note was brought back).
     def filed_remove(self, rel: str, folder: str | None = None) -> list[FiledNote]: ...
@@ -259,6 +261,10 @@ class MemoryLine:
     def filed_since(self, at: float) -> int:
         with self._lock:
             return sum(1 for note in self._filed if note.filed_at >= at)
+
+    def filed_rels(self, folder: str | None = None) -> set[str]:
+        with self._lock:
+            return {note.rel for note in self._filed if note.folder in (None, folder)}
 
     def filed_remove(self, rel: str, folder: str | None = None) -> list[FiledNote]:
         with self._lock:

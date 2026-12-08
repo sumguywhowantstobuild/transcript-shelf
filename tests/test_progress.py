@@ -1078,23 +1078,23 @@ def test_the_box_keeps_the_hand_changes_the_worker_last_found():
 
     box = ProgressBox()
     assert box.hand_changes() is None  # the worker has not looked yet
-    found = HandChanges(("youtube/a.md",), (("tiktok/b.md", "B"),), None)
+    found = HandChanges(deleted=(("youtube/a.md", "A"),), edited=(("tiktok/b.md", "B"),))
     box.set_hand_changes(found)
     assert box.hand_changes() == found
-    box.set_hand_changes(HandChanges((), (), None))
-    assert box.hand_changes() == HandChanges((), (), None)  # nothing found now: the notices go
+    box.set_hand_changes(HandChanges())
+    assert box.hand_changes() == HandChanges()  # nothing found now: the notices go
 
 
 def test_a_scan_that_failed_leaves_what_was_shown_as_it_was():
     from transcript_shelf.commit import HandChanges
 
     box = ProgressBox()
-    found = HandChanges(("youtube/a.md",), (), None)
+    found = HandChanges(deleted=(("youtube/a.md", "A"),))
     box.set_hand_changes(found)
-    box.set_hand_changes(HandChanges((), (), "git status failed"))
+    box.set_hand_changes(HandChanges(problem="git status failed"))
     assert box.hand_changes() == found
     fresh = ProgressBox()
-    fresh.set_hand_changes(HandChanges((), (), "git status failed"))
+    fresh.set_hand_changes(HandChanges(problem="git status failed"))
     assert fresh.hand_changes() is None
 
 

@@ -3,6 +3,8 @@
 src/transcript_shelf/scaffold/* -text
 # The library a 0.2.0 build made (tests/data/library_0_2_0) is compared byte for byte with what the renamed app reads.
 tests/data/library_0_2_0/** -text
+# The folder README 0.2.0 wrote is recognised by its SHA-256 (setup_steps.py), so no checkout may change a line ending in it.
+tests/data/folder_readme_0_2_0.md -text
 # The licence texts are recorded by their SHA-256 (packaging/licences.py) and shipped as they were fetched, so no checkout may
 # change a line ending in them.
 packaging/licence_texts/** -text

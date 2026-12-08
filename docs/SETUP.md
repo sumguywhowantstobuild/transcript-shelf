@@ -178,12 +178,15 @@ Every `requirements*.txt` is hash-pinned; pip refuses a file whose hash differs.
 First setup asks, inside the **Transcripts folder** step.
 
 - **A folder** (the default). Notes are plain Markdown files, one subfolder per site, in the folder you chose. No
-  Git is needed, nothing is ever pushed, and there is no backup. If you delete a note from the folder, the same
-  video can be filed again the next time you paste or share its link.
+  Git is needed, nothing is ever pushed, and there is no backup. If you delete a note (the **Delete…**
+  button in its Read panel sends it to the Recycle Bin, or delete it yourself in File Explorer), the same video can be
+  filed again the next time you paste or share its link.
 - **A study library.** The same notes, in a folder that is a Git repository of its own: batch commits, an optional
   private backup on GitHub, a list of deleted videos so they are not filed again, notices for notes you changed by
-  hand, and an Obsidian table. It needs Git. Deleting a note here goes through a Claude session as described in
-  the folder's own `how-to.md`.
+  hand, and an Obsidian table. It needs Git. Deleting a note here is also the **Delete…** button in its Read panel:
+  the note stays in the library's history and can be brought back from the app, with your edits. A note you delete or
+  change outside the app (in Obsidian or File Explorer) shows a notice with buttons to finish the deletion, bring the
+  note back or save your edit.
 
 Both write the same note format. A folder can become a library later (Settings, **Make it a study library…**;
 see [UPKEEP.md](UPKEEP.md)); a library is not turned back into a folder. The mode cannot be changed in setup once a

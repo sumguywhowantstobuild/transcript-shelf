@@ -13,6 +13,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -28,6 +29,7 @@ from transcript_shelf import notices as notice_words
 from transcript_shelf import background, focusring, proc, progress, theme, ui
 from transcript_shelf import commit as library_commit
 from transcript_shelf.commit import BackupState, is_note_path
+from transcript_shelf.deleted import read_deleted
 from transcript_shelf.inbox import InboxChecks, Outcome
 from transcript_shelf.line import ENGINE_FAILURE, FiledNote, Line, folder_key
 from transcript_shelf.linkline import Entry, parse_line
@@ -62,6 +64,15 @@ OTHER_FOLDER_TIP = "Filed in another transcripts folder"  # the tool's own words
 NOT_IN_FOLDER = "That note is not inside the transcripts folder, so it was not opened."
 _NO_BACKUP = BackupState("unknown")  # what a folder shows of the backup: nothing
 _ITEM_NOTICES = ("phone:nolink", "phone:outsider")  # the phone inbox's combined notices for items of the inbox itself
+# The buttons of the hand-change notices that commit or restore: what the reply line says while it runs, and the words a
+# failure opens with (design Rules: these run as background jobs, the git lock can be held by a push for a minute or more).
+_HAND_KINDS = {"hand_edited": "edit", "hand_added": "new", "hand_renamed": "rename"}  # a notice's key says what Save saves
+_HAND_JOBS = {
+    "hand_finish": ("Finishing…", "Not finished"),
+    "hand_bring_back": ("Bringing it back…", "Not brought back"),
+    "hand_save": ("Saving…", "Not saved"),
+    "restore_deleted_list": ("Bringing it back…", "Not brought back"),
+}
 
 
 def _draw_tick(painter: QPainter, rect: QRectF, colour: str, stroke: float) -> None:
@@ -543,7 +554,8 @@ class _NoticeStack(QWidget):
         text.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)  # level with the title's first line
         ui.plain(text, notice.text)
         words.addWidget(text, 1)
-        fix = self._button(notice, "noticeFix", notice.fix_label, notice.fix, tone="accent" if notice.stacked else "")
+        accent = notice.stacked or notice.accent  # the main action of a box, or of a row that says so (Save my edits)
+        fix = self._button(notice, "noticeFix", notice.fix_label, notice.fix, tone="accent" if accent else "")
         if not notice.stacked:
             row.addWidget(tag, 0, Qt.AlignmentFlag.AlignVCenter)
             block = QWidget()  # the words as one block, centred on the row like the tag and the button
@@ -552,7 +564,8 @@ class _NoticeStack(QWidget):
             block.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             row.addWidget(block, 1, Qt.AlignmentFlag.AlignVCenter)
             if fix is not None:
-                fix.setProperty("level", notice.level)  # the row's button takes the level's colours
+                if not notice.accent:
+                    fix.setProperty("level", notice.level)  # the row's button takes the level's colours
                 row.addWidget(fix, 0, Qt.AlignmentFlag.AlignVCenter)
             return frame
         row.addWidget(tag, 0, Qt.AlignmentFlag.AlignTop)
@@ -823,6 +836,7 @@ class MainWindow(QMainWindow):
         self._removed_rows: dict[str, FiledNote] = {}  # a deleted note's filed row, to put back if it is brought back
         self._deletes: background.Background | None = None
         self._jobs_out: list[tuple[background.Ticket, str, tuple]] = []
+        self._hand_busy = False  # a hand-change notice's button is working: one at a time
         self._now_tip = ""
         self._filed_key: list | None = None
 
@@ -992,10 +1006,13 @@ class MainWindow(QMainWindow):
             else:
                 QApplication.clipboard().setText(str(program))
                 self.show_reply(Reply("plain", "Copied. In Browse all apps, paste it into the File name box."))
-        elif action == "hand_deleted_help":
-            self.show_reply(Reply("plain", notice_words.HAND_DELETED_HELP))
+        elif action in _HAND_JOBS:
+            self._hand_action(notice, action)
+        elif action == "show_in_folder":
+            if self._repo is not None:
+                self._open(self._repo, "The folder could not be opened.")
         elif action == "open_hand_note":
-            self._open_hand_note(notice_words.hand_rel(notice))
+            self._open_hand_note(notice.paths[0] if notice.paths else "")
         elif action == "check_inbox":
             self.check_inbox_now()
             self.show_reply(Reply("plain", "Checking the phone inbox now."))
@@ -1935,11 +1952,14 @@ class MainWindow(QMainWindow):
         wanted: dict[str, Notice] = {}
         found = None if self._folder_mode else self._box.hand_changes()  # a folder has neither: nothing looks at git
         if found is not None:
-            if found.deleted:
-                wanted["hand_deleted"] = notice_words.hand_deleted_notice(len(found.deleted))
-            for rel, title in found.changed:
-                notice = notice_words.hand_changed_notice(rel, title)
-                wanted[notice.key] = notice
+            hashes = dict(found.hashes)  # each notice carries the bytes' hash of the notes it names
+            for items, make in ((found.deleted, notice_words.hand_deleted_notice),
+                                (found.edited, partial(notice_words.hand_edited_notice, hashes=hashes)),
+                                (found.renamed, partial(notice_words.hand_renamed_notice, hashes=hashes)),
+                                (found.added, partial(notice_words.hand_added_notice, hashes=hashes))):
+                if items:
+                    notice = make(items)
+                    wanted[notice.key] = notice
         if not self._folder_mode and self._box.deleted_list_problem():
             wanted["deleted_list"] = notice_words.deleted_list_notice()
         for key in self.notices.keys():
@@ -1947,6 +1967,73 @@ class MainWindow(QMainWindow):
                 self.notices.clear(key)
         for key, notice in wanted.items():
             self.notices.set(key, notice)
+
+    def _hand_action(self, notice: Notice, action: str) -> None:
+        """A button of a hand-change notice (Finish deleting, Bring it back, Save my edit, Bring back the last saved copy). It
+        acts on exactly the paths the notice carries, as a background job (the library's git lock can be held by a push for a
+        minute or more); one at a time. A plain folder makes no git call, so nothing here starts there."""
+        if self._folder_mode or self._repo is None or self._hand_busy:
+            return
+        working, _refused = _HAND_JOBS[action]
+        repo, home, line, key = self._repo, self._home, self._line, self._repo_key
+        paths, gone, hashes = notice.paths, notice.gone, notice.hashes
+        kind = _HAND_KINDS.get(notice.key, "")  # what the notice says it is: the commit and the reply say the same
+        store = line if hasattr(line, "outbox_remove") else None  # (the line on disk holds the outbox)
+        self._hand_busy = True
+        self.show_reply(Reply("plain", working))
+
+        def filed_paths():
+            return line.filed_rels(key) if hasattr(line, "filed_rels") else ()
+
+        def work():
+            try:
+                filed = filed_paths()  # what the notice's own scan was given (the click looks the same way)
+            except Exception:
+                filed = ()
+            if action == "hand_finish":
+                result = library_commit.finish_hand_delete(repo, paths, home=home, store=store, filed=filed)
+            elif action == "hand_bring_back":
+                result = library_commit.restore_hand_deleted(repo, paths, home=home, store=store, filed=filed)
+            elif action == "hand_save":
+                result = library_commit.save_hand_edit(repo, paths, home=home, store=store, gone=gone, hashes=hashes,
+                                                       kind=kind)
+            else:
+                result = library_commit.restore_deleted_list(repo, home=home, store=store)
+            # What the worker's next look would find, read now, so the notice that was acted on goes (or the rest come next).
+            # The action is done by now: a look that fails (the line's file busy) is only the next look's to make, and must
+            # never turn into "nothing was changed".
+            try:
+                pending = store.outbox_pending() if store is not None else ()
+                scan = (library_commit.hand_changes(repo, pending=pending, filed=filed_paths()), read_deleted(repo).problem)
+            except Exception:
+                scan = None
+            return result, scan
+
+        self._run_job(work, "_hand_done", action, paths)
+
+    def _hand_done(self, ticket: background.Ticket, action: str, paths: tuple[str, ...]) -> None:
+        self._hand_busy = False
+        if ticket.error is not None:
+            self.show_reply(Reply("bad", f"{_HAND_JOBS[action][1]}: something went wrong, so nothing was changed. Try again "
+                                  "in a moment."))
+            return
+        result, scan = ticket.result
+        if scan is not None:
+            changes, list_problem = scan
+            if changes.problem is None:
+                self._box.set_hand_changes(changes)
+            self._box.set_deleted_list_problem(list_problem)
+        if result.ok and action == "hand_finish":
+            for rel in paths:  # the note is deleted: it leaves the board's list too
+                try:
+                    self._line.filed_remove(rel, self._repo_key)
+                except Exception:  # the row is only a list entry
+                    pass
+        if result.ok and action in ("hand_finish", "hand_save"):
+            self._box.request_push()  # a commit was made: the worker sends it, saying nothing
+        self.show_reply(Reply("ok" if result.ok else "bad", result.message))
+        self._hand_poll()
+        self._draw_lists()
 
     # ---- the phone inbox and the key reminder ----------------------------------------------------------------------
 

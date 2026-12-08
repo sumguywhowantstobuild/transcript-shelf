@@ -636,6 +636,20 @@ def test_the_filed_row_of_a_deleted_note_can_be_taken_off_the_board(store):
     assert note in store.filed_today()
 
 
+def test_the_filed_rows_name_every_note_the_app_filed_in_a_folder_whatever_the_day(store):
+    """The hand-change scan knows a note the app filed by its row (design D6), also one filed days ago."""
+    old = FiledNote("youtube/2026-11-01-old-x.md", "Old", "youtube", (), time.time() - 5 * 86400, "folder-a")
+    unstamped = FiledNote("tiktok/2026-12-08-u-y.md", "Unstamped", "tiktok", (), time.time(), None)
+    elsewhere = FiledNote("youtube/2026-12-08-e-z.md", "Elsewhere", "youtube", (), time.time(), "folder-b")
+    for each in (old, unstamped, elsewhere):
+        store.add("https://e.invalid/" + each.title, "")
+        store.done(store.next().id, each)
+    assert len(store.filed_today()) == 2  # the old one is not "today": the board's own list would have missed it
+    assert store.filed_rels("folder-a") == {old.rel, unstamped.rel}  # a row from before folders were recorded counts
+    assert store.filed_rels("folder-b") == {elsewhere.rel, unstamped.rel}
+    assert store.filed_rels("folder-c") == {unstamped.rel}
+
+
 # -- the review's findings (fix round) ------------------------------------------------------------------------------------
 
 STUCK = ("Not deleted: the library's history could not be put back as it was, and the note's deletion may still be waiting "
