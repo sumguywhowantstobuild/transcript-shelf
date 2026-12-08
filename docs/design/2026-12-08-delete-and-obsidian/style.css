@@ -1,0 +1,272 @@
+/* Design drawings: delete and Obsidian (2026-12-08). Static, no script, no network.
+   Colours, sizes, radii and fonts are copied from src/transcript_shelf/theme.py and the screens' layout code;
+   1 CSS pixel here is 1 Qt logical pixel (the reference screenshots are at 125 %). */
+
+@font-face { font-family: "IBM Plex Sans"; src: url("fonts/IBMPlexSans-Regular.ttf") format("truetype"); font-weight: 400; }
+@font-face { font-family: "IBM Plex Sans"; src: url("fonts/IBMPlexSans-Medium.ttf") format("truetype"); font-weight: 500 700; }
+@font-face { font-family: "IBM Plex Mono"; src: url("fonts/IBMPlexMono-Regular.ttf") format("truetype"); font-weight: 400; }
+@font-face { font-family: "IBM Plex Mono"; src: url("fonts/IBMPlexMono-Medium.ttf") format("truetype"); font-weight: 500 700; }
+
+:root {
+  /* Plex first; "Segoe UI Emoji" last, after the existing fallbacks, as the design's D9 sets the app's font lists */
+  --sans: "IBM Plex Sans", "Segoe UI", sans-serif, "Segoe UI Emoji";
+  --mono: "IBM Plex Mono", Consolas, monospace, "Segoe UI Emoji";
+}
+
+/* ---- the two themes (theme.TOKENS) ---------------------------------------------------------------------------- */
+.dark {
+  --win: #15171B; --bar: #1C1F24; --panel: #1A1D21; --hair: #2A2E35; --line: #3A3F47; --frame: #30343B;
+  --field: #0F1114; --sel: #2A2418; --text: #E4E6EA; --muted: #9399A3; --accent: #F2A93B; --onAccent: #1A1205;
+  --accentText: #F2B65A; --accentLine: #6B5126; --danger: #FF8577; --dangerLine: #6B3A35; --ok: #7BC9A1;
+  --warn: #F2B65A; --warnLine: #6B5126; --info: #8DB7F0; --track: #2C3036; --fill: #F2A93B; --chip: #1C1F24;
+  --tb: #1F2125; /* Windows' title bar in the dark scheme */
+}
+.light {
+  --win: #FFFFFF; --bar: #F3F4F6; --panel: #F6F7F9; --hair: #E3E6EA; --line: #CDD2D8; --frame: #C3C8CF;
+  --field: #FFFFFF; --sel: #FCEFD9; --text: #16181D; --muted: #59606A; --accent: #E8A23A; --onAccent: #1A1205;
+  --accentText: #8A4B00; --accentLine: #E2BC80; --danger: #B42318; --dangerLine: #F0C2BD; --ok: #1F7046;
+  --warn: #8A4B00; --warnLine: #E2BC80; --info: #1F5FA8; --track: #E3E6EA; --fill: #B06A00; --chip: #FFFFFF;
+  --tb: #EEF1F6;
+}
+
+/* ---- the document around the drawings -------------------------------------------------------------------------- */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #0B0C0E; color: #C9CDD3; font: 400 14px/1.5 var(--sans); padding: 32px 40px 96px; }
+.doc { max-width: 1100px; }
+.doc-head h1 { font: 500 22px/1.3 var(--sans); color: #E4E6EA; margin-bottom: 6px; }
+.doc-head p { color: #9399A3; max-width: 760px; }
+.doc-nav { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 14px 0 8px; font-size: 13px; }
+.doc-nav a { color: #F2B65A; text-decoration: none; }
+.doc-nav a:hover { text-decoration: underline; }
+.doc-nav a.here { color: #E4E6EA; }
+.doc-notes { margin: 10px 0 0; padding-left: 18px; color: #9399A3; font-size: 13px; max-width: 900px; }
+.doc-notes li { margin: 3px 0; }
+.doc-index { list-style: none; margin-top: 24px; }
+.doc-index li { padding: 14px 0; border-top: 1px solid #23262B; }
+.doc-index a { font: 500 16px var(--sans); color: #F2B65A; text-decoration: none; }
+.doc-index p { color: #9399A3; font-size: 13px; margin-top: 2px; }
+.doc-group { font: 500 12px var(--mono); letter-spacing: .08em; color: #9399A3; margin: 48px 0 0; text-transform: uppercase; }
+
+.state { margin-top: 44px; }
+.caption { display: flex; align-items: baseline; gap: 10px; font: 500 15px/1.3 var(--sans); color: #E4E6EA; margin-bottom: 12px; }
+.caption .num { font: 500 12px var(--mono); color: #9399A3; min-width: 22px; }
+.caption .theme { font: 400 11px var(--mono); letter-spacing: .06em; color: #9399A3; border: 1px solid #30343B; border-radius: 3px;
+                  padding: 1px 6px; text-transform: uppercase; }
+
+/* ---- the window ---------------------------------------------------------------------------------------------- */
+.win { position: relative; width: 1100px; display: flex; flex-direction: column; overflow: hidden; background: var(--win);
+       color: var(--text); font: 400 13px/1.38 var(--sans); border: 1px solid var(--frame); border-radius: 8px;
+       box-shadow: 0 14px 44px rgba(0, 0, 0, .5); }
+.client { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.titlebar { flex: 0 0 32px; height: 32px; display: flex; align-items: center; background: var(--tb); color: var(--text);
+            font: 400 12px/1 "Segoe UI", sans-serif; }
+.titlebar .icon { width: 16px; height: 16px; margin: 0 8px 0 10px; display: block; }
+.titlebar .name { flex: 1; }
+.tb-btn { position: relative; width: 46px; height: 32px; }
+.tb-min::before { content: ""; position: absolute; left: 18px; top: 16px; width: 10px; height: 1px; background: currentColor; }
+.tb-max::before { content: ""; position: absolute; left: 18px; top: 11px; width: 10px; height: 10px; border: 1px solid currentColor; }
+.tb-close::before, .tb-close::after { content: ""; position: absolute; left: 16px; top: 16px; width: 14px; height: 1px;
+                                       background: currentColor; transform: rotate(45deg); }
+.tb-close::after { transform: rotate(-45deg); }
+
+/* ---- shared controls ----------------------------------------------------------------------------------------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; flex: none; height: 28px; padding: 0 10px;
+       background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 3px;
+       font: 400 12px/1 var(--sans); white-space: nowrap; }
+.btn.accent { color: var(--accentText); border-color: var(--accentLine); font-weight: 500; }
+.btn.danger { color: var(--danger); border-color: var(--dangerLine); }
+.btn.warn { color: var(--warn); border-color: var(--warnLine); }
+.btn.focus { border-color: var(--accentText); }              /* keyboard focus (focusring.py) */
+.btn.primary { background: var(--accent); color: var(--onAccent); border-color: var(--accent); border-radius: 4px;
+               padding: 0 18px; font-size: 13px; font-weight: 500; }
+.btn.off { background: transparent; color: var(--muted); border-color: var(--line); }   /* disabled */
+.btn.link { border-color: transparent; padding: 0 2px; height: 24px; }
+.btn.link.accent { color: var(--accentText); }
+.btn.r4 { border-radius: 4px; }
+.btn.t13 { font-size: 13px; }
+.btn.wide { display: flex; width: 100%; }
+.h24 { height: 24px; } .h30 { height: 30px; } .h32 { height: 32px; } .h34 { height: 34px; }
+
+.field { flex: 1; min-width: 200px; height: 32px; display: flex; align-items: center; padding: 0 10px; overflow: hidden;
+         white-space: pre; background: var(--field); color: var(--text); border: 1px solid var(--line); border-radius: 4px;
+         font: 400 13px/1 var(--sans); }
+.field .ph { color: var(--muted); }
+.field.mono { font: 400 12px/1 var(--mono); }
+.field.focus { border-color: var(--accentText); }
+
+.ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.muted { color: var(--muted); }
+.okc { color: var(--ok); }
+.monoline { font: 400 12px/1.45 var(--mono); }
+.secLabel { font: 400 11.5px/1.2 var(--mono); letter-spacing: .08em; color: var(--muted); }
+.secLabel.m { font-weight: 500; }
+svg.tick { width: 16px; height: 16px; flex: none; display: block; }
+
+/* ---- the Read panel (read_screen.py) ------------------------------------------------------------------------- */
+.readBar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--bar);
+           border-bottom: 1px solid var(--hair); }
+.readTag { font: 400 11.5px/1 var(--mono); letter-spacing: .08em; color: var(--accentText); }
+.readTitle { flex: 1; font: 500 13px/1.3 var(--sans); color: var(--text); }
+.readBody { flex: 1; display: flex; min-height: 0; }
+.readText { flex: 1; padding: 28px; overflow: hidden; }
+.readText p { max-width: 640px; font: 400 14px/23px var(--sans); color: var(--text); }
+.readText p + p { margin-top: 14px; }
+.readText .time { font: 400 12px/23px var(--mono); color: var(--accentText); }
+.rail { flex: 0 0 280px; width: 280px; display: flex; flex-direction: column; gap: 16px; padding: 16px; background: var(--panel);
+        border-left: 1px solid var(--hair); }
+.sec { display: flex; flex-direction: column; gap: 8px; }
+.about { display: grid; grid-template-columns: 72px 1fr; gap: 8px; align-items: start; }
+.about .k { font: 400 13px/18px var(--sans); color: var(--muted); }
+.about .v { font: 400 12px/18px var(--sans); color: var(--text); word-break: break-all; }
+.about .v.mono { font-family: var(--mono); }
+.railNote { font: 400 12px/1.45 var(--sans); color: var(--muted); }
+.pair { display: flex; gap: 8px; }
+.pair .btn { flex: 1; }
+.railSep { height: 1px; background: var(--hair); margin: 4px 0; }
+.readFooter { display: flex; align-items: center; padding: 10px 16px; background: var(--bar); border-top: 1px solid var(--hair);
+              font: 400 12px/17px var(--mono); color: var(--muted); }
+.readFooter .ell { flex: 1; }
+
+.readBoxHolder { padding: 24px 28px; }
+.readBox { width: 480px; display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--hair);
+           border-radius: 6px; }
+.readBox.warn { border-color: var(--warnLine); }
+.readBox .tag { font: 500 11px/1.2 var(--mono); color: var(--info); }
+.readBox.warn .tag { color: var(--warn); }
+.readBox .txt { font: 400 14px/1.45 var(--sans); color: var(--text); }
+.readBox .note { font: 400 13px/1.45 var(--sans); color: var(--muted); }
+
+/* ---- the confirm dialog (built like tray.CloseQuestion: 400 px, 16 px margins, 12 px apart) ---------------------- */
+.dialog { position: absolute; left: 50%; top: 130px; width: 402px; margin-left: -201px; background: var(--win);
+          border: 1px solid var(--frame); border-radius: 8px; overflow: hidden;
+          box-shadow: 0 18px 50px rgba(0, 0, 0, .55), 0 2px 8px rgba(0, 0, 0, .3); }
+.dlgBody { display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+.dlgTitle { font: 600 15px/1.3 var(--sans); color: var(--text); }
+.dlgNote { display: flex; flex-direction: column; gap: 2px; }
+.dlgNoteTitle { font: 600 13px/1.4 var(--sans); color: var(--text); }
+.dlgMeta { font: 400 12px/1.4 var(--mono); color: var(--muted); }
+.dlgText { font: 400 13px/1.45 var(--sans); color: var(--muted); }
+.dlgButtons { display: flex; gap: 8px; }
+.dlgButtons .btn { flex: 1; }
+
+/* ---- the board (window.py) ----------------------------------------------------------------------------------- */
+.heading { display: flex; align-items: center; gap: 8px; padding: 10px 16px; background: var(--bar);
+           border-bottom: 1px solid var(--hair); }
+.addBox { flex: 1; height: 34px; display: flex; align-items: center; padding: 0 10px; background: var(--field);
+          border: 1px solid var(--line); border-radius: 4px; font: 400 13px/1 var(--sans); color: var(--muted); }
+.addBtn { height: 34px; }
+.chips { display: flex; gap: 6px; padding-left: 4px; }
+.chip { height: 26px; display: flex; align-items: center; gap: 6px; padding: 0 9px; background: var(--chip);
+        border: 1px solid var(--hair); border-radius: 4px; }
+.chip .n { font: 500 12px/1 var(--mono); color: var(--text); }
+.chip .n.quiet { color: var(--muted); }
+.chip .w { font: 400 12px/1 var(--sans); color: var(--muted); }
+.gear { width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line);
+        border-radius: 4px; color: var(--muted); }
+.gear svg { width: 18px; height: 18px; }
+.replyRow { min-height: 35px; display: flex; align-items: center; gap: 10px; padding: 5px 16px; border-bottom: 1px solid var(--hair); }
+.replyLine { font: 400 12px/1.3 var(--mono); color: var(--muted); }
+.replyLine.ok { color: var(--text); }
+.replyLine.bad { color: var(--danger); }
+.replyRow .btn { padding: 0 8px; }
+.boardBody { flex: 1; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; min-height: 0; }
+.nowPanel { min-height: 108px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; }
+.nowLabel { font: 500 11.5px/1.2 var(--mono); letter-spacing: .08em; color: var(--accentText); }
+.nowDetail { margin-top: 10px; font: 400 13px/1.4 var(--sans); color: var(--muted); }
+.lists { flex: 1; display: flex; gap: 12px; min-height: 0; }
+.listBox { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--hair); border-radius: 6px;
+           overflow: hidden; background: var(--win); }
+.strip { flex: 0 0 33px; height: 33px; display: flex; align-items: center; gap: 12px; padding: 0 12px; background: var(--panel);
+         border-bottom: 1px solid var(--hair); }
+.strip .hdr { flex: 1; font: 500 11.5px/1 var(--mono); letter-spacing: .08em; color: var(--muted); }
+.strip .btn.link { font-weight: 500; }
+.empty { padding: 10px 12px; font: 400 13px/1.4 var(--sans); color: var(--muted); }
+.filedRow { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--hair); }
+.filedRow .mid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.filedRow .title { font: 400 13px/1.35 var(--sans); color: var(--text); }
+.filedRow .meta { font: 400 12px/1.35 var(--mono); color: var(--muted); }
+.filedRow .age { font: 400 12px/1 var(--mono); color: var(--muted); }
+
+/* ---- notices (window._NoticeStack, notices.Notice) ------------------------------------------------------------ */
+.notices { display: flex; flex-direction: column; gap: 8px; }
+.notice { display: flex; gap: 8px; padding: 12px; border: 1px solid var(--hair); border-radius: 6px; }
+.notice.WARN { border-color: var(--warnLine); }
+.notice.ERROR { border-color: var(--dangerLine); }
+.nTag { flex: 0 0 52px; width: 52px; font: 500 11px/18px var(--mono); color: var(--info); }
+.nTag.WARN { color: var(--warn); }
+.nTag.ERROR { color: var(--danger); }
+.nCol { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.nWords { display: flex; gap: 5px; align-items: flex-start; }
+.nTitle { flex: none; font: 600 13px/18px var(--sans); color: var(--text); white-space: nowrap; }
+.nText { flex: 1; min-width: 0; font: 400 13px/18px var(--sans); color: var(--text); }
+.nButtons { display: flex; gap: 6px; }
+.noticeRows { padding: 1px; border: 1px solid var(--hair); border-radius: 6px; }
+.noticeRow { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--hair); }
+.noticeRow:last-child { border-bottom: 0; }
+.noticeRow .nWords { flex: 1; min-width: 0; }
+
+/* ---- Settings pages: Phone setup (phone_screen.py) ------------------------------------------------------------ */
+.pageBar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--bar); border-bottom: 1px solid var(--hair); }
+.pageTitle { font: 500 11.5px/1 var(--mono); letter-spacing: .08em; color: var(--accentText); }
+.pageProgress { flex: 1; font: 400 12px/1.3 var(--mono); color: var(--muted); }
+.pageScroll { flex: 1; display: flex; justify-content: center; }
+.pageCol { width: 760px; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; }
+.pageFooter { display: flex; align-items: center; gap: 8px; min-height: 37px; padding: 10px 16px; background: var(--bar);
+              border-top: 1px solid var(--hair); }
+.group { border: 1px solid var(--hair); border-radius: 6px; overflow: hidden; }
+.groupHead { padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--hair); }
+.groupBody { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 14px; }
+.sText { font: 400 13px/1.45 var(--sans); color: var(--text); }
+.sText.muted { color: var(--muted); }
+.sText.ok { color: var(--ok); }
+.sText b { font-weight: 500; }
+.intro { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.fieldRow { display: flex; align-items: center; gap: 8px; }
+.doneLine { display: flex; align-items: center; gap: 8px; font: 500 13px/1.45 var(--sans); color: var(--ok); }
+.stepRow { display: flex; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--hair); }
+.stepRow:last-child { border-bottom: 0; }
+.mark { flex: 0 0 24px; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;
+        border: 1px solid var(--line); border-radius: 3px; font: 500 12px/1 var(--mono); color: var(--muted); }
+.mark.done { border-color: var(--ok); }
+.mark.done svg { width: 14px; height: 14px; }
+.stepBody { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.stepHead { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-height: 24px; }
+.stepName { font: 500 14px/1.3 var(--sans); color: var(--text); }
+.where { font: 400 11px/1.2 var(--mono); letter-spacing: .04em; color: var(--muted); }
+.optTag { height: 17px; display: inline-flex; align-items: center; padding: 0 5px; border: 1px solid var(--hair); border-radius: 3px;
+          font: 400 10.5px/1 var(--mono); letter-spacing: .06em; color: var(--muted); }
+.flow { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.statusBox { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 10px; background: var(--panel);
+             border: 1px solid var(--hair); border-radius: 4px; }
+.statusBox.tall { gap: 10px; padding: 8px 8px 8px 10px; align-items: flex-start; }
+.statusBox .monoline { flex: 1; }
+.statusBox.tall .monoline { padding-top: 5px; }
+.dateField { flex: 0 0 170px; min-width: 0; width: 170px; }
+
+/* ---- first setup (setup_screen.py) ---------------------------------------------------------------------------- */
+.setupBar { display: flex; justify-content: center; padding: 14px 20px; background: var(--bar); border-bottom: 1px solid var(--hair); }
+.setupInner { width: 640px; display: flex; align-items: center; gap: 12px; }
+.setupInner .logo { width: 34px; height: 34px; display: block; }
+.setupHeading { flex: 1; font: 500 24px/1.2 var(--sans); color: var(--text); }
+.count { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.count .monoline { color: var(--muted); }
+.track { width: 180px; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.track i { display: block; height: 6px; border-radius: 3px; background: var(--fill); }
+.setupScroll { flex: 1; display: flex; justify-content: center; padding: 0 20px; }
+.setupHolder { width: 640px; padding: 18px 0 24px; }
+.setupGroup { border-bottom: 1px solid var(--hair); }
+.setupRow { border-top: 1px solid var(--hair); }
+.setupHead { display: flex; align-items: center; gap: 14px; min-height: 42px; padding: 14px 2px 14px; }
+.setupHead svg { width: 20px; height: 20px; flex: none; display: block; }
+.setupName { font: 500 14px/1.3 var(--sans); color: var(--text); white-space: nowrap; }
+.setupSummary { flex: 1; text-align: right; font: 400 13px/1.3 var(--sans); color: var(--muted); }
+.setupStepBody { display: flex; flex-direction: column; gap: 12px; padding: 4px 0 18px 34px; }
+.modeChoices { display: flex; flex-direction: column; gap: 8px; }
+.modeChoice { display: flex; flex-direction: column; gap: 2px; min-height: 56px; padding: 10px 14px; border: 1px solid var(--hair);
+              border-radius: 6px; }
+.modeChoice.on { background: var(--sel); border-color: var(--accentLine); }
+.modeChoice .t { font: 500 14px/1.35 var(--sans); color: var(--text); }
+.modeChoice .w { font: 400 13px/1.45 var(--sans); color: var(--muted); }
+.laterLabel { padding-top: 22px; padding-bottom: 8px; }
+.setupFooter { display: flex; justify-content: center; padding: 12px 20px; background: var(--bar); border-top: 1px solid var(--hair); }
+.setupFooter .setupInner .monoline { flex: 1; color: var(--muted); }
