@@ -1161,6 +1161,26 @@ def test_open_in_obsidian_opens_nothing_for_a_folder_missing_from_a_readable_lis
     assert window.replyLine.textFormat() == Qt.TextFormat.PlainText
 
 
+@pytest.mark.parametrize("vaults, expect_obsidian", [
+    ("the folder", True),        # Obsidian knows the folder: the note opens there
+    ("a parent", True),          # a larger vault holding the folder counts (design D2)
+    ("elsewhere", False),        # a readable list without it: Windows' own app, exactly as in 0.2.0 (no reply)
+    (None, False),               # no list (no Obsidian, or unreadable): Windows' own app
+])
+def test_the_rows_open_note_opens_in_obsidian_when_it_knows_the_folder_else_windows_app(
+        make_fake, qtbot, fake, opened, repo, obsidian_list, vaults, expect_obsidian):
+    paths = {"the folder": [repo], "a parent": [repo.parent], "elsewhere": [repo.parent / "somewhere-else"]}
+    if vaults is not None:
+        obsidian_list(other_vaults(*paths[vaults]))
+    fake.filed_rows.append(filed("First", rel="tiktok/2026-11-19-first.md"))
+    window = make_fake()
+    wait_for(qtbot, lambda: len(rows(window)) == 1)
+    qtbot.mouseClick(button(rows(window)[0], "openNoteButton"), Qt.MouseButton.LeftButton)
+    note = repo / "tiktok/2026-11-19-first.md"
+    assert opened == [progress.obsidian_url(note) if expect_obsidian else note]
+    assert "Obsidian" not in window.replyLine.text()  # the row never shows the "doesn't know this folder" reply
+
+
 @pytest.mark.parametrize("keep_as", ["library", "folder"])
 def test_open_in_obsidian_opens_a_folder_the_list_has(make_fake, qtbot, opened, repo, obsidian_list, keep_as):
     obsidian_list(other_vaults(repo.parent / "somewhere-else", str(repo).upper() + "\\"))  # written another way

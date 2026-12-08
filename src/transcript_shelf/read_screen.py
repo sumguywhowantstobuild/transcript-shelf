@@ -508,6 +508,11 @@ class ReadScreen(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(8)
         column.addWidget(self._section("THE FILE"))
+        # Plan 4 design D2: Open in Obsidian is the first action under THE FILE, the accent one.
+        self.obsidianButton = self._rail_button(_outlined_button("openObsidian", "Open in Obsidian", height=32, accent=True),
+                                                32, 12)
+        self.obsidianButton.clicked.connect(self._open_in_obsidian)
+        column.addWidget(self.obsidianButton)
         row = QHBoxLayout()
         row.setSpacing(8)
         self.openButton = self._rail_button(_outlined_button("openFile", "Open file", height=32), 32, 12)
@@ -690,7 +695,7 @@ class ReadScreen(QWidget):
             return
         self._saved(path, ".srt", data, SAVE_SUBS_TITLE if self._captions == "short" else SAVE_LONG_TITLE)
 
-    def _open(self, target: Path) -> None:
+    def _open(self, target: str | Path) -> None:
         try:
             self._open_outside(target)
         except (OSError, ValueError):
@@ -700,6 +705,18 @@ class ReadScreen(QWidget):
         path = self._path()
         if path is not None:
             self._open(path)
+
+    def _open_in_obsidian(self) -> None:
+        """The note's own checked path as an ``obsidian://`` address. When Obsidian's readable vault list has neither the
+        folder nor a vault holding it, nothing opens and the footer says what to do in Obsidian (the board's own words);
+        when the list can't be read it opens anyway, as the board's Open in Obsidian does."""
+        path = self._path()
+        if path is None:
+            return
+        if progress.obsidian_knows(self._repo) is False:
+            self._say(progress.obsidian_unknown_reply(self._repo).text, "plain")
+            return
+        self._open(progress.obsidian_url(path))
 
     def _show_folder(self) -> None:
         path = self._path()

@@ -1926,11 +1926,17 @@ class MainWindow(QMainWindow):
         if path is None:
             self.show_reply(Reply("bad", NOT_IN_FOLDER))
             return
+        # Plan 4 design D2: in Obsidian when Obsidian knows the folder (as a vault or inside one); in every other case
+        # (no Obsidian, an unreadable list, a list without it) in Windows' own app for .md files, exactly as before.
+        if progress.obsidian_knows(self._repo) is True:
+            self._open(progress.obsidian_url(path), "That note could not be opened.")
+            return
         self._open(path, "That note could not be opened.")
 
     def _open_obsidian(self) -> None:
-        """Open the transcripts folder in Obsidian, which resolves ``obsidian://open?path=`` only for a folder it already has as
-        a vault. When its own vault list is readable and does not hold the folder, nothing is opened and the reply says what to
+        """Open the transcripts folder in Obsidian, which resolves ``obsidian://open?path=`` only inside a vault it already has
+        (the folder itself or a vault holding it). When its own vault list is readable and does not hold the folder, nothing is
+        opened and the reply says what to
         do in Obsidian; when the list cannot be read the button opens as it always did. (The list is one small local file, read
         here on the window's thread as the button is pressed: no wait worth a background job.)"""
         if self._repo is None:

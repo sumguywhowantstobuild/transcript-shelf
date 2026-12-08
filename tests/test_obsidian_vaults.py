@@ -57,12 +57,20 @@ def test_paths_are_compared_by_windows_rules(appdata, written):
 
 
 @pytest.mark.parametrize("written", [
-    r"C:\Users\MU-person\Transcripts2", r"C:\Users\MU-person\Transcripts\inner", r"C:\Users\MU-person",
+    r"C:\Users\MU-person\Transcripts2", r"C:\Users\MU-person\Transcripts\inner", r"C:\Users\MU-person\Trans",
     r"D:\Users\MU-person\Transcripts", r"\\MU-server\share\Transcripts",
 ])
-def test_only_the_same_folder_counts(appdata, written):
+def test_only_the_folder_or_a_vault_holding_it_counts(appdata, written):
     write_list(appdata, {"vaults": {"a": vault(written)}})
     assert obsidian_knows(FOLDER) is False
+
+
+@pytest.mark.parametrize("written", [r"C:\Users\MU-person", "c:/users/mu-person/", r"C:\Users"])
+def test_a_vault_that_contains_the_folder_counts_as_knowing_it(appdata, written):
+    """Plan 4 design D2: the transcripts folder inside a larger vault opens there (Obsidian matches ``path`` against the vault
+    that holds it and opens the rest as the file)."""
+    write_list(appdata, {"vaults": {"a": vault(written)}})
+    assert obsidian_knows(FOLDER) is True
 
 
 def test_no_vault_entry_is_looked_up_on_the_file_system(appdata, monkeypatch):

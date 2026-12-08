@@ -8,7 +8,7 @@ lookup is a fake."""
 import re
 import threading
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
@@ -561,6 +561,68 @@ def test_open_file_and_show_in_folder_go_through_note_path(make, repo, outside):
     footer = child(screen, QLabel, "readFooterText")
     assert footer.text() == "That note is not inside the transcripts folder, so it was not opened."
     assert footer.property("kind") == "bad"
+
+
+def _vault_list(tmp_path, monkeypatch, *paths) -> None:
+    import json
+
+    appdata = tmp_path / "appdata"
+    (appdata / "obsidian").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("APPDATA", str(appdata))
+    vaults = {f"v{n}": {"path": str(path), "ts": 1} for n, path in enumerate(paths)}
+    (appdata / "obsidian" / "obsidian.json").write_text(json.dumps({"vaults": vaults}), encoding="utf-8")
+
+
+def test_open_in_obsidian_builds_the_address_from_the_checked_path(make, repo, outside, tmp_path, monkeypatch):
+    """Plan 4 design D2: Open in Obsidian is the first action under THE FILE, the accent button; it opens the note's own
+    checked path as an ``obsidian://`` address the opener allows (spaces, non-ASCII and ``#`` percent-encoded)."""
+    from transcript_shelf import progress
+    from transcript_shelf.opener import allowed
+
+    _vault_list(tmp_path, monkeypatch, repo)
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
+    screen = make(rel=rel)
+    button = child(screen, QPushButton, "openObsidian")
+    assert button.text() == "Open in Obsidian" and button.property("tone") == "accent"
+    file_buttons = [b.objectName() for b in screen.findChildren(QPushButton) if b.objectName() in
+                    ("openObsidian", "openFile", "showFolder")]
+    assert file_buttons[0] == "openObsidian"  # first under THE FILE
+    button.click()
+    assert outside.opened == [progress.obsidian_url(repo / rel)]
+    assert allowed(outside.opened[0])
+    odd = PureWindowsPath(r"C:\Users\Some One\Notes #1\tiktok\ç note.md")
+    address = progress.obsidian_url(odd)
+    assert allowed(address) and all(c not in address.removeprefix("obsidian://open?path=") for c in " #ç\\:")
+
+
+def test_when_obsidian_does_not_know_the_folder_the_existing_reply_shows(make, repo, outside, tmp_path, monkeypatch):
+    from transcript_shelf import progress
+
+    _vault_list(tmp_path, monkeypatch, repo.parent / "somewhere-else")
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
+    screen = make(rel=rel)
+    child(screen, QPushButton, "openObsidian").click()
+    assert outside.opened == []
+    footer = child(screen, QLabel, "readFooterText")
+    assert footer.text() == progress.obsidian_unknown_reply(repo).text and footer.property("kind") == "plain"
+
+
+def test_a_note_outside_the_folder_is_never_opened_in_obsidian(make, repo, outside, tmp_path, monkeypatch):
+    from test_repo import make_dir_link
+
+    _vault_list(tmp_path, monkeypatch, repo)
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
+    screen = make(rel=rel)
+    other = repo.parent / "elsewhere-obsidian"
+    other.mkdir()
+    (other / rel.rpartition("/")[2]).write_text("secret", encoding="utf-8")
+    (repo / rel).unlink()
+    (repo / "tiktok").rmdir()
+    make_dir_link(repo / "tiktok", other)
+    child(screen, QPushButton, "openObsidian").click()
+    assert outside.opened == []
+    assert child(screen, QLabel, "readFooterText").text() == (
+        "That note is not inside the transcripts folder, so it was not opened.")
 
 
 def test_an_app_that_cannot_open_is_told(make, outside):

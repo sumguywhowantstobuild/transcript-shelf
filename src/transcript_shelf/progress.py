@@ -627,9 +627,10 @@ _OBSIDIAN_LIST_LIMIT = 1_000_000  # Obsidian's own list is a few lines; a file t
 
 
 def obsidian_knows(folder: PurePath) -> bool | None:
-    """Whether Obsidian has ``folder`` as a vault, read (only read) from its own list, ``%APPDATA%\\obsidian\\obsidian.json``
-    (``{"vaults": {"<id>": {"path": "C:\\\\...", ...}}}``). Obsidian opens ``obsidian://open?path=`` only for a folder it
-    already has, and says "Vault not found" for any other. True when a vault is that folder (the paths are compared as text by
+    """Whether Obsidian has ``folder`` as a vault or inside one, read (only read) from its own list,
+    ``%APPDATA%\\obsidian\\obsidian.json`` (``{"vaults": {"<id>": {"path": "C:\\\\...", ...}}}``). Obsidian opens
+    ``obsidian://open?path=`` only inside a vault it already has, and says "Vault not found" for any other place. True when a
+    vault is that folder or holds it (the paths are compared as text by
     Windows' rules: case, slashes, a trailing separator, dot parts; no vault path is ever looked up on the file system, so a
     listed share that is gone is not touched, and a folder reached through a link is not matched); False when the list was
     read, every entry was a full Windows path and none is it; None, "don't know", for a missing, unreadable, too large or
@@ -650,11 +651,16 @@ def obsidian_knows(folder: PurePath) -> bool | None:
     if not isinstance(vaults, dict):
         return None
     understood = True
+    wanted = ntpath.normcase(ntpath.normpath(str(folder)))
     for entry in vaults.values():
         path = entry.get("path") if isinstance(entry, dict) else None
         if not isinstance(path, str) or "\x00" in path or not ntpath.isabs(path):
             understood = False  # not a full Windows path (empty, relative, drive-relative): no answer can be read from it
-        elif ntpath.normcase(ntpath.normpath(path)) == ntpath.normcase(ntpath.normpath(str(folder))):
+            continue
+        vault = ntpath.normcase(ntpath.normpath(path))
+        # The folder itself, or a larger vault holding it (plan 4 design D2: Obsidian matches ``path`` against the vault
+        # that holds it and opens the rest inside that vault).
+        if wanted == vault or wanted.startswith(vault.rstrip("\\") + "\\"):
             return True
     return False if understood else None
 

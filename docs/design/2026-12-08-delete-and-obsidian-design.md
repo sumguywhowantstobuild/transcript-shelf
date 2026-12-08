@@ -47,7 +47,7 @@ Each decision gives options and a pick. Ariel approves or changes the picks.
 
 ### D2. Where "Open in Obsidian" lives
 
-- **A (pick):** it becomes the first action under THE FILE, as the accent button. The row's "Open note" also opens in
+- **A (pick):** it becomes the first action under THE FILE, as the accent button. The row's "Open note" (and the reply line's, the same button) also opens in
   Obsidian when Obsidian knows the folder, either as a vault of its own or inside a larger vault. In every other case
   (Obsidian not installed, its vault list unreadable, or this folder not in it) the row's Open note opens the file in
   Windows' own app for `.md` files, exactly as in 0.2.0.
