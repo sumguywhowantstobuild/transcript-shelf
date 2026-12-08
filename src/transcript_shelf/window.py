@@ -1662,7 +1662,7 @@ class MainWindow(QMainWindow):
         lookup = {} if self._caption_file is None else {"caption_file": self._caption_file}
         page = ReadScreen(self._repo, rel, home=self._home, filing_id=filing_id, captions=captions,
                           open_outside=self._open_outside, narrow=self._narrow,
-                          delete=None if self._folder_mode else self._delete_hooks(), **lookup)
+                          delete=self._delete_hooks(), **lookup)
         page.leave.connect(self._close_read)
         page.deleted.connect(self._deleted_from_read)
         self._read_page = page
@@ -1691,10 +1691,17 @@ class MainWindow(QMainWindow):
 
     def _delete_hooks(self):
         """What the Read panel deletes with, for the folder as it is now. The jobs hold the folder, the working folder and the
-        line (never the window), and reach ``commit`` through the module as they run."""
+        line (never the window), and reach ``commit`` (a study library) or ``recycle`` (a plain folder, which makes no git call
+        and sends the note to the Recycle Bin) through the module as they run."""
         from transcript_shelf import read_screen  # the panel uses this module's widgets, so it is imported when needed
 
         repo, home, line = self._repo, self._home, self._line
+        if self._folder_mode:
+            from transcript_shelf import recycle
+
+            return read_screen.DeleteHooks(lambda rel: recycle.folder_facts(repo, rel),
+                                           lambda rel: recycle.delete_folder_note(repo, rel), self._delete_thread().submit,
+                                           lambda parent, prompt: read_screen.ask_delete(parent, prompt))
         store = line if hasattr(line, "outbox_remove") else None  # (the line on disk holds the outbox)
 
         def facts(rel: str):
@@ -1729,14 +1736,19 @@ class MainWindow(QMainWindow):
 
     def _note_deleted(self, done) -> None:
         """A note was deleted: its filed row leaves the board (kept here, so that bringing the note back puts it on the board
-        as it was), the reply line says so with Bring it back, and the worker is asked to send the commit."""
+        as it was), the reply line says so with Bring it back, and the worker is asked to send the commit. In a plain folder
+        the note is in the Recycle Bin, which is the way back: no button, no row kept, no commit to send."""
         try:
             for row in self._line.filed_remove(done.rel, self._repo_key):
-                self._removed_rows[done.rel] = row
+                if not self._folder_mode:
+                    self._removed_rows[done.rel] = row
         except Exception:  # the row is only a list entry: the note is deleted whatever the line says
             pass
-        self.show_reply(Reply("plain", done.result.message, restore_rel=done.rel))
-        self._box.request_push()
+        if self._folder_mode:
+            self.show_reply(Reply("plain", done.result.message))
+        else:
+            self.show_reply(Reply("plain", done.result.message, restore_rel=done.rel))
+            self._box.request_push()
         self._draw_lists()
 
     def _run_job(self, work: Callable[[], object], done: str, *args: object) -> None:

@@ -872,3 +872,26 @@ def test_the_note_is_checked_again_at_the_click(make, bg):
     screen_path(screen).mkdir()  # a folder named like a note is no note either
     child(screen, QPushButton, "deleteNote").click()
     assert deleter.facts_asked == [] and deleter.deleted == []
+
+
+# ---- Delete… in a plain folder (design D3: the Recycle Bin; no deleted list, nothing edited is saved first) ----------------
+
+FOLDER_WORDS = "It goes to the Recycle Bin. You can restore it from there."
+
+
+def test_a_plain_folders_question_says_recycle_bin_and_the_delete_is_the_same_job(make, bg, qtbot):
+    from transcript_shelf.commit import DeleteFacts
+
+    deleter = Deleter(bg, facts=DeleteFacts("Three n8n tricks I use on every client build", "tiktok", "folder", False))
+    screen = make(delete=deleter.hooks())
+    with qtbot.waitSignal(screen.deleted, timeout=10000):
+        child(screen, QPushButton, "deleteNote").click()
+    (prompt,) = deleter.prompts
+    assert prompt.words == FOLDER_WORDS and prompt.title == deleter.facts.title and prompt.site == "TikTok"
+    assert deleter.deleted == [screen._rel]
+    from transcript_shelf.read_screen import DeleteQuestion
+
+    dialog = DeleteQuestion(prompt)
+    qtbot.addWidget(dialog)
+    assert child(dialog, QLabel, "deleteWords").text() == FOLDER_WORDS
+    assert child(dialog, QLabel, "deleteWords").textFormat() == Qt.TextFormat.PlainText

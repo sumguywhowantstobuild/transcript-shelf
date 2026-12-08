@@ -3,7 +3,7 @@
 The bar holds ``‹ Board``, the label READ and the note's title. The words fill the left, scrollable and selectable, each
 paragraph led by its time in the accent text colour. A 280 px rail holds ABOUT (platform, length, when it was filed, the
 source link as plain text), COPY AND SAVE (Copy all, Save as text…, Save subtitles…) and THE FILE (Open file, Show in
-folder, then, after a divider, Delete… in a study library); a footer line says what was done. Narrow, the rail drops below
+folder, then, after a divider, Delete…); a footer line says what was done. Narrow, the rail drops below
 the text. A note the checker refuses shows the WARN box and only THE FILE.
 
 Delete… asks first (``DeleteQuestion``: the title and site as plain text, Cancel the default, closing it cancels), and nothing
@@ -102,10 +102,14 @@ DELETE_FILE_WORDS = ("It leaves your folder. It came from a video file, not a li
 DELETE_NO_ID_WORDS = ("It leaves your folder. The video won't be refused if it's shared again. It can be brought back only "
                       "from the line that says it was deleted, until your next add, drop or delete.")
 DELETE_EDITED_WORDS = " Your edits are saved first, so they come back with it."
+DELETE_FOLDER_WORDS = "It goes to the Recycle Bin. You can restore it from there."
 
 
 def delete_words(facts: DeleteFacts) -> str:
-    """What the question says of this note in a study library: what happens, and how it comes back (design D3)."""
+    """What the question says of this note: in a study library, what happens and how it comes back; in a plain folder (kind
+    "folder"), that it goes to the Recycle Bin and nothing is saved first (design D3)."""
+    if facts.kind == "folder":
+        return DELETE_FOLDER_WORDS
     base = {"link": DELETE_LINK_WORDS, "file": DELETE_FILE_WORDS}.get(facts.kind, DELETE_NO_ID_WORDS)
     return base + (DELETE_EDITED_WORDS if facts.edited else "")
 
@@ -324,8 +328,8 @@ class ReadScreen(QWidget):
     """``leave`` is sent by ``‹ Board``. ``rel`` is the note's name in ``repo`` (the transcripts folder); ``filing_id`` and
     ``captions`` are what the row says about the subtitles kept for it (``captions``: "short", "kept" (the long captions),
     "failed", "none", or None for a row filed before they were kept); ``home`` is the working folder the caption lookup is given.
-    ``delete`` (a study library only; None offers no Delete…) is what the panel deletes with; ``deleted`` says how a delete
-    ended (a ``DeleteDone``)."""
+    ``delete`` (None offers no Delete…) is what the panel deletes with, for a study library or a plain folder alike; ``deleted``
+    says how a delete ended (a ``DeleteDone``)."""
 
     leave = Signal()
     deleted = Signal(object)
@@ -514,7 +518,7 @@ class ReadScreen(QWidget):
         row.addWidget(self.folderButton, 1)
         column.addLayout(row)
         self.deleteButton: QPushButton | None = None
-        if self._hooks is not None:  # a study library: Delete… is the last action, after a divider
+        if self._hooks is not None:  # Delete… is the last action, after a divider
             divider = QFrame()
             divider.setObjectName("readDivider")
             divider.setFixedHeight(1)

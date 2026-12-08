@@ -4677,6 +4677,91 @@ def test_a_refusal_keeps_the_panel_open_and_shows_the_reason(make_library, qtbot
     assert window.replyLine.text().startswith("› Not deleted: ")  # also where the person lands after ‹ Board
 
 
+# ---- deleting a note from a plain folder: to the Recycle Bin, never through git ---------------------------------------------
+
+BIN_WORDS = ("Not deleted: the Recycle Bin on this drive is off or too small, and Transcript Shelf never deletes a note for "
+             "good. Delete it yourself in File Explorer if you're sure.")
+
+
+@pytest.fixture
+def folder_note(tmp_path, store):
+    """A plain folder (no git) with one note, filed today as the board knows it; the folder and the note's name."""
+    from test_delete import file_it
+
+    from transcript_shelf.line import FiledNote, folder_key
+
+    folder = tmp_path / "plain"
+    rel = file_it(folder, committed=False)
+    store.add("https://www.youtube.com/watch?v=abc123", "")
+    store.done(store.next().id, FiledNote(rel, "How to tie a bowline knot", "youtube", ("knots",), NOON - 60,
+                                          folder_key(folder)))
+    return folder, rel
+
+
+@pytest.fixture
+def make_folder(qtbot, store, box, clock, wall, opened, tmp_path, folder_note, monkeypatch):
+    """A window on the plain folder, the question answered Delete, and the one real shell call replaced by one that takes the
+    file away as the Recycle Bin would (the guard of conftest.py fails the test that does not)."""
+    import os
+
+    from transcript_shelf import read_screen, recycle
+
+    asked, sent = [], []
+
+    def ask(parent, prompt):
+        asked.append(prompt)
+        return True
+
+    def shell(path, flags):
+        sent.append((path, flags))
+        os.unlink(path)
+        return recycle.ShellOutcome(0, False, False, True)
+
+    monkeypatch.setattr(read_screen, "ask_delete", ask)
+    monkeypatch.setattr(recycle, "_shell_call", shell)
+    monkeypatch.setattr(recycle, "_bin_will_take", lambda path: True)
+    build = _builder(qtbot, store, box, clock, wall, opened, tmp_path, folder_note[0])
+
+    def make():
+        return build(keep_as="folder")
+
+    make.asked, make.sent = asked, sent
+    return make
+
+
+def test_a_plain_folders_delete_goes_to_the_recycle_bin_and_offers_no_bring_back(make_folder, qtbot, folder_note, store, box):
+    folder, rel = folder_note
+    window = make_folder()
+    page = _read_the_note(window, qtbot)
+    assert page.findChild(QPushButton, "deleteNote").isVisibleTo(page)  # a folder has Delete… too
+    page.findChild(QPushButton, "deleteNote").click()
+    wait_for(qtbot, lambda: window._read_page is None)
+    (prompt,) = make_folder.asked
+    assert prompt.words == "It goes to the Recycle Bin. You can restore it from there." and prompt.site == "YouTube"
+    assert prompt.title == "How to tie a bowline knot"
+    assert not (folder / rel).exists() and [call[0] for call in make_folder.sent] == [str(folder / rel)]
+    assert store.filed_today(NOON) == []
+    wait_for(qtbot, lambda: len(rows(window)) == 0 and window.filedHeader.text() == "FILED TODAY 0")
+    assert window.replyLine.text() == "› Deleted: How to tie a bowline knot. It's in the Recycle Bin."
+    assert not window.bringButton.isVisible()  # Windows' Recycle Bin is the way back in a folder
+    assert box.take_push_request() is False  # no backup of a folder to ask for
+    assert not (folder / ".git").exists()  # and no git was started in it
+
+
+def test_a_plain_folders_refused_delete_keeps_the_note_the_row_and_the_panel(make_folder, qtbot, folder_note, monkeypatch):
+    from transcript_shelf import recycle
+
+    folder, rel = folder_note
+    monkeypatch.setattr(recycle, "_bin_will_take", lambda path: False)  # the drive's Recycle Bin is off
+    window = make_folder()
+    page = _read_the_note(window, qtbot)
+    footer = page.findChild(QLabel, "readFooterText")
+    page.findChild(QPushButton, "deleteNote").click()
+    wait_for(qtbot, lambda: footer.text() == BIN_WORDS)
+    assert window.replyLine.text() == "› " + BIN_WORDS
+    assert window._read_page is page and (folder / rel).is_file() and make_folder.sent == [] and len(rows(window)) == 1
+
+
 def _refusal(box, title="How to tie a bowline knot", video_id="abc123"):
     from transcript_shelf.progress import finished_reporter
     from transcript_shelf.worker import Outcome
