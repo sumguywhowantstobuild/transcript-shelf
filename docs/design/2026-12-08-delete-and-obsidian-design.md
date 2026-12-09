@@ -227,9 +227,16 @@ Finish deleting, Save my edit.
 
 Each of these is drawn (drawings 20 to 22), with the "Deleting…" state (in the Read panel's footer line, since the
 board's reply line is hidden while Read is open). Two build notes from the drawings: the reply line wraps to a second
-line rather than cutting a long reply with an ellipsis (today it elides), and a one-button notice row draws its
-button in the accent colour when that button is the main action (Save my edits), where today a row's button follows
-the notice level.
+line rather than cutting a long reply with an ellipsis (up to four lines; the Read panel's footer line does the same),
+and a one-button notice row draws its button in the accent colour when that button is the main action (Save my edits),
+where a row's button otherwise follows the notice level.
+
+Settled when the screens were put beside the drawings (2026-12-09), where a drawing and the app's own rules differed:
+the Cancel button shows its focus ring only when the keyboard was used last, as every button does; the Read panel's
+buttons are dimmed while the question is open and while the delete runs; a ticked step's Done button stays green, as
+before; a button with nothing to act on looks disabled (Check now and Copy with no inbox name or key); after a bring
+back that failed, its button stays on the reply so it can be tried again; and an open setup step shows its words under
+its name, not beside it.
 
 ## Out of scope
 

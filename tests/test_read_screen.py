@@ -646,6 +646,37 @@ def test_when_obsidian_does_not_know_the_folder_the_existing_reply_shows(make, r
     assert footer.text() == progress.obsidian_unknown_reply(repo).text and footer.property("kind") == "plain"
 
 
+def test_the_obsidian_reply_is_shown_whole_with_the_boards_copy_folder(make, repo, outside, tmp_path, monkeypatch):
+    """The footer runs the words onto a second line instead of cutting them, and offers Copy folder as the board's reply
+    does: the folder goes to the clipboard, the words say what to do next, and it can be copied again."""
+    from PySide6.QtWidgets import QApplication
+
+    from transcript_shelf import progress
+
+    _vault_list(tmp_path, monkeypatch, repo.parent / "somewhere-else")
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
+    screen = make(rel=rel)
+    footer = child(screen, QLabel, "readFooterText")
+    assert not shown(screen, QPushButton, "readCopyFolder")
+    child(screen, QPushButton, "openObsidian").click()
+    QApplication.processEvents()
+    words = progress.obsidian_unknown_reply(repo).text
+    lines = footer.shown_lines()
+    # the folder's path is long: two lines or more, and nothing cut (a line may break inside the path, at a hyphen)
+    assert len(lines) >= 2 and "".join(lines).replace(" ", "") == words.replace(" ", "")
+    button = child(screen, QPushButton, "readCopyFolder")
+    assert shown(screen, QPushButton, "readCopyFolder") and button.text() == "Copy folder"
+    assert button.property("tone") == "accent"
+    assert button.geometry().right() <= screen.width() - 16 and button.geometry().left() >= footer.geometry().right()
+    button.click()
+    assert outside.copied == [str(repo)] and outside.opened == []
+    assert footer.text() == progress.OBSIDIAN_COPIED and shown(screen, QPushButton, "readCopyFolder")
+    button.click()
+    assert outside.copied == [str(repo), str(repo)]
+    child(screen, QPushButton, "copyAll").click()  # any other words in the footer: the button goes with its reply
+    assert not shown(screen, QPushButton, "readCopyFolder")
+
+
 def test_a_note_outside_the_folder_is_never_opened_in_obsidian(make, repo, outside, tmp_path, monkeypatch):
     from test_repo import make_dir_link
 
@@ -804,8 +835,8 @@ class Deleter:
 def rail_buttons(screen):
     """Every button of the panel a job turns off (Save subtitles… is on or off by what was kept, so a test that needs it on
     gives the panel a kept file and looks at it by itself)."""
-    return [child(screen, QPushButton, name) for name in ("copyAll", "saveText", "openFile", "showFolder", "deleteNote",
-                                                           "readBack")]
+    return [child(screen, QPushButton, name) for name in ("copyAll", "saveText", "openObsidian", "openFile", "showFolder",
+                                                           "deleteNote", "readBack")]
 
 
 def test_delete_is_the_last_action_of_the_file_after_a_divider_and_only_when_it_is_offered(make, bg):
@@ -871,6 +902,28 @@ def test_the_confirm_names_the_title_as_plain_text(qtbot, qapp):
     assert dialog.cancelButton.isDefault()  # Cancel is the default, so Enter never deletes
     assert dialog.deleteButton.text() == "Delete" and dialog.cancelButton.text() == "Cancel"
     assert not dialog.deleteButton.isDefault()
+
+
+@pytest.mark.parametrize("title", ["How to read a balance sheet", "A title that goes on and on " * 8])
+@pytest.mark.parametrize("words", [LINK_WORDS, LINK_WORDS + EDIT_WORDS, FILE_WORDS + EDIT_WORDS, NO_ID_WORDS + EDIT_WORDS,
+                                   "It goes to the Recycle Bin. You can restore it from there."])
+def test_the_confirm_has_room_for_every_line_of_its_words(qtbot, qapp, words, title):
+    """The dialog is 400 px wide whatever it says, so its height follows the wrapped words: the longest ones (a note edited
+    by hand, drawing 3b) lost their last two lines, with "Your edits are saved first" among them."""
+    from PySide6.QtWidgets import QApplication
+
+    from transcript_shelf.read_screen import DeletePrompt, DeleteQuestion
+
+    dialog = DeleteQuestion(DeletePrompt(title, "YouTube", "8 Dec", words))
+    qtbot.addWidget(dialog)
+    dialog.show()
+    QApplication.processEvents()
+    assert dialog.width() == 400
+    for name in ("deleteNoteTitle", "deleteWords"):
+        label = child(dialog, QLabel, name)
+        assert label.height() >= label.heightForWidth(label.width()), name  # room for each wrapped line
+    assert dialog.cancelButton.geometry().bottom() <= dialog.height() - 16  # the buttons keep the dialog's own margin
+    assert dialog.deleteButton.geometry().top() > child(dialog, QLabel, "deleteWords").geometry().bottom()
 
 
 def test_cancel_and_closing_the_confirm_delete_nothing(make, bg, qtbot):

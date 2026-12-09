@@ -327,9 +327,10 @@ class _Page(QWidget):
         self._footer_row.setSpacing(8)
         return footer
 
-    def _step_row(self, number: int, title: str, where: str, last: bool = False) -> tuple[QFrame, _StepMark, QVBoxLayout]:
+    def _step_row(self, number: int, title: str, where: str, last: bool = False,
+                  optional: bool = False) -> tuple[QFrame, _StepMark, QVBoxLayout]:
         """One step: its mark, the title and the mono where-tag (wrapping under each other when narrow), and a column for the
-        text and the controls."""
+        text and the controls. ``optional`` adds the small bordered OPTIONAL tag after the where-tag, on the same line."""
         prefix = self._prefix
         row = QFrame()
         row.setObjectName(f"{prefix}Step{number}")
@@ -349,7 +350,15 @@ class _Page(QWidget):
         tag = _text(f"{prefix}Where{number}", wrap=False, muted=True)
         tag.setFont(theme.mono(11, spacing_em=0.04))
         ui.plain(tag, where)
-        body.addWidget(_flow(name, tag, hspacing=10, vspacing=2))
+        heading = [name, tag]
+        if optional:
+            chip = _text(f"{prefix}Optional{number}", wrap=False)
+            chip.setProperty("role", "optionalTag")
+            chip.setFont(theme.mono(10.5, spacing_em=0.06))
+            chip.setFixedHeight(17)
+            ui.plain(chip, "OPTIONAL")
+            heading.append(chip)
+        body.addWidget(_flow(*heading, hspacing=10, vspacing=2))
         outer.addLayout(body, 1)
         return row, mark, body
 
@@ -489,11 +498,21 @@ class PhonePage(_Page):
         self.phoneProgress = _label("phoneProgress", theme.mono(12), wrap=True)  # wraps, so a narrow bar never holds it wide
         self.phoneProgress.setProperty("role", "settingsMuted")
         self._bar_row.addWidget(self.phoneProgress, 1)
+        # The line over THIS LAPTOP at 5 of 5: a green tick and the done words once shares can arrive, else the words alone.
         self.phoneDoneLine = _text("phoneDoneLine")
         _show(self.phoneDoneLine, "")
+        self._done_tick = _Tick()
+        self._done_tick.setObjectName("phoneDoneTick")
+        self._done_row = QWidget()
+        done_row = QHBoxLayout(self._done_row)
+        done_row.setContentsMargins(0, 0, 0, 0)
+        done_row.setSpacing(6)
+        done_row.addWidget(self._done_tick, 0, Qt.AlignmentFlag.AlignTop)
+        done_row.addWidget(self.phoneDoneLine, 1)
+        self._done_row.hide()
         self.phoneReply = _mono_line("phoneReply")
         self._footer_row.addWidget(self.phoneReply, 1)
-        self._column.addWidget(self.phoneDoneLine)
+        self._column.addWidget(self._done_row)
         self._column.addWidget(self._build_laptop(saved.inbox_repo))
         self._column.addWidget(self._build_steps())
         self._column.addWidget(self._build_help())
@@ -510,8 +529,9 @@ class PhonePage(_Page):
         self.phoneLaptopGuide = _link_button("phoneLaptopGuide", "How to make these", True, QFont.Weight.Medium)
         self.phoneLaptopGuide.setProperty("section", "making-the-inbox")  # read back by the one slot, like the steps' guides
         self.phoneLaptopGuide.clicked.connect(self._guide_pressed)
-        body.addWidget(self.phoneLaptopIntro)
-        body.addWidget(self.phoneLaptopGuide, 0, Qt.AlignmentFlag.AlignLeft)
+        # The link follows the sentence on its line, and goes under it only where the window is too narrow for both.
+        self._laptop_intro_row = _flow(self.phoneLaptopIntro, self.phoneLaptopGuide, hspacing=8, vspacing=2)
+        body.addWidget(self._laptop_intro_row)
         self.phoneInbox = self._stretchy(_field("phoneInbox", "Inbox name", "you/transcript-shelf-inbox"))
         self.phoneInbox.setText(inbox)
         self.phoneInbox.textChanged.connect(self._inbox_typed)
@@ -543,7 +563,8 @@ class PhonePage(_Page):
         self._marks: dict[int, _StepMark] = {}
         self._toggles: dict[int, QPushButton] = {}
         for number, (title, where, text) in enumerate(PHONE_STEPS, start=1):
-            row, mark, body = self._step_row(number, title, where, last=number == 6)
+            # Step 6 ticks itself when a share arrives and is not counted: it carries the OPTIONAL tag (design D10).
+            row, mark, body = self._step_row(number, title, where, last=number == 6, optional=number == 6)
             self._marks[number] = mark
             words = _text(f"phoneText{number}", muted=True)
             ui.plain(words, text)
@@ -575,10 +596,6 @@ class PhonePage(_Page):
                 body.addWidget(_flow(*controls))
             if number == 6:
                 mark.clicked.connect(self._mark_clicked)
-                optional = _text("phoneOptional6", wrap=False, muted=True)
-                optional.setFont(theme.mono(11, spacing_em=0.04))
-                ui.plain(optional, "OPTIONAL")
-                body.insertWidget(1, optional, 0, Qt.AlignmentFlag.AlignLeft)
             outer.addWidget(row)
         return panel
 
@@ -740,11 +757,13 @@ class PhonePage(_Page):
     def _refresh_key_status(self) -> None:
         ui.plain(self.phoneKeyStatus,
                  "A laptop key is saved on this laptop." if self._key_saved else "No laptop key saved yet.")
+        _tone(self.phoneKeyStatus, "ok" if self._key_saved else "")  # a saved key is said in green (drawing 17)
         # Design D10: a saved key shows as dots in the placeholder only (the field stays empty, so nothing is ever sent
         # from it), and the first box's "make these first" line goes once a key is saved.
         self.phoneKey.setPlaceholderText(KEY_SAVED_PLACEHOLDER if self._key_saved else KEY_PLACEHOLDER)
         self.phoneLaptopIntro.setVisible(not self._key_saved)
         self.phoneLaptopGuide.setVisible(not self._key_saved)
+        self._laptop_intro_row.setVisible(not self._key_saved)  # (their line too, so no gap is left where they were)
 
     def _show_key(self, text: str, kind: str = "") -> None:
         _show(self.phoneKeyResult, text, kind)
@@ -830,12 +849,15 @@ class PhonePage(_Page):
                 ui.plain(self._toggles[number], "Done" if done else "Mark done")
                 _set_property(self._toggles[number], "tone", "ok" if done else "")
         count = len(self._done)  # steps 1 to 5; step 6 is optional and ticks itself (design D10)
-        ui.plain(self.phoneProgress, f"{count} of 5 done · about 10 minutes, Android")
+        # (how long it takes is said until the last step is ticked: at 5 of 5 nothing is left to take it)
+        ui.plain(self.phoneProgress, f"{count} of 5 done" + ("" if count == 5 else " · about 10 minutes, Android"))
         if count == 5:
             ready = bool(self._screen.saved_settings().inbox_repo) and self._key_saved
             _show(self.phoneDoneLine, DONE_WORDS if ready else NOT_READY_WORDS, "ok" if ready else "")
+            self._done_tick.setVisible(ready)
         else:
             _show(self.phoneDoneLine, "")
+        self._done_row.setVisible(count == 5)
         saved = self._screen.saved_settings().inbox_repo
         ui.plain(self.phoneInboxName, saved or "Save the inbox name above first.")
         self.phoneCopy3.setEnabled(bool(saved))

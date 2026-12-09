@@ -19,7 +19,7 @@ from pathlib import Path
 from PySide6.QtCore import (
     QDir, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, Qt, QTimer, Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QCompleter, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QPushButton,
     QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
@@ -43,6 +43,7 @@ from transcript_shelf.tray import (
 )
 
 NARROW_BELOW = 880  # narrower than this, the window takes the narrow layout (the design draws it at 400 to 480)
+_WIDGET_MAX = 16777215  # Qt's own largest widget size
 _BAR_BLOCKS = 48
 _BAR_BLOCKS_NARROW = 24
 _BAR_GAP = 3
@@ -109,6 +110,91 @@ class _ElidedLabel(QLabel):
         painter.setPen(self.palette().color(self.foregroundRole()))
         shown = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, area.width())
         painter.drawText(area, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), shown)
+
+
+class _WrappedLabel(QLabel):
+    """A label that runs onto a second line (then a third and a fourth) where its text does not fit on one: broken between
+    words, and inside a word only when the word alone is wider than the line (a long link). Text that needs more than
+    ``max_lines`` ends in "…" on the last one. Like ``_ElidedLabel`` it never asks for more width than it has, so a long
+    reply cannot widen the window, and ``text()`` is always the whole text."""
+
+    def __init__(self, name: str, font: QFont, max_lines: int = 4) -> None:
+        super().__init__()
+        self.setObjectName(name)
+        self.setFont(font)
+        self._max_lines = max_lines
+        self._laid: tuple[str, int, list[str]] | None = None  # the text and width last laid out, and their lines
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def _lines(self, width: int) -> list[str]:
+        text, width = self.text(), max(1, width)
+        if self._laid is not None and self._laid[0] == text and self._laid[1] == width:
+            return self._laid[2]
+        layout = QTextLayout(text, self.font())
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        spans: list[tuple[int, int]] = []
+        while len(spans) <= self._max_lines:  # one line more than is shown says whether the last one must end in "…"
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(width)
+            spans.append((line.textStart(), line.textLength()))
+        layout.endLayout()
+        units = text.encode("utf-16-le")  # Qt counts in UTF-16 units; an emoji is two of them and one Python character
+
+        def piece(start: int, length: int | None = None) -> str:
+            end = len(units) if length is None else 2 * (start + length)
+            return units[2 * start:end].decode("utf-16-le", "replace")
+
+        lines = [piece(start, length).rstrip() for start, length in spans[:self._max_lines]]
+        if len(spans) > self._max_lines:
+            rest = piece(spans[self._max_lines - 1][0])
+            lines[-1] = self.fontMetrics().elidedText(rest, Qt.TextElideMode.ElideRight, width)
+        lines = lines or [""]
+        self._laid = (text, width, lines)
+        return lines
+
+    def shown_lines(self) -> list[str]:
+        """The lines as drawn at the label's width now."""
+        return list(self._lines(self.contentsRect().width()))
+
+    def _height(self, count: int) -> int:
+        metrics = self.fontMetrics()
+        margins = self.contentsMargins()
+        return metrics.height() + (count - 1) * metrics.lineSpacing() + margins.top() + margins.bottom()
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 (Qt's name)
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 (Qt's name)
+        margins = self.contentsMargins()
+        return self._height(len(self._lines(width - margins.left() - margins.right())))
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt's name)
+        margins = self.contentsMargins()
+        natural = self.fontMetrics().horizontalAdvance(self.text()) + 2 + margins.left() + margins.right()
+        return QSize(min(natural, _WIDGET_MAX), self._height(1))  # one line where there is room for it
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt's name)
+        return QSize(0, self._height(1))
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        area = self.contentsRect()
+        painter.setFont(self.font())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        metrics = self.fontMetrics()
+        lines = self._lines(area.width())
+        height = metrics.height() + (len(lines) - 1) * metrics.lineSpacing()
+        top = area.y() + max(0, (area.height() - height) // 2)
+        for index, line in enumerate(lines):
+            place = QRect(area.x(), top + index * metrics.lineSpacing(), area.width(), metrics.height())
+            painter.drawText(place, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), line)
 
 
 class _Chip(QLabel):
@@ -952,7 +1038,8 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout(self.replyRow)
         row.setContentsMargins(16, 5, 16, 5)
         row.setSpacing(10)
-        self.replyLine = _ElidedLabel("replyLine", theme.mono(12))
+        # A long reply runs onto a second line; it is never cut with "…" while there is room to show it (plan 4 design).
+        self.replyLine = _WrappedLabel("replyLine", theme.mono(12))
         self.replyLine.setProperty("kind", "plain")
         # The line's buttons: Open note, or File it anyway on a deleted video's refusal (``show_reply``), and Read beside Open
         # note (the main one, first, in a plain folder; ``_order_reply_buttons``).
@@ -1787,6 +1874,7 @@ class MainWindow(QMainWindow):
         the history by what it says). The commit is made on the delete thread; the answer replaces the reply."""
         repo, home = self._repo, self._home
         rel, video = self._reply_restore_rel, self._reply_restore_video
+        again, again_file = self._reply_again, self._reply_again_file  # File it anyway, when the reply offered it too
         if repo is None or (rel is None and video is None):
             return
         self.show_reply(Reply("plain", "Bringing it back…"))
@@ -1797,16 +1885,24 @@ class MainWindow(QMainWindow):
                 return None, library_commit.DeleteResult(False, library_commit.NO_SAVED_COPY)
             return found, library_commit.bring_back(repo, found, home=home)
 
-        self._run_job(work, "_brought_back", rel, video)
+        self._run_job(work, "_brought_back", rel, video, again, again_file)
 
-    def _brought_back(self, ticket: background.Ticket, asked_rel: str | None, asked_video: tuple[str, str] | None) -> None:
-        # A bring back that did not work leaves its button on the reply, so there is something to try again with.
-        again = {"restore_rel": asked_rel, "restore_video": asked_video}
+    def _brought_back(self, ticket: background.Ticket, asked_rel: str | None, asked_video: tuple[str, str] | None,
+                      asked_again: tuple[str, str] | None = None, asked_again_file: str | None = None) -> None:
+        # A bring back that did not work leaves its buttons on the reply, so there is something to try again with (and File
+        # it anyway, where the reply offered it beside Bring back my note).
+        again = {"restore_rel": asked_rel, "restore_video": asked_video, "again": asked_again,
+                 "again_file": asked_again_file}
         if ticket.error is not None:
             self.show_reply(Reply("bad", "Not brought back: something went wrong, so nothing was changed. Try again in a "
                                   "moment.", **again))
             return
         rel, result = ticket.result
+        if rel is None and asked_again is not None:
+            # A link pasted again whose note is not in the history: Bring back my note could only fail again, so the reply
+            # offers what its words name, File it anyway, alone and as the main button (drawing 22).
+            self.show_reply(Reply("ok", result.message, again=asked_again, again_file=asked_again_file))
+            return
         if not result.ok or rel is None or self._repo is None:
             self.show_reply(Reply("bad", result.message, **again))
             return
@@ -1828,8 +1924,7 @@ class MainWindow(QMainWindow):
         elif self._reply_copy is not None:
             folder = self._reply_copy
             QApplication.clipboard().setText(folder)
-            self.show_reply(Reply("plain", "Copied the folder. In Obsidian, use Open folder as vault, paste it, then press "
-                                  "Open in Obsidian again.", copy=folder))
+            self.show_reply(Reply("plain", progress.OBSIDIAN_COPIED, copy=folder))
         else:
             self._open_note()
 

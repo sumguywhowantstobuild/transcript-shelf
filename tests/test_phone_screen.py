@@ -952,13 +952,56 @@ def test_the_page_is_done_at_five_of_five_and_step_six_is_marked_optional(make, 
     page = phone(make(None))
     assert text_of(page, "phoneOptional6") == "OPTIONAL"
     assert not child(page, QWidget, "phoneDoneLine").isVisibleTo(page)
+    assert not child(page, QWidget, "phoneDoneTick").isVisibleTo(page)
+    assert text_of(page, "phoneProgress") == "0 of 5 done · about 10 minutes, Android"
     page.phoneExpiry.setText("2027-12-09")  # step 4 is ticked with the date the keys expire
     for number in range(1, 6):
         click(page, f"phoneDone{number}")
-    assert text_of(page, "phoneProgress") == "5 of 5 done · about 10 minutes, Android"
+    assert text_of(page, "phoneProgress") == "5 of 5 done"  # nothing left to take ten minutes (drawing 18)
     assert text_of(page, "phoneDoneLine") == "Phone setup is done. Share a post any time; it arrives here."
     assert child(page, QWidget, "phoneDoneLine").isVisibleTo(page)
+    assert child(page, QLabel, "phoneDoneLine").property("kind") == "ok"
+    assert child(page, QWidget, "phoneDoneTick").isVisibleTo(page)  # the green tick in front of the done line
     assert not page.step_done(6)  # the arrival check stays, on its own, as an optional confirm
+
+
+def _place(page, name):
+    widget = child(page, QWidget, name)
+    return widget.geometry().translated(widget.mapTo(page, QPoint(0, 0)) - widget.pos())
+
+
+def test_the_optional_tag_is_a_chip_on_step_sixs_title_line(make, link, home, canary):
+    """Drawing 16 to 18: OPTIONAL sits after HERE on the title's own line, as a small bordered tag, not on a line of its own."""
+    route(link, home, canary, INBOX, key=True)
+    page = phone(make(None))
+    QApplication.processEvents()
+    chip, where = child(page, QLabel, "phoneOptional6"), child(page, QLabel, "phoneWhere6")
+    assert chip.property("role") == "optionalTag" and chip.isVisibleTo(page)
+    assert chip.parentWidget() is where.parentWidget()  # one flowing line: the title, HERE, OPTIONAL
+    chip_at, where_at, words_at = _place(page, "phoneOptional6"), _place(page, "phoneWhere6"), _place(page, "phoneText6")
+    assert chip_at.left() > where_at.right() and abs(chip_at.center().y() - where_at.center().y()) <= 3
+    assert words_at.top() >= chip_at.bottom()  # the step's words start under that line
+    assert [w.objectName() for w in page.findChildren(QLabel) if w.objectName().startswith("phoneOptional")] == [
+        "phoneOptional6"]  # only step 6 is optional
+
+
+def test_the_guide_link_follows_the_intro_on_its_line_and_a_saved_key_is_said_in_green(make, link, home, canary):
+    route(link, home, canary, "", key=False)
+    page = phone(make(None))
+    QApplication.processEvents()
+    intro, guide = _place(page, "phoneLaptopIntro"), _place(page, "phoneLaptopGuide")
+    assert guide.left() > intro.right() and abs(guide.center().y() - intro.center().y()) <= 4  # drawing 16
+    assert child(page, QLabel, "phoneKeyStatus").property("kind") in ("", None)
+    inbox_at = _place(page, "phoneInbox")
+    route(link, home, canary, INBOX, key=True)
+    page = phone(make(None))
+    QApplication.processEvents()
+    assert child(page, QLabel, "phoneKeyStatus").property("kind") == "ok"  # drawing 17: the saved line in green
+    intro = child(page, QWidget, "phoneLaptopIntro")
+    assert not intro.isVisibleTo(page)
+    # their line goes with them (an empty row would keep the box's spacing above and below it), so the inbox box moves up
+    assert not intro.parentWidget().isVisibleTo(page) and intro.parentWidget() is not page.phoneInbox.parentWidget()
+    assert _place(page, "phoneInbox").top() < inbox_at.top()
 
 
 def test_five_of_five_without_the_inbox_or_key_says_shares_cant_arrive(make, link, home, canary):
@@ -969,6 +1012,8 @@ def test_five_of_five_without_the_inbox_or_key_says_shares_cant_arrive(make, lin
         click(page, f"phoneDone{number}")
     assert text_of(page, "phoneDoneLine") == ("The steps are ticked, but the inbox name and laptop key below aren't saved "
                                               "yet, so shares can't arrive.")
+    assert not child(page, QWidget, "phoneDoneTick").isVisibleTo(page)  # no tick: it isn't done until shares can arrive
+    assert child(page, QLabel, "phoneDoneLine").property("kind") in ("", None)
 
 
 def test_step_two_names_http_request_shortcuts(make):

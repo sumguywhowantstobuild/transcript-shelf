@@ -672,6 +672,11 @@ def obsidian_unknown_reply(folder: PurePath) -> Reply:
                  "press Open in Obsidian again.", copy=str(folder))
 
 
+# What Copy folder says, on the board's reply line and in the Read panel's footer alike.
+OBSIDIAN_COPIED = ("Copied the folder. In Obsidian, use Open folder as vault, paste it, then press Open in Obsidian "
+                   "again.")
+
+
 def file_anyway_reply(line: Line, url: str, topic: str, running_title: str = "", file_path: str | None = None) -> Reply:
     """The reply line's File it anyway: the refused link goes into the line marked ``again`` (the worker then skips the
     deleted check and takes the video off the list once it is filed), and the reply says where it stands. A link that

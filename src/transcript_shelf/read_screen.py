@@ -40,7 +40,9 @@ from transcript_shelf.commit import NOT_DELETED_CHANGED, DeleteFacts, DeleteResu
 from transcript_shelf.notetext import MAX_BYTES, NoteText, export_text, note_text
 from transcript_shelf.paragraphs import format_time
 from transcript_shelf.repo import note_path
-from transcript_shelf.window import NOT_IN_FOLDER, _ElidedLabel, _label, _outlined_button, _set_property
+from transcript_shelf.window import (
+    NOT_IN_FOLDER, _ElidedLabel, _label, _outlined_button, _set_property, _WrappedLabel,
+)
 
 NOT_SHOWN = "This note doesn't match the transcript rules, so it can't be shown here."
 WARN_NOTE = "It may have been changed by hand. Open file shows it as it is."
@@ -189,6 +191,12 @@ class DeleteQuestion(QDialog):
         label.setWordWrap(True)
         ui.plain(label, text)
         return label
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt's name)
+        """As tall as the words need at the dialog's own width. Qt sizes a window from its labels' hints before they are
+        wrapped to that width, which left the longest words (a note edited by hand) two lines short."""
+        width = self.minimumWidth()  # the fixed width
+        return QSize(width, self.layout().totalHeightForWidth(width))
 
     def _delete(self) -> None:
         self.choice = "delete"
@@ -554,9 +562,18 @@ class ReadScreen(QWidget):
         footer.setObjectName("readFooter")
         row = QHBoxLayout(footer)
         row.setContentsMargins(16, 10, 16, 10)
-        self.footerLine = _ElidedLabel("readFooterText", theme.mono(12))
+        row.setSpacing(10)
+        # The footer's words run onto a second line where they are long (the board's reply line does the same), and the
+        # reply that names a folder to give Obsidian has the board's Copy folder beside it.
+        self.footerLine = _WrappedLabel("readFooterText", theme.mono(12))
         self.footerLine.setProperty("kind", "plain")
-        row.addWidget(self.footerLine, 1)
+        self.copyFolderButton = _outlined_button("readCopyFolder", "Copy folder", height=24, accent=True)
+        self.copyFolderButton.clicked.connect(self._copy_folder)
+        self.copyFolderButton.hide()
+        self._footer_folder: str | None = None  # what Copy folder puts on the clipboard, while its reply is shown
+        row.addWidget(self.footerLine)
+        row.addWidget(self.copyFolderButton)
+        row.addStretch(1)
         return footer
 
     # ---- layout -----------------------------------------------------------------------------------------------------
@@ -592,10 +609,14 @@ class ReadScreen(QWidget):
             self._say(NOT_IN_FOLDER, "bad")
         return path
 
-    def _say(self, words: str, kind: str = "plain") -> None:
+    def _say(self, words: str, kind: str = "plain", folder: str | None = None) -> None:
+        """The footer's words. ``folder`` shows Copy folder beside them (Obsidian's not knowing the folder); any other words
+        take the button away."""
         ui.plain(self.footerLine, words)
         ui.tip(self.footerLine, words)
         _set_property(self.footerLine, "kind", kind)
+        self._footer_folder = folder
+        self.copyFolderButton.setVisible(folder is not None)
 
     def _show_note(self) -> None:
         path = note_path(self._repo, self._rel)
@@ -744,9 +765,18 @@ class ReadScreen(QWidget):
         if path is None:
             return
         if progress.obsidian_knows(self._repo) is False:
-            self._say(progress.obsidian_unknown_reply(self._repo).text, "plain")
+            reply = progress.obsidian_unknown_reply(self._repo)
+            self._say(reply.text, "plain", folder=reply.copy)
             return
         self._open(progress.obsidian_url(path))
+
+    def _copy_folder(self) -> None:
+        """The footer's Copy folder: the folder Obsidian needs goes to the clipboard and the button stays (it can be copied
+        again), as on the board."""
+        folder = self._footer_folder
+        if folder is not None:
+            self._copy(folder)
+            self._say(progress.OBSIDIAN_COPIED, "plain", folder=folder)
 
     def _show_folder(self) -> None:
         path = self._path()
@@ -767,8 +797,8 @@ class ReadScreen(QWidget):
     def _buttons_off(self, off: bool) -> None:
         """Every button of the panel is off while a job runs (the ‹ Board button too: the answer would have no panel to go
         to), and back as they were when it ends."""
-        for button in (self.backButton, self.copyButton, self.saveTextButton, self.saveSubsButton, self.openButton,
-                       self.folderButton, self.deleteButton):
+        for button in (self.backButton, self.copyButton, self.saveTextButton, self.saveSubsButton, self.obsidianButton,
+                       self.openButton, self.folderButton, self.deleteButton, self.copyFolderButton):
             if button is not None:
                 button.setEnabled(not off)
         if not off and self._note is not None:

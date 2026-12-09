@@ -200,6 +200,8 @@ QFrame#pageBar { background: $bar; border: 0; border-bottom: 1px solid $hair; }
 QFrame#pageFooter { background: $bar; border: 0; border-top: 1px solid $hair; }
 QFrame[role="stepRow"] { background: transparent; border: 0; border-bottom: 1px solid $hair; }
 QFrame[role="stepRow"][last="true"] { border-bottom: 0; }
+QLabel[role="optionalTag"] { color: $muted; background: transparent; border: 1px solid $hair; border-radius: 3px;
+                             padding: 0 5px; }
 QFrame[role="statusBox"] { background: $panel; border: 1px solid $hair; border-radius: 4px; }
 QFrame[role="banner"] { background: transparent; border: 1px solid $warnLine; border-radius: 6px; }
 QFrame[role="banner"][tone="ok"] { border: 1px solid $hair; }

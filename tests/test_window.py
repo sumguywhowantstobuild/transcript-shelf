@@ -623,6 +623,86 @@ def test_a_very_long_reply_does_not_widen_the_window(make_fake, qtbot, box, fake
     assert window.replyLine.text().startswith("› Already waiting")
 
 
+RECYCLE_WORDS = ("Not deleted: the Recycle Bin on this drive is off or too small, and Transcript Shelf never deletes a note "
+                 "for good. Delete it yourself in File Explorer if you're sure.")
+
+
+def test_a_long_reply_wraps_onto_a_second_line_instead_of_being_cut(make_fake, qtbot):
+    """Plan 4 design, "When it goes wrong": a reply too long for the line runs onto a second one; nothing is cut."""
+    window = make_fake()
+    window.show_reply(Reply("plain", "Added as number 3."))
+    QApplication.processEvents()
+    assert window.replyLine.shown_lines() == ["› Added as number 3."]
+    one_line = window.replyRow.height()
+    window.show_reply(Reply("bad", RECYCLE_WORDS))
+    QApplication.processEvents()
+    lines = window.replyLine.shown_lines()
+    assert len(lines) == 2 and " ".join(lines) == "› " + RECYCLE_WORDS  # broken at a space, every word shown
+    wait_for(qtbot, lambda: window.replyRow.height() > one_line)  # (the row grows on the layout's next pass)
+    assert window.replyLine.height() >= 2 * window.replyLine.fontMetrics().height()
+    assert window.replyLine.geometry().right() <= window.replyRow.width() - 16  # inside the row's own margin
+    window.show_reply(Reply("plain", "Added as number 4."))
+    wait_for(qtbot, lambda: window.replyRow.height() == one_line)  # a short reply after it: one line tall again
+
+
+def test_a_long_reply_keeps_its_button_inside_the_window(make_fake, qtbot, repo):
+    window = make_fake()
+    window.show_reply(progress.obsidian_unknown_reply(Path("C:/Users/Someone With A Long Name/Documents/My Transcripts "
+                                                           "Folder/Videos I Saved This Year")))
+    QApplication.processEvents()
+    lines = window.replyLine.shown_lines()
+    assert len(lines) >= 2 and lines[-1].endswith("press Open in Obsidian again.")
+    button = window.replyButton
+    assert button.isVisible() and button.text() == "Copy folder"
+    assert button.geometry().right() <= window.replyRow.width() - 16
+    assert button.geometry().left() >= window.replyLine.geometry().right()  # beside the words, never over them
+
+
+def test_a_reply_with_a_very_long_link_breaks_inside_it_and_ends_in_an_ellipsis_after_four_lines(make_fake, qtbot):
+    window = make_fake()
+    text = "Already waiting as number 1: https://example.com/" + "a" * 2000
+    window.show_reply(Reply("plain", text))
+    QApplication.processEvents()
+    lines = window.replyLine.shown_lines()
+    assert len(lines) == 4 and lines[0].startswith("› Already waiting as number 1: ") and lines[-1].endswith("…")
+    room = window.replyLine.width()
+    assert all(window.replyLine.fontMetrics().horizontalAdvance(line) <= room for line in lines)
+    assert window.replyLine.text() == "› " + text  # the whole reply is still the label's text (and its tip)
+    wait_for(qtbot, lambda: window.replyLine.height() >= 4 * window.replyLine.fontMetrics().lineSpacing() - 2)
+    assert window.width() == 1040
+
+
+def test_a_wrapped_reply_keeps_its_emoji_whole_and_every_word_in_place(make_fake, qtbot):
+    """Qt counts a line's characters in UTF-16 units, where an emoji is two and one Python character: the lines are cut by
+    those units, so the words after an emoji are neither shifted, dropped nor said twice."""
+    window = make_fake()
+
+    def squeezed(text: str) -> str:
+        return text.replace(" ", "")
+
+    words = "Filed: " + " ".join(f"\U0001F373 omelette {n} \U0001F9EA test" for n in range(1, 17))
+    window.show_reply(Reply("ok", words))
+    QApplication.processEvents()
+    lines = window.replyLine.shown_lines()
+    assert 3 <= len(lines) <= 4 and not lines[-1].endswith("…")
+    assert squeezed("".join(lines)) == squeezed("› " + words)
+
+    def fits(shown: list[str]) -> bool:  # a line cut at the wrong place holds more than its width has room for
+        metrics, room = window.replyLine.fontMetrics(), window.replyLine.width()
+        return all(metrics.horizontalAdvance(line) <= room for line in shown)
+
+    assert fits(lines)
+    longer = "Filed: " + " ".join(f"\U0001F373 omelette {n} \U0001F9EA test" for n in range(1, 60))
+    window.show_reply(Reply("ok", longer))
+    QApplication.processEvents()
+    lines = window.replyLine.shown_lines()
+    assert len(lines) == 4 and lines[-1].endswith("…") and "�" not in "".join(lines)  # (no half of an emoji)
+    assert fits(lines)
+    whole, shown = squeezed("› " + longer), squeezed("".join(lines[:3]))
+    assert whole.startswith(shown)  # the first three lines are the reply's own start, nothing moved
+    assert whole[len(shown):].startswith(squeezed(lines[-1].removesuffix("…")))  # and the fourth goes on from there
+
+
 # ---- the lists row ------------------------------------------------------------------------------------------------
 
 def waiting_rows(window):
@@ -1210,7 +1290,7 @@ def test_the_reply_for_an_unknown_folder_offers_to_copy_it_and_copies_only_when_
     assert not window.readButton.isVisible()
     qtbot.mouseClick(window.replyButton, Qt.MouseButton.LeftButton)
     assert QApplication.clipboard().text() == str(repo)
-    assert opened == [] and window.replyLine.text().startswith("› Copied the folder.")
+    assert opened == [] and window.replyLine.text() == "› " + progress.OBSIDIAN_COPIED
     assert window.replyButton.text() == "Copy folder"  # it can be copied again
     obsidian_list(other_vaults(repo))  # the person did it in Obsidian: the same button now opens
     qtbot.mouseClick(window.obsidianButton, Qt.MouseButton.LeftButton)
@@ -4654,6 +4734,9 @@ def test_a_failed_bring_back_keeps_its_button_to_try_again(make_library, qtbot, 
     qtbot.mouseClick(window.bringButton, Qt.MouseButton.LeftButton)
     wait_for(qtbot, lambda: window.replyLine.text().startswith("› Not brought back: the library is in the middle"))
     assert window.bringButton.isVisible() and window.bringButton.text() == "Bring back my note"
+    # File it anyway was offered beside it before the press, and still is
+    assert window.replyButton.isVisible() and window.replyButton.text() == "File it anyway"
+    assert window.replyButton.property("tone") == "plain"
 
 
 def test_a_delete_still_running_when_read_closes_still_ends_on_the_board(make_library, qtbot, library, box):
@@ -5085,8 +5168,11 @@ def test_bring_back_my_note_says_when_the_history_has_no_copy_and_file_it_anyway
     wait_for(qtbot, lambda: window.replyLine.text().startswith("› No saved copy of this note was found"))
     assert window.replyLine.text() == ("› No saved copy of this note was found in the library's history. File it anyway "
                                        "transcribes it again.")
-    _refusal(box, title="Never saved", video_id="zzz999")
-    wait_for(qtbot, lambda: window.replyButton.isVisible() and window.replyButton.text() == "File it anyway")
+    # The reply offers what its words name, and only that (drawing 22): File it anyway as the one, main button; no Bring
+    # back my note, which could only fail again; the words in the text colour, not as an error.
+    assert window.replyButton.isVisible() and window.replyButton.text() == "File it anyway"
+    assert window.replyButton.property("tone") == "accent" and not window.bringButton.isVisible()
+    assert window.replyLine.property("kind") == "ok"
     qtbot.mouseClick(window.replyButton, Qt.MouseButton.LeftButton)
     wait_for(qtbot, lambda: store.snapshot().waiting != [])
     assert store.snapshot().waiting[0].again == 1
