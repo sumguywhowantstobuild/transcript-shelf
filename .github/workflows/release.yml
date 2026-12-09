@@ -16,7 +16,10 @@ name: Release
 #              the same, and every job of CI's push run on main for that commit succeeded on its latest attempt.
 #   build      read-only. The reusable workflow CI runs on every pull request and push to main: it builds the installer from the
 #              tag's commit and runs the install, upgrade, step back and uninstall checks on those exact bytes (the step back,
-#              the older installer over the newer install, is on for the release and off for a push or a pull request).
+#              the older installer over the newer install, is on for the release and off for a push or a pull request). It also
+#              installs the last published release (verified first: digest, sidecar, tag, both attestations), upgrades it to
+#              this installer and steps back to it; the release refuses to go on without one, or if this version is not higher.
+#              It reads the published release's attestations, so it also holds `attestations: read` (nothing it holds writes).
 #   inspect    no rights. The installer is the file the build output (its digest), named for the tag's version, with that
 #              version inside it.
 #   attest     signs, no checkout. The installer's digest, by digest: GitHub's build provenance, and a second statement that
@@ -98,10 +101,12 @@ jobs:
     needs: authorize
     permissions:
       contents: read
+      attestations: read # `gh attestation verify` on the last published release, which the build upgrades from
     uses: ./.github/workflows/build-installer.yml
     with:
       source: ${{ needs.authorize.outputs.source }}
       step_back: true # the release is where the way back is proved: always on, never decided by the event
+      require_previous: true # and where a published release to upgrade from must exist and be lower than this one
 
   inspect:
     name: Inspect the built installer

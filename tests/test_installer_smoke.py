@@ -150,14 +150,16 @@ def test_ci_runs_the_installer_smoke_check_on_this_build_and_the_next():
     # CI's installer job calls the reusable build (the release calls it too), so the steps are read there.
     job = BUILD_WORKFLOW.read_text(encoding="utf-8")
     assert "-NextVersion" in job
-    smoke = [line for line in job.splitlines() if "installer_smoke.ps1" in line]
-    assert len(smoke) == 1
+    smoke = [line for line in job.splitlines() if "installer_smoke.ps1" in line and not line.lstrip().startswith("#")]
+    # Two runs of the one script: this build and the next, and (Task 10a) the last published release and the candidate.
+    assert len(smoke) == 2
     assert "-Installer" in smoke[0] and "-Upgrade" in smoke[0] and "installer-next" in smoke[0]
     assert "-SmokeRoot" in smoke[0]
     # The step back is on only when the caller asked for it (the input's text, read as an environment variable, is 'true').
     assert "-StepBack:($env:STEP_BACK -eq 'true')" in smoke[0]
+    assert "-StepBack" in smoke[1] and "STEP_BACK" not in smoke[1]  # the published release's run always steps back
     # Before the upload: an installer that fails install, upgrade or uninstall is never kept as the artifact.
-    assert job.index("installer_smoke.ps1") < job.index("upload-artifact")
+    assert job.rindex("installer_smoke.ps1 -Installer") < job.index("upload-artifact")
 
 
 def test_the_installer_job_can_be_started_by_hand():
@@ -216,6 +218,51 @@ def test_an_older_version_over_a_newer_one_keeps_everything():
     assert run.count("Invoke-Setup $Installer $Version") == 1 and "Invoke-Setup $Installer" not in run.replace(block, "").replace("Invoke-Setup $Installer $Version", "")
     # In place, never by backup and restore: nothing in the run copies the working folder back.
     assert not re.search(r"Copy-Item|Move-Item|Restore", run)
+
+
+def test_settings_line_and_test_key_survive_the_upgrade_and_the_step_back():
+    """Task 10a. The run on the published release is the same script, from the same step back, so what it plants and checks is
+    what the routine run plants and checks: made-up settings (naming a made-up transcripts folder), a line and the ``MU-`` key
+    under the real target are planted on the published install, kept by name and as a whole after the upgrade to the
+    candidate, and kept again after the step back to the published release. The workflow step reaches all of it with
+    ``-StepBack`` always on and no switch that leaves the planting or a check out; ``-RunName`` only labels the log.
+
+    This reads the script's and the workflow's text: nothing in the ``tests`` job runs the survival itself. The real proof is
+    the installer job's second run on ``windows-2025`` (the published release, upgraded and stepped back, every
+    ``Test-StateKept`` line PASS)."""
+    script = SMOKE.read_text(encoding="utf-8")
+    run = live_run(script)
+    # Planted on the first install, before the upgrade; checked by the one function after the upgrade and after the step back.
+    assert run.index("New-MadeUpState $Transcripts") < run.index("Invoke-Setup $Upgrade $NextVersion")
+    assert run.count("Test-StateKept '") == 2 and "Test-StateKept 'the upgrade'" in run and "Test-StateKept 'the step back'" in run
+    planted = script[script.index("function New-MadeUpState"):script.index("function Test-Key ")]
+    for needle in ("settings.env", "TRANSCRIPTS_PATH=$Transcripts", "line.db", "/generic:$KeyTarget", "MU-not-a-real-key"):
+        assert needle in planted, needle
+    kept = script[script.index("function Test-StateKept"):script.index("function Test-ProgramChecksNote")]
+    assert "'settings.env', 'line.db'" in kept and "Test-Key" in kept and "$notesBefore" in kept
+    # The workflow's second run is that script with the step back on, never behind a condition on the caller's input.
+    job = BUILD_WORKFLOW.read_text(encoding="utf-8")
+    second = [line for line in job.splitlines() if "installer_smoke.ps1 -Installer $env:PREVIOUS" in line]
+    assert len(second) == 1 and second[0].count("-StepBack") == 1 and "-StepBack:" not in second[0] and "-RunName '" in second[0]
+    # The label never changes what is planted or checked: its only uses are headings, the step names and the log file's name.
+    uses = [line.strip() for line in script.splitlines() if "$RunName" in line]
+    assert len(uses) == 2 and "Test-" not in " ".join(uses) and "Report" not in uses[0], uses
+    assert "[ValidatePattern(" in script and "[string]$RunName" in script  # one plain, short shape of words; anything else is refused
+
+
+@needs_powershell
+def test_the_run_name_is_one_short_plain_label_and_is_refused_otherwise(tmp_path):
+    never_run = tmp_path / "MU-not-an-installer.exe"
+    never_run.write_text("if this ran, the guard failed")
+    base = ["-Installer", str(never_run), "-Upgrade", str(never_run), "-SmokeRoot", str(tmp_path)]
+    env = without_runner(os.environ)
+    # A plain label gets as far as the runner refusal (exit 3, nothing installed); each odd one is refused before that.
+    ran = run_smoke(*base, "-RunName", "upgrading from the published release", env=env)
+    assert ran.returncode == 3 and "GitHub-hosted" in ran.stdout + ran.stderr and "Installing" not in ran.stdout
+    for odd in ("a; b", "x" * 61, "$(MU-x)", "a\nb", "a'b", 'a"b'):
+        ran = run_smoke(*base, "-RunName", odd, env=env)
+        assert ran.returncode not in (0, 3), (odd, ran.returncode, ran.stdout, ran.stderr)
+        assert "Installing" not in ran.stdout, odd
 
 
 def test_the_script_refuses_two_installers_that_are_not_an_older_and_a_newer():

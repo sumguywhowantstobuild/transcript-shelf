@@ -41,7 +41,13 @@ screenshots only a builder takes). The two expected failures are two parked case
 The tests alone: `.venv\Scripts\python.exe -m pytest -q -n auto`. CI (`.github/workflows/ci.yml`) runs the tests on
 Windows, a secret scan, `pip-audit` on every pinned file, that the engine's pinned packages install, and, on pull
 requests to `main` and on every push to `main`, builds the installer and installs, upgrades and uninstalls it on a clean
-runner (`.github/workflows/build-installer.yml`, the same build the release workflow runs). The release workflow
+runner (`.github/workflows/build-installer.yml`, the same build the release workflow runs). The same job then does it from
+the last published release: `scripts/previous_release.py` finds the newest published release (a pre-release counts; a
+draft never does, and neither does a withdrawn release, one with a line in its notes that starts with "withdrawn"), checks it the way the site's build does (GitHub's digest, the sidecar, the tag, both attestations; any
+refusal fails the job), and the runner installs it, upgrades it to the new installer (or, while the code is still that
+release's version, to the next-version build), steps back to it, and uninstalls, keeping the made-up settings, line and
+key each time. With no published release CI says so and skips that part; the release refuses to go on without one, or if
+its version is not higher. Tested in `tests/test_previous_release.py` and `tests/test_workflows.py`. The release workflow
 (`.github/workflows/release.yml`) is started by hand on `main`; its checks are `scripts/release_guard.py`, tested in
 `tests/test_release_guard.py` and `tests/test_workflows.py`, and its first live run is the first release.
 

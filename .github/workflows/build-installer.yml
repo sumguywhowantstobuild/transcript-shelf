@@ -2,8 +2,10 @@ name: Build installer
 
 # Builds the Windows installer from one source commit, runs the install, upgrade, (when asked) step back and uninstall checks
 # against those exact bytes on the same clean runner, and hands back the installer and its SHA-256 sidecar (an artifact) with the installer's
-# digest. Nothing here publishes anything: the workflow is read-only and holds no secret. CI's `installer` job calls it, and
-# the release workflow calls it after its own checks, so the installer that ships is the one that was tested.
+# digest. It then does the same from the last published release: that release is found and verified first (scripts/previous_release.py),
+# installed, upgraded to this build, and stepped back to, because upgrading from a build of the same code proves less than upgrading
+# from what people really have. Nothing here publishes anything: the workflow is read-only and holds no secret. CI's `installer` job
+# calls it, and the release workflow calls it after its own checks, so the installer that ships is the one that was tested.
 
 on:
   workflow_call:
@@ -17,6 +19,11 @@ on:
         required: false
         type: boolean
         default: false
+      require_previous:
+        description: Refuse to go on unless a published release exists and this build is a higher version than it (the upgrade from it is then always tested). The release turns it on; CI leaves it off, so a fork or a new repository with no release skips that check with a plain line.
+        required: false
+        type: boolean
+        default: false
     outputs:
       sha256:
         description: SHA-256 of the installer that was smoke-tested
@@ -25,8 +32,12 @@ on:
         description: Name of the artifact holding that installer and its .sha256
         value: ${{ jobs.build.outputs.artifact }}
 
+# Read-only. `attestations: read` is for `gh attestation verify`, which reads the published installer's attestations from GitHub;
+# the callers (ci.yml's `installer` job, release.yml's `build` job) grant the same two, since a called workflow gets no more than
+# its caller gives.
 permissions:
   contents: read
+  attestations: read
 
 jobs:
   build:
@@ -99,6 +110,24 @@ jobs:
           "sidecar=$sidecar" >> $env:GITHUB_OUTPUT
           "sha256=$hash" >> $env:GITHUB_OUTPUT
           "$hash  $($installers[0].Name)"
+      # The release people have, found and checked before anything is installed: the newest published release (a pre-release
+      # counts, a draft never does), downloaded once, its digest, sidecar, tag and both attestations (signed by this
+      # repository's release.yml on main) verified, in Python's own library with the release guard's functions. Any refusal
+      # fails the job here, so an unverified file is never installed, and a build that is lower than the release, or (when the
+      # release asks) not higher, is refused. With no published release at all (a fork, a new repository) CI prints that plainly
+      # and goes on without this check; the release never does. The read-only token is given to this step only.
+      - name: Find, download and verify the last published release
+        id: previous
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ steps.digest.outputs.path }}
+          NEXT_DIR: build/installer-next
+          WORK_DIR: ${{ runner.temp }}/previous-release
+          REQUIRE_PREVIOUS: ${{ inputs.require_previous }}
+        run: |
+          python scripts/previous_release.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # This runner is the clean machine: install, made-up state, upgrade, (with step_back) the way back, uninstall, each checked,
       # on the very file that was hashed above. Before the upload, so an installer that fails any of them is never kept. The way
       # back is one more install (about the time of the upgrade), so it runs where a release is decided: the release's call and a
@@ -109,6 +138,18 @@ jobs:
           INSTALLER: ${{ steps.digest.outputs.path }}
           STEP_BACK: ${{ inputs.step_back }}
         run: ./packaging/installer_smoke.ps1 -Installer $env:INSTALLER -Upgrade (Get-Item build/installer-next/TranscriptShelf-Setup-*.exe).FullName -SmokeRoot build/smoke -StepBack:($env:STEP_BACK -eq 'true')
+      # The same script again, on what people really have: the verified published release is installed, given the made-up
+      # state, upgraded to this build (the candidate itself, or, while the code is still the published version, the next-version
+      # build), checked, and stepped back to the published release, checked again, then uninstalled. The step back is always on
+      # here: it is the way a person would go back. The first run's uninstall leaves the runner clean for this one. It runs only
+      # when a release was found (the step above refuses the release's own run without one).
+      - name: Install the last published release, upgrade it and step back
+        if: steps.previous.outputs.found == 'true'
+        shell: pwsh
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.installer }}
+          UPGRADE: ${{ steps.previous.outputs.upgrade }}
+        run: ./packaging/installer_smoke.ps1 -Installer $env:PREVIOUS -Upgrade $env:UPGRADE -SmokeRoot build/smoke -StepBack -RunName 'upgrading from the published release'
       # What was tested is what is offered: the file is hashed again, and must still be the one that was tested.
       - name: Check the installer did not change
         shell: pwsh

@@ -117,8 +117,9 @@ def test_later_jobs_get_the_peeled_sha_not_the_tag():
     assert outputs == {"tag": "${{ steps.guard.outputs.tag }}", "source": "${{ steps.guard.outputs.source }}",
                        "version": "${{ steps.guard.outputs.version }}", "guard-sha256": "${{ steps.fingerprint.outputs.sha256 }}"}
     assert jobs["build"]["uses"] == REUSABLE
-    # The commit, never the tag's name; and the release always runs the step back (a literal true, not an expression).
-    assert jobs["build"]["with"] == {"source": "${{ needs.authorize.outputs.source }}", "step_back": True}
+    # The commit, never the tag's name; and the release always runs the step back and always needs a published release to upgrade
+    # from (a literal true each, not an expression).
+    assert jobs["build"]["with"] == {"source": "${{ needs.authorize.outputs.source }}", "step_back": True, "require_previous": True}
     # No later job fetches or names anything by the tag: no checkout, no ref, only the guard's own outputs.
     text = RELEASE.read_text(encoding="utf-8")
     assert "refs/tags" not in text and "git fetch" not in text and "git checkout" not in text
@@ -139,7 +140,8 @@ def test_jobs_hold_only_their_own_permissions():
     workflow = load(RELEASE)
     jobs = workflow["jobs"]
     assert workflow["permissions"] == {}  # the top level grants nothing
-    expected = {"authorize": {"contents": "read", "actions": "read"}, "build": {"contents": "read"}, "inspect": {},
+    # The build reads the published release's attestations (`gh attestation verify`), and nothing more than that is new.
+    expected = {"authorize": {"contents": "read", "actions": "read"}, "build": {"contents": "read", "attestations": "read"}, "inspect": {},
                 "attest": {"id-token": "write", "attestations": "write"}, "draft": {"contents": "write"}}
     assert {name: job["permissions"] for name, job in jobs.items()} == expected  # every job says its own, none is left to a default
     writers = {name for name, job in jobs.items() if "write" in json.dumps(job["permissions"])}
@@ -151,8 +153,12 @@ def test_jobs_hold_only_their_own_permissions():
         assert not [s for s in steps_of(job) if s.get("uses", "").startswith("actions/checkout@")], name
         assert "uses" not in job and not [t for t in run_texts(job) if re.search(r"\bgit\b", t)], name
     # The same everywhere: no other workflow writes anything, and the two reusable pieces are read-only.
-    assert load(CI)["permissions"] == {"contents": "read"} and load(BUILD)["permissions"] == {"contents": "read"}
+    assert load(CI)["permissions"] == {"contents": "read"} and load(BUILD)["permissions"] == {"contents": "read", "attestations": "read"}
     assert all("permissions" not in job or "write" not in json.dumps(job["permissions"]) for job in jobs_of(CI).values())
+    # A called workflow gets no more than its caller gives it: CI's installer job grants the same two reads, and no other CI job
+    # is given the attestation read.
+    assert jobs_of(CI)["installer"]["permissions"] == {"contents": "read", "attestations": "read"}
+    assert [name for name, job in jobs_of(CI).items() if "attestations" in job.get("permissions", {})] == ["installer"]
     assert all("write" not in json.dumps(job.get("permissions", {})) for job in jobs_of(BUILD).values())
     # The write token is handed to the draft job's own steps only (the draft step and its clean-up), as environment.
     draft = jobs["draft"]
@@ -362,13 +368,15 @@ def test_the_reusable_build_is_read_only_takes_only_a_commit_and_checks_it_out_e
     workflow = load(BUILD)
     assert list(triggers(workflow)) == ["workflow_call"]
     call = triggers(workflow)["workflow_call"]
-    assert list(call["inputs"]) == ["source", "step_back"]
+    assert list(call["inputs"]) == ["source", "step_back", "require_previous"]
     assert call["inputs"]["source"]["required"] is True and call["inputs"]["source"]["type"] == "string"
-    # The step back is optional and off unless the caller turns it on: a caller that says nothing gets the routine check.
-    assert call["inputs"]["step_back"]["type"] == "boolean" and call["inputs"]["step_back"]["required"] is False
-    assert call["inputs"]["step_back"]["default"] is False
+    # The step back and the need for a published release are optional and off unless the caller turns them on: a caller that says
+    # nothing gets the routine check.
+    for name in ("step_back", "require_previous"):
+        assert call["inputs"][name]["type"] == "boolean" and call["inputs"][name]["required"] is False, name
+        assert call["inputs"][name]["default"] is False, name
     assert "secrets" not in call and set(call["outputs"]) == {"sha256", "artifact"}
-    assert workflow["permissions"] == {"contents": "read"}
+    assert workflow["permissions"] == {"contents": "read", "attestations": "read"}
     (job,) = workflow["jobs"].values()
     steps = steps_of(job)
     assert job["runs-on"] == "windows-2025" and job["name"] == "Build and smoke test (windows)"
@@ -453,6 +461,78 @@ def test_the_step_back_runs_at_the_release_and_on_a_manual_start_only():
     assert count_in(workflow["jobs"], "inputs.step_back") == 1
     assert "-StepBack:($env:STEP_BACK -eq 'true')" in smoke["run"]
     assert "STEP_BACK" not in json.dumps([s for s in steps_of(job) if s is not smoke])
+
+
+# ---- Plan 4 Task 10a: the upgrade from the last published release -------------------------------------------------------------------
+
+PREVIOUS_FETCH = "Find, download and verify the last published release"
+PREVIOUS_SMOKE = "Install the last published release, upgrade it and step back"
+FIRST_SMOKE = "Install, upgrade and uninstall on this clean runner"
+
+
+def build_job() -> dict:
+    (job,) = load(BUILD)["jobs"].values()
+    return job
+
+
+def test_the_smoke_installs_the_attested_previous_release_first():
+    job = build_job()
+    steps = steps_of(job)
+    digest = step_index(job, "Take the installer's SHA-256")
+    fetch = step_index(job, PREVIOUS_FETCH)
+    first = step_index(job, FIRST_SMOKE)
+    previous = step_index(job, PREVIOUS_SMOKE)
+    unchanged = step_index(job, "Check the installer did not change")
+    keep = step_index(job, "Keep the installer and its SHA-256")
+    # The release is found and verified before anything is installed from it; its smoke run comes after the routine one and
+    # before the installer is hashed again, so "did not change" covers both runs; nothing is kept until both passed.
+    assert digest < fetch < first < previous < unchanged < keep == len(steps) - 1
+    fetching, smoking = steps[fetch], steps[previous]
+    # The fetch is the script, run as written, with the one read-only token as environment of this step only. No condition, no
+    # `continue-on-error`: a refusal (exit 1) stops the job, and so does a crash.
+    assert fetching["id"] == "previous" and fetching["shell"] == "pwsh"
+    assert fetching["run"].splitlines()[0] == "python scripts/previous_release.py" and "$LASTEXITCODE" in fetching["run"]
+    assert fetching["env"] == {"GITHUB_TOKEN": "${{ github.token }}", "CANDIDATE": "${{ steps.digest.outputs.path }}",
+                               "NEXT_DIR": "build/installer-next", "WORK_DIR": "${{ runner.temp }}/previous-release",
+                               "REQUIRE_PREVIOUS": "${{ inputs.require_previous }}"}
+    for step in (fetching, smoking):
+        assert "continue-on-error" not in step and "uses" not in step
+    assert "if" not in fetching
+    assert count_in(job, "github.token") == 1 and "secrets." not in BUILD.read_text(encoding="utf-8")
+    # The smoke run installs the verified file (the fetch step's output, nothing else) and upgrades to what the fetch chose: the
+    # candidate itself (the bytes that ship) or, when the code is the published version, the next build. The step back is always
+    # on: it is the way a person would go back to the published release. It runs only when a release was found.
+    assert smoking["if"] == "steps.previous.outputs.found == 'true'"
+    assert smoking["env"] == {"PREVIOUS": "${{ steps.previous.outputs.installer }}", "UPGRADE": "${{ steps.previous.outputs.upgrade }}"}
+    assert smoking["run"].strip() == ("./packaging/installer_smoke.ps1 -Installer $env:PREVIOUS -Upgrade $env:UPGRADE "
+                                      "-SmokeRoot build/smoke -StepBack -RunName 'upgrading from the published release'")
+    assert count_in(job, "steps.previous.outputs.installer") == 1 and count_in(job, "steps.previous.outputs.upgrade") == 1
+    # The candidate is still the one file that was hashed and is kept: the routine smoke run installs it from the digest step.
+    assert steps[first]["env"]["INSTALLER"] == "${{ steps.digest.outputs.path }}"
+    assert steps[unchanged]["env"]["INSTALLER"] == "${{ steps.digest.outputs.path }}"
+    assert steps[unchanged]["env"]["EXPECTED"] == "${{ steps.digest.outputs.sha256 }}"
+    assert len([s for s in steps if "installer_smoke.ps1" in s.get("run", "")]) == 2
+    assert len([s for s in steps if "previous_release.py" in s.get("run", "")]) == 1
+
+
+def needs_previous(caller_with: dict) -> bool:
+    """Whether the reusable build refuses to go on without a published release, for what a caller passes (off unless given)."""
+    return caller_with.get("require_previous", False) is True
+
+
+def test_only_the_release_requires_a_published_release_to_upgrade_from():
+    assert needs_previous(jobs_of(RELEASE)["build"]["with"]) is True
+    assert needs_previous(jobs_of(CI)["installer"]["with"]) is False  # CI skips plainly where there is no release (a fork, a new repository)
+    # The check fires: a caller that says nothing, says false, or gives an expression leaves it off.
+    assert needs_previous({"source": "x"}) is False and needs_previous({"require_previous": False}) is False
+    assert needs_previous({"require_previous": "${{ github.event_name == 'push' }}"}) is False
+    # In the build the one input reaches the script through one environment variable, as text it compares with 'true'.
+    workflow = load(BUILD)
+    assert count_in(workflow["jobs"], "inputs.require_previous") == 1
+    job = build_job()
+    fetching = steps_of(job)[step_index(job, PREVIOUS_FETCH)]
+    assert fetching["env"]["REQUIRE_PREVIOUS"] == "${{ inputs.require_previous }}"
+    assert "REQUIRE_PREVIOUS" not in json.dumps([s for s in steps_of(job) if s is not fetching])
 
 
 def test_the_built_installer_is_inspected_before_it_is_attested():
