@@ -112,7 +112,7 @@ def update_command(tools: Tools) -> list[str]:
 def update_ytdlp(tools: Tools) -> None:
     """The once-per-session yt-dlp update. Whatever happens to it, the line carries on."""
     try:
-        run(update_command(tools), timeout=_UPDATE_SECONDS)
+        run(update_command(tools), cwd=tools.home, timeout=_UPDATE_SECONDS)
     except OSError:
         pass
 
@@ -355,10 +355,10 @@ def fetch_info(tools: Tools, url: str, sleep: Callable[[float], None] = time.sle
     tried once more after ``RETRY_WAIT_SECONDS``; the second answer is final. A live stream is refused:
     yt-dlp's match filter skips it, so it prints nothing and exits 0."""
     command = metadata_command(tools, url)
-    result = _start_ytdlp(command)
+    result = _start_ytdlp(tools, command)
     if result.code != 0 and _HTTP_5XX.search(result.err):
         sleep(RETRY_WAIT_SECONDS)
-        result = _start_ytdlp(command)
+        result = _start_ytdlp(tools, command)
     result = _checked(result)
     if not result.out.strip():
         raise StepFailed("download", LIVE_MESSAGE)
@@ -427,7 +427,7 @@ def download(tools: Tools, url: str, run_dir: Path, info: VideoInfo,
     watcher = _DownloadWatch(run_dir, on_bytes)
     try:
         run_dir.mkdir(parents=True, exist_ok=True)  # yt-dlp makes it for itself, but the error file goes in first
-        result = run_watched(download_command(tools, url, run_dir, info), None, None, run_dir / _STDERR_NAME,
+        result = run_watched(download_command(tools, url, run_dir, info), None, tools.home, run_dir / _STDERR_NAME,
                              watcher.on_line, stall_seconds, alive=watcher.alive, **watch)
     except OSError:
         raise StepFailed("download", FAILED_MESSAGE) from None
@@ -460,11 +460,12 @@ def inside_run_dir(run_dir: Path, printed: str) -> Path | None:
     return None
 
 
-def _start_ytdlp(command: list[str]) -> Result:
+def _start_ytdlp(tools: Tools, command: list[str]) -> Result:
     """Run a yt-dlp command and give back its answer, whatever the exit code; a program that cannot start
-    is a failed download."""
+    is a failed download. It starts in the app's own folder (``tools.home``): every file it writes has a full path, and its
+    own look for FFmpeg and Deno must not meet the folder the person's shell is in."""
     try:
-        return run(command)
+        return run(command, cwd=tools.home)
     except OSError:
         raise StepFailed("download", FAILED_MESSAGE) from None
 
@@ -478,6 +479,6 @@ def _checked(result: Result) -> Result:
     return result
 
 
-def _run_ytdlp(command: list[str]) -> Result:
+def _run_ytdlp(tools: Tools, command: list[str]) -> Result:
     """Run a yt-dlp command; a program that cannot start or exits non-zero is a failed download."""
-    return _checked(_start_ytdlp(command))
+    return _checked(_start_ytdlp(tools, command))

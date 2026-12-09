@@ -39,7 +39,7 @@ a study library, which pushes them to your own private repository.
   values.
 - **GitHub, for the phone route**: the laptop collects links from your own private inbox repository with your own key.
 - **GitHub, for a backup**: only if you keep a study library and choose a backup, the app pushes it to your own
-  repository, and asks GitHub first whether that repository is private.
+  repository, and asks GitHub again for each push whether that repository is private, a few minutes before it at most.
 - **GitHub, for the update check**: only when you press **Check for a new version**, the app asks GitHub for the newest
   release. It sends no key and no personal data.
 

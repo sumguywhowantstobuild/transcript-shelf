@@ -1018,8 +1018,9 @@ def test_the_backup_states_follow_the_batches(pushing, line, repo, bare, ids_fro
     wait_for(lambda: line.snapshot().done == 1 and line.outbox_pending() == [] and in_sync(repo, bare)
              and backup_counts[-1].state == "up_to_date")
     finish()
-    # "pending" is the start's push held for the privacy check, which the worker does not wait for
-    assert states(backup_counts) == ["pending", "pushing", "up_to_date", "after_line", "pushing", "up_to_date"]
+    # "pending" is a push held for the privacy check, which the worker does not wait for: the start's, and now the batch's
+    # too, because a "private" answer allows one push (it used to stand for the whole session, so only the start waited)
+    assert states(backup_counts) == ["pending", "pushing", "up_to_date", "after_line", "pending", "pushing", "up_to_date"]
     sent = [each for each in backup_counts if each.state == "pushing"]
     assert sent[-1].notes == 1
 
@@ -2396,7 +2397,9 @@ def test_the_git_guard_sees_a_git_start_whoever_makes_it(git_processes):
     """The check "no git was started" is not blind: a git started through ``run`` or by hand is recorded."""
     run(["git", "--version"], timeout=30)
     subprocess.run(["git", "--version"], capture_output=True, check=True)
-    assert len(git_processes) == 2 and all(started[0] == "git" for started in git_processes)
+    assert len(git_processes) == 2 and all(Path(started[0]).stem.lower() == "git" for started in git_processes)
+    # ``run`` now starts the program by the full path it found (never the current folder's); a start by hand keeps its name
+    assert Path(git_processes[0][0]).is_absolute() and git_processes[1][0] == "git"
 
 
 def test_folder_mode_makes_no_git_call(folder_settings, folder, tools, line, said, backup_counts, git_processes,
@@ -2803,6 +2806,30 @@ def test_an_address_changed_and_changed_back_between_two_settles_is_asked_about_
     git(repo, "commit", "-q", "-m", "later")
     backup.settle(asked=True)
     assert (states[-1].state, states[-1].reason) == ("needs_you", "public")
+
+
+def test_a_backup_made_public_while_the_app_runs_gets_no_second_push_through_the_workers_backup(pushing, line, repo, bare,
+                                                                                               monkeypatch):
+    """The audit's finding: a "private" answer used to stand for the whole session. Now each push asks again, so a repository
+    made public while the app runs (the address never changed) is found at the very next push."""
+    from transcript_shelf.settings import LiveSettings
+
+    verdict = {"now": "private"}
+    asked: list[str] = []
+    monkeypatch.setattr(commit, "backup_privacy",
+                        lambda remote, github=None, git=None, cwd=None: asked.append(remote) or verdict["now"])
+    live = LiveSettings(pushing.settings.word_list, str(bare))
+    states = []
+    backup = worker._Backup(_backup_ctx(pushing, bare, live, states))
+    backup.settle(at_start=True)
+    assert in_sync(repo, bare) and states[-1].state == "up_to_date" and len(asked) == 1
+    verdict["now"] = "public"  # no address change, no restart
+    (repo / "later.md").write_text("later\n", encoding="utf-8")
+    git(repo, "add", "--", "later.md")
+    git(repo, "commit", "-q", "-m", "later")
+    backup.settle(asked=True)
+    assert (states[-1].state, states[-1].reason) == ("needs_you", "public")
+    assert not in_sync(repo, bare) and len(asked) == 2  # asked again, once, and nothing was sent
 
 
 def test_clearing_the_backup_while_the_remote_history_is_read_stops_the_send(pushing, line, repo, bare, monkeypatch):

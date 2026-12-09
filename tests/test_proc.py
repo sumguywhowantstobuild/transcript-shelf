@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -538,5 +539,309 @@ def test_start_outside_raises_any_other_error_without_starting_again(monkeypatch
 
     monkeypatch.setattr(subprocess, "Popen", missing)
     with pytest.raises(OSError):
-        proc.start_outside(["no-such-program"])
+        proc.start_outside([r"C:\no\such\folder\no-such-program.exe"])  # a folder part: started as given, and refused
     assert len(calls) == 1
+
+
+# -- programs start only from trusted places, never from the current folder; children never get SSLKEYLOGFILE -------------
+
+EXE_SEARCH = "NoDefaultCurrentDirectoryInExePath"
+KEYLOG = "SSLKEYLOGFILE"
+SRC = Path(proc.__file__).parent
+
+
+class RefusedPopen:
+    """Replaces ``subprocess.Popen`` with a function that records the call and refuses to start anything (a
+    ``FileNotFoundError``, the error an unknown program gives), so no program of any name ever runs in these tests, a planted
+    stand-in included."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.calls: list[dict] = []
+        recorder = self
+
+        def refuse(*args, **kwargs):
+            recorder.calls.append({"args": args, "kwargs": kwargs})
+            raise FileNotFoundError(2, "refused by the test", None, 2)
+
+        monkeypatch.setattr(subprocess, "Popen", refuse)
+
+    @property
+    def command(self) -> list[str]:
+        (call,) = self.calls
+        return call["args"][0]
+
+
+def _start_run(cmd, env=None, cwd=None, tmp_path=None):
+    return run(cmd, env=env, cwd=cwd)
+
+
+def _start_watched(cmd, env=None, cwd=None, tmp_path=None):
+    return proc.run_watched(cmd, env, cwd, tmp_path / "stderr.txt", lambda line: True, 1.0)
+
+
+def _start_outside(cmd, env=None, cwd=None, tmp_path=None):
+    return proc.start_outside(cmd)
+
+
+STARTERS = pytest.mark.parametrize("start", [_start_run, _start_watched, _start_outside],
+                                   ids=["run", "run_watched", "start_outside"])
+
+
+@pytest.fixture
+def planted(monkeypatch, tmp_path):
+    """The shell's current folder holds files named like the programs the tool starts (empty stand-ins that are never
+    executed: ``Popen`` is replaced in every test that starts anything), and ``PATH`` holds one trusted folder with the real
+    names. The current-folder search is switched off, as every entry point does."""
+    here, trusted = tmp_path / "shell-folder", tmp_path / "trusted"
+    for folder in (here, trusted):
+        folder.mkdir()
+        for name in ("git.exe", "ffprobe.exe"):
+            (folder / name).write_bytes(b"")
+    monkeypatch.chdir(here)
+    monkeypatch.setenv("PATH", str(trusted))
+    monkeypatch.setenv(EXE_SEARCH, "1")
+    return here, trusted
+
+
+@STARTERS
+@pytest.mark.parametrize("name", ["git", "ffprobe"])
+def test_a_bare_program_name_starts_from_the_trusted_path_never_the_current_folder(monkeypatch, tmp_path, planted, start, name):
+    here, trusted = planted
+    refused = RefusedPopen(monkeypatch)
+    with pytest.raises(OSError):
+        start([name, "--version"], tmp_path=tmp_path)
+    first, *rest = refused.command
+    assert os.path.normcase(first) == os.path.normcase(trusted / f"{name}.exe") and rest == ["--version"]  # the trusted file
+    assert os.path.normcase(first) != os.path.normcase(here / f"{name}.exe") and Path(first).is_absolute()
+
+
+@pytest.mark.parametrize("name", ["git", "ffprobe", "git.exe"])
+def test_the_resolved_command_is_a_copy_and_only_its_first_word_changes(planted, name):
+    _, trusted = planted
+    original = [name, "-C", "somewhere", "git"]
+    resolved = proc.trusted_command(original)
+    expected = trusted / (name if name.endswith(".exe") else f"{name}.exe")
+    assert os.path.normcase(resolved[0]) == os.path.normcase(expected) and resolved[1:] == ["-C", "somewhere", "git"]
+    assert original == [name, "-C", "somewhere", "git"] and resolved is not original
+
+
+def test_the_current_folder_is_never_searched_even_when_the_variable_is_missing(monkeypatch, tmp_path, planted):
+    """Only the absolute folders of ``PATH`` are searched, by this code and not by the standard library, so the answer is the
+    trusted file with the variable on or off."""
+    here, trusted = planted
+    monkeypatch.delenv(EXE_SEARCH)
+    refused = RefusedPopen(monkeypatch)
+    with pytest.raises(OSError):
+        run(["git", "--version"])
+    assert os.path.normcase(refused.command[0]) == os.path.normcase(trusted / "git.exe")
+
+
+@pytest.mark.parametrize("path_of", [lambda trusted: "", lambda trusted: ";", lambda trusted: "." + os.pathsep,
+                                     lambda trusted: os.pathsep + ".", lambda trusted: "relative" + os.pathsep + "..",
+                                     lambda trusted: str(trusted) + "-nowhere" + os.pathsep])
+@STARTERS
+def test_with_no_absolute_folder_holding_it_a_name_is_not_found_and_nothing_is_started(monkeypatch, tmp_path, planted, start,
+                                                                                       path_of):
+    """An empty entry (a trailing or doubled ``;``) or a ``.`` means the current folder, which holds a planted ``git.exe``:
+    it is not used, and the bare name is not handed to Windows either."""
+    here, trusted = planted
+    monkeypatch.setenv("PATH", path_of(trusted))
+    refused = RefusedPopen(monkeypatch)
+    with pytest.raises(FileNotFoundError) as raised:
+        start(["git", "--version"], tmp_path=tmp_path)
+    assert refused.calls == [] and raised.value.errno == 2 and raised.value.filename == "git"
+    assert (here / "git.exe").exists()  # the planted file was there to be found
+
+
+def test_quotes_round_a_path_entry_are_read_as_windows_reads_them(monkeypatch, tmp_path, planted):
+    _, trusted = planted
+    monkeypatch.setenv("PATH", f'"{trusted}"')
+    assert os.path.normcase(proc.trusted_command(["git"])[0]) == os.path.normcase(trusted / "git.exe")
+
+
+@pytest.mark.parametrize("planted_name", ["git.cmd", "git.bat", "git.com", "git.exe.cmd"])
+def test_a_bare_name_resolves_only_to_an_exe_never_to_a_script_earlier_on_path(monkeypatch, tmp_path, planted, planted_name):
+    """``CreateProcess`` adds only ``.exe`` to a bare name; a ``git.cmd`` shim earlier on ``PATH`` would otherwise be run by
+    ``cmd.exe``, which does not read quotes the way the tool's argument lists assume."""
+    _, trusted = planted
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    (shims / planted_name).write_bytes(b"")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shims), str(trusted)]))
+    refused = RefusedPopen(monkeypatch)
+    with pytest.raises(OSError):
+        run(["git", "--version"])
+    assert os.path.normcase(refused.command[0]) == os.path.normcase(trusted / "git.exe")
+    (trusted / "git.exe").unlink()
+    monkeypatch.setenv("PATH", str(shims))
+    with pytest.raises(FileNotFoundError):  # a script alone is not a program found
+        proc.trusted_command(["git"])
+
+
+@STARTERS
+@pytest.mark.parametrize("first", [r"C:\Windows\System32\notepad.exe", r"C:\Windows\System32\taskkill.exe", "tools\\git.exe",
+                                   "./git.exe", "C:git.exe"])
+def test_a_first_word_with_a_folder_part_is_left_as_it_is(monkeypatch, tmp_path, planted, start, first):
+    refused = RefusedPopen(monkeypatch)
+    with pytest.raises(OSError):
+        start([first, "x"], tmp_path=tmp_path)
+    assert refused.command == [first, "x"]
+
+
+@STARTERS
+def test_a_name_that_cannot_be_found_is_the_error_callers_already_handle(monkeypatch, tmp_path, planted, start):
+    """The same ``FileNotFoundError`` a start of a missing program gives, raised before anything is started (the bare name is
+    not handed to Windows to search)."""
+    refused = RefusedPopen(monkeypatch)
+    with pytest.raises(FileNotFoundError) as raised:
+        start(["no-such-program-MU", "x"], tmp_path=tmp_path)
+    assert refused.calls == [] and raised.value.errno == 2 and raised.value.filename == "no-such-program-MU"
+
+
+def test_an_empty_command_is_not_changed_here(monkeypatch):
+    refused = RefusedPopen(monkeypatch)
+    with pytest.raises(OSError):
+        run([])
+    assert refused.command == []
+
+
+def test_the_harden_function_sets_the_variable_on_the_mapping_it_is_given_and_nothing_else():
+    environ: dict[str, str] = {"PATH": "x"}
+    proc.harden_environment(environ)
+    assert environ == {"PATH": "x", EXE_SEARCH: "1"}
+    environ[EXE_SEARCH] = "0"
+    proc.harden_environment(environ)
+    assert environ[EXE_SEARCH] == "1"
+    assert EXE_SEARCH not in os.environ  # the test process was not changed (the conftest fixture put it back anyway)
+
+
+def test_the_harden_function_changes_the_real_environment_by_default():
+    proc.harden_environment()
+    assert os.environ[EXE_SEARCH] == "1"
+
+
+def _ask_windows_in_a_new_process(harden: bool) -> str:
+    """The real thing, in a child Python (so this process is not touched): whether Windows would search the current folder
+    for a program called ``git`` and what the standard library finds when the current folder holds one."""
+    code = ("import os, shutil, sys, tempfile, _winapi\n"
+            "from transcript_shelf import proc\n"
+            "if sys.argv[1] == 'yes':\n"
+            "    proc.harden_environment()\n"
+            "folder = tempfile.mkdtemp()\n"
+            "open(os.path.join(folder, 'git.exe'), 'wb').close()\n"
+            "os.chdir(folder)\n"
+            "os.environ['PATH'] = folder + '-nowhere'\n"
+            "print(_winapi.NeedCurrentDirectoryForExePath('git'), shutil.which('git'))\n"
+            "os.remove('git.exe'); os.chdir('..'); os.rmdir(folder)\n")
+    env = {name: value for name, value in os.environ.items() if name.upper() != EXE_SEARCH.upper()}
+    env["PYTHONPATH"] = str(SRC.parent)
+    result = run([sys.executable, "-c", code, "yes" if harden else "no"], env=env, timeout=60)
+    assert result.code == 0, result.err
+    return result.out.strip()
+
+
+def test_with_the_variable_set_windows_and_the_standard_library_skip_the_current_folder():
+    """Python 3.14's ``shutil.which`` asks Windows (``_winapi.NeedCurrentDirectoryForExePath``) and puts the current folder
+    first only when it says True; ``harden_environment`` makes it say False, and the stand-in in the current folder is then
+    not found. (Without the call it is found: the control, so the check is shown able to fail.)"""
+    without = _ask_windows_in_a_new_process(harden=False)
+    assert without.startswith("True ") and "git.exe" in without.lower().split(" ", 1)[1]  # found in the current folder
+    assert _ask_windows_in_a_new_process(harden=True) == "False None"
+
+
+def test_the_command_hardens_first():
+    from transcript_shelf import cli
+
+    assert cli.main(["--cleanup"]) != 0  # refused before anything else happens, and says so
+    assert os.environ[EXE_SEARCH] == "1"
+
+
+def test_the_window_hardens_before_anything_else(monkeypatch):
+    from transcript_shelf import app
+
+    class Stop(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Stop
+
+    monkeypatch.setattr(app, "hold_mutex", stop)  # the first thing the window did before this change
+    with pytest.raises(Stop):
+        app.main_window([])
+    assert os.environ[EXE_SEARCH] == "1"
+
+
+def test_the_module_entry_hardens_before_it_routes_anything(monkeypatch):
+    import runpy
+
+    class Stop(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Stop
+
+    called = []
+    monkeypatch.setattr(proc, "harden_environment", lambda *a, **k: called.append("harden"))
+    monkeypatch.setattr("transcript_shelf.app.main_window", stop)
+    monkeypatch.setattr(sys, "argv", ["transcript_shelf"])
+    with pytest.raises(Stop):
+        runpy.run_module("transcript_shelf", run_name="__main__")
+    assert called == ["harden"]
+
+
+def test_no_program_is_started_outside_proc_except_the_engine_helpers_own_ffmpeg():
+    """Every start of a program in the package goes through ``proc`` (which resolves a bare name to its trusted full path),
+    except the engine helper's ffmpeg: that file runs under the engine's own Python and imports only the standard library."""
+    pattern = re.compile(r"subprocess\.(?:run|Popen|call|check_call|check_output|getoutput|getstatusoutput)\(|"
+                         r"os\.(?:system|popen|startfile|spawn\w*|exec\w*)\(|\bPopen\(")
+    found = {path.name: len(pattern.findall(path.read_text(encoding="utf-8"))) for path in SRC.glob("*.py")}
+    assert found["proc.py"] >= 5 and found["engine_helper.py"] == 1  # the search sees what it should
+    assert {name for name, count in found.items() if count} == {"proc.py", "engine_helper.py"}
+
+
+def test_the_engine_helper_hardens_its_own_process_too(monkeypatch):
+    from transcript_shelf import engine_helper
+
+    monkeypatch.delenv(engine_helper.DEVICE_VARIABLE, raising=False)
+    assert engine_helper.main(["--self-check"]) == engine_helper.EXIT_USAGE  # the wrong call it answers before the engine
+    assert os.environ[EXE_SEARCH] == "1"
+
+
+@pytest.fixture
+def keylog(monkeypatch):
+    monkeypatch.setenv(KEYLOG, "MU-keylog.txt")
+    return os.environ.copy()
+
+
+@STARTERS
+def test_a_child_started_with_no_environment_given_gets_a_copy_without_sslkeylogfile(monkeypatch, tmp_path, keylog, start):
+    refused = RefusedPopen(monkeypatch)
+    with pytest.raises(OSError):
+        start([sys.executable, "-c", "pass"], tmp_path=tmp_path)
+    (call,) = refused.calls
+    env = call["kwargs"]["env"]
+    assert env is not None and KEYLOG not in {name.upper() for name in env}
+    kept = {name: value for name, value in keylog.items() if name not in (KEYLOG, "PYTEST_CURRENT_TEST")}
+    assert {name: value for name, value in env.items() if name != "PYTEST_CURRENT_TEST"} == kept and len(env) > 3  # the rest
+    assert os.environ[KEYLOG] == "MU-keylog.txt"  # the process's own environment is as it was
+
+
+@pytest.mark.parametrize("start", [_start_run, _start_watched], ids=["run", "run_watched"])
+@pytest.mark.parametrize("spelling", ["SSLKEYLOGFILE", "SslKeyLogFile", "sslkeylogfile"])
+def test_a_given_environment_is_copied_without_sslkeylogfile_whatever_its_case(monkeypatch, tmp_path, start, spelling):
+    given = {"PATH": "p", spelling: "MU-keylog.txt", "GIT_TERMINAL_PROMPT": "0"}
+    before = dict(given)
+    refused = RefusedPopen(monkeypatch)
+    with pytest.raises(OSError):
+        start([sys.executable, "-c", "pass"], env=given, tmp_path=tmp_path)
+    (call,) = refused.calls
+    assert call["kwargs"]["env"] == {"PATH": "p", "GIT_TERMINAL_PROMPT": "0"}
+    assert given == before  # the caller's mapping is not changed
+    assert call["kwargs"]["env"] is not given
+
+
+def test_an_environment_that_never_held_the_variable_is_passed_on_whole(monkeypatch):
+    refused = RefusedPopen(monkeypatch)
+    with pytest.raises(OSError):
+        run([sys.executable, "-c", "pass"], env={"PATH": "p"})
+    assert refused.calls[0]["kwargs"]["env"] == {"PATH": "p"}

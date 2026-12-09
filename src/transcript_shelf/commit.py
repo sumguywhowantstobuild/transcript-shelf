@@ -8,8 +8,8 @@ session is working on it), or is already committed, leaves the outbox without be
 
 ``push_backup`` sends ``main`` to ``origin`` only when ``origin``'s push address is exactly the one in
 ``TRANSCRIPTS_REMOTE`` and that address has been shown to be a private GitHub repository (``backup_privacy``; the
-``PrivacyGate`` keeps a private or public answer until the address changes or the next start, and asks again after an
-``unknown`` one). It never prompts and never waits longer than a minute, and a failure is an answer, not
+``PrivacyGate`` lets a private answer serve a push only within two minutes of its check, keeps a public answer until
+the address changes or the next start, and asks again after an ``unknown`` one). It never prompts and never waits longer than a minute, and a failure is an answer, not
 an exception: the worker carries on and the commits stay local. The tool never pulls, fetches or forces.
 
 What a backup address already has is recorded per address, as the exact commit that was pushed to it
@@ -62,6 +62,7 @@ from transcript_shelf.settings import GITHUB_NAME, GITHUB_OWNER, Settings
 
 PUSH_SECONDS = 60
 LS_REMOTE_SECONDS = 60
+PRIVATE_ANSWER_SECONDS = 120  # a "private" answer is used for a push only if its check is at most this old
 # The two ways a GitHub repository is written (``.git`` optional), and nothing else: the owner and the name are in
 # GitHub's own shapes, so what reaches ``git ls-remote`` is never an option, a helper or another host.
 _NAME_LAZY = GITHUB_NAME.replace("}", "}?")  # the name's own ``.git`` ending is matched by the group after it
@@ -330,9 +331,13 @@ def backup_privacy(remote: str, github: Callable[..., net.Response] = net.github
 
 
 class PrivacyGate:
-    """Keeps ``backup_privacy``'s answer for the address it was asked about: a "private", "public" or "not_github" answer
-    stands until the address changes (or the tool starts again: the gate lives as long as the worker), and an "unknown" one
-    is asked again each time, so a start while offline only delays the backup.
+    """Keeps ``backup_privacy``'s answer for the address it was asked about. A "private" answer allows one push, and only
+    within ``PRIVATE_ANSWER_SECONDS`` of the check that gave it: once a push has been attempted on it (``spend``), or it is
+    older than that (an idle ask kept it, and no push came), the next push asks GitHub again, so a backup made public while
+    the tool runs gets nothing more (the keyless check costs one request to GitHub for each push; GitHub allows about 60 an
+    hour, and a limited answer is "unknown", which only delays the backup). ``clock`` is the time source (seconds). A
+    "public" or "not_github" answer stands until the address changes (or the tool starts again: the gate lives as long as the worker), and an "unknown" one is asked again each time, so a
+    start while offline only delays the backup.
 
     With ``submit`` (the background thread's), the check runs there and the thread that asks (the worker) never waits for
     it: asking starts the check and answers None ("not yet"); asking again answers once the check is in. ``ready()`` says
@@ -340,7 +345,10 @@ class PrivacyGate:
     what is waiting. ``cwd`` is the transcripts repo (the probe runs with its git configuration)."""
 
     def __init__(self, github: Callable[..., net.Response] = net.github, git: Callable[..., Result] = run,
-                 submit: Callable[[Callable[[], object]], object] | None = None, cwd: Path | None = None) -> None:
+                 submit: Callable[[Callable[[], object]], object] | None = None, cwd: Path | None = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._at = 0.0  # when the kept answer's check was made
         self._github = github
         self._git = git
         self._submit = submit
@@ -356,12 +364,15 @@ class PrivacyGate:
         self._pending = None
 
     def __call__(self, remote: str) -> str | None:
+        if self._answer == "private" and self._too_old(self._at):  # an answer for a push that never came: not good any more
+            self._remote = self._answer = None
         if self._answer is not None and remote == self._remote:
             return self._answer
         if remote != self._remote:  # asking about another address ends the first one's answer: no coming back to it
             self._remote = self._answer = None
         if self._submit is None:
-            return self._keep(remote, backup_privacy(remote, self._github, self._git, self._cwd))
+            answer = backup_privacy(remote, self._github, self._git, self._cwd)
+            return self._keep(remote, answer, self._clock())
         if self._pending is not None and self._pending[0] == remote:
             ticket = self._pending[1]
             if not ticket.done:
@@ -369,11 +380,21 @@ class PrivacyGate:
             self._pending = None
             if ticket.error is not None:
                 raise ticket.error
-            return self._keep(remote, ticket.result)
+            answer, at = ticket.result
+            if not (answer == "private" and self._too_old(at)):  # a check the worker read long after it ran is asked again
+                return self._keep(remote, answer, at)
         # nothing is being checked for this address (or an older address was): start its check, and say "not yet"
-        github, git, cwd = self._github, self._git, self._cwd
-        self._pending = (remote, self._submit(lambda: backup_privacy(remote, github, git, cwd)))
+        github, git, cwd, clock = self._github, self._git, self._cwd, self._clock
+        self._pending = (remote, self._submit(lambda: (backup_privacy(remote, github, git, cwd), clock())))
         return None
+
+    def spend(self, remote: str) -> None:
+        """A push to ``remote`` is being attempted on the strength of a "private" answer: that answer allowed this one push,
+        so it is dropped, and the next ask for the address starts a new check (a repository made public while the tool runs
+        is then found at the very next push, not at the next start). Only a push that is attempted calls this, so asks that
+        send nothing keep the answer and cost no check. A "public" or "not_github" answer is not spent: it stands."""
+        if self._answer == "private" and remote == self._remote:
+            self._remote = self._answer = None
 
     def finished(self) -> object | None:
         """The ticket of a check that has finished and whose answer has not been taken yet, or None. The worker remembers
@@ -386,8 +407,12 @@ class PrivacyGate:
         """A check has finished and its answer has not been taken yet."""
         return self.finished() is not None
 
-    def _keep(self, remote: str, answer: str) -> str:
+    def _too_old(self, at: float) -> bool:
+        return self._clock() - at > PRIVATE_ANSWER_SECONDS
+
+    def _keep(self, remote: str, answer: str, at: float) -> str:
         self._remote, self._answer = (remote, answer) if answer != "unknown" else (None, None)
+        self._at = at  # when the check was made: only a "private" answer is ever held against it
         return answer
 
 
@@ -474,6 +499,10 @@ def _push_backup(settings: Settings, git: Callable[..., Result], on_sending: Cal
                               "is sent.", notes, "checking")
         if on_sending is not None:
             on_sending(notes)
+        # The "private" answer allowed this one push: the gate (the worker's) drops it now, so the next push asks again.
+        spend = getattr(privacy, "spend", None)
+        if spend is not None:
+            spend(expected)
         sent = _git(git, repo, ["push", "--", expected, f"{sent_commit}:refs/heads/main"], PUSH_SECONDS,
                     {"GCM_INTERACTIVE": "never"})
     except OSError as error:

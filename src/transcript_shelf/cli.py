@@ -50,7 +50,7 @@ from transcript_shelf.line import WAITING, Item, MemoryLine
 from transcript_shelf.linestore import DamagedFile, LineStore, NewerFile, open_line
 from transcript_shelf.linkline import Command, Entry, Refusal, is_network_path, parse_line
 from transcript_shelf.lock import acquire, clear_command_mark, mark_command
-from transcript_shelf.proc import contain_self
+from transcript_shelf.proc import contain_self, harden_environment
 from transcript_shelf.proc import run as run_program
 from transcript_shelf.progress import ProgressBox, Reply, add_reply, failed_reporter, finished_reporter, info_reporter
 from transcript_shelf.repo import MARKER, _is_regular_file, note_path, repo_problem
@@ -629,6 +629,7 @@ def main(argv: list[str] | None = None, *, env: Mapping[str, str] | None = None,
          tools: Tools | None = None, git=run_program) -> int:
     """Run the command and return its exit code (the console script and ``python -m transcript_shelf add|run|check`` both end
     here). ``env`` (default the process's own), ``which``, ``tools`` and ``git`` are replaced in tests."""
+    harden_environment()  # first: no program is looked for in the shell's folder, by this process or by anything it starts
     _use_utf8()
     env = os.environ if env is None else env
     words = list(sys.argv[1:] if argv is None else argv)

@@ -683,8 +683,8 @@ class _Backup:
         self._ctx = ctx
         self._told: dict[str, str | None] = {"commit": None, "push": None, "read": None}
         self._state = BackupState("unknown")
-        # A private or public answer stands for the address until it changes or the tool starts again (this lives as
-        # long as the worker); an unknown one is asked again before the next push.
+        # A private answer allows one push (the next push asks again); a public one stands for the address until it changes
+        # or the tool starts again (this lives as long as the worker); an unknown one is asked again before the next push.
         # The check runs on the background thread and the worker never waits for it: it goes on taking links and sends
         # at its first settle after the answer is in (``retry_due``). The probe runs in the transcripts repo.
         self._privacy = PrivacyGate(ctx.github, ctx.git, ctx.submit, ctx.settings.transcripts)

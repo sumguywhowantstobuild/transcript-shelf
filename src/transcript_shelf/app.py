@@ -32,7 +32,7 @@ from transcript_shelf.linestore import NewerFile, open_line
 from transcript_shelf.lock import acquire, clear_command_mark, command_holds
 from transcript_shelf.mutex import APP_MUTEX, create_mutex
 from transcript_shelf.notices import Notice, Recheck, read_last_open, startup_notices
-from transcript_shelf.proc import contain_self, open_outside
+from transcript_shelf.proc import contain_self, harden_environment, open_outside
 from transcript_shelf.proc import run as _run_program  # the engine's own check at a start (replaced in tests)
 from transcript_shelf.progress import (
     ProgressBox, Reply, failed_reporter, finished_reporter, info_reporter, step_reporter,
@@ -326,7 +326,8 @@ def _sweep_old_runs(home: Path, line) -> None:
 def main_window(argv: list[str] | None = None) -> int:
     """Start the desktop app and run it until the window closes. Returns 0 (also for a second launch that brought
     the first copy to the front) or 1 (a box said why it did not open)."""
-    hold_mutex()  # first of all: the installer must see the app as soon as it starts
+    harden_environment()  # first: no program is looked for in the current folder, by this process or by anything it starts
+    hold_mutex()  # then, before anything else: the installer must see the app as soon as it starts
     application = QApplication.instance() or QApplication([_TITLE, *(argv or [])])
     theme.apply(application, "dark")
     application.setWindowIcon(mark.app_icon())  # every window's title bar and taskbar button

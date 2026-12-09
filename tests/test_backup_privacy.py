@@ -352,16 +352,194 @@ def test_no_remote_setting_makes_no_check_at_all(settings, repo, bare):
     assert github.calls == [] and spy.calls == []
 
 
-def test_the_private_answer_is_not_re_asked_for_each_push_in_one_run(settings, repo, bare):
+def commit_file(repo, name):
+    (repo / name).write_text(name, encoding="utf-8")
+    git(repo, "add", "--", name)
+    git(repo, "commit", "-q", "-m", name)
+
+
+def test_the_private_answer_allows_one_push_and_the_next_push_asks_github_again(settings, repo, bare):
+    """Was ``..._is_not_re_asked_for_each_push_in_one_run``: the answer used to stand for the whole session, so one check
+    served every push (a backup made public meanwhile kept receiving them). Now a push uses the answer up: one check per push."""
     github = FakeGitHub({("GET", REPO_PATH): MISSING})
     gate = gate_for(github)
     spy = pushing_git(repo, bare)
-    for name in ("a.md", "b.md", "c.md"):
-        (repo / name).write_text(name, encoding="utf-8")
-        git(repo, "add", "--", name)
-        git(repo, "commit", "-q", "-m", name)
+    for number, name in enumerate(("a.md", "b.md", "c.md"), start=1):
+        commit_file(repo, name)
         assert push_backup(settings, spy, privacy=gate).state == "pushed"
-    assert len(github.calls) == 1
+        assert len(github.calls) == number  # one GitHub call for each push, no more
+    assert len(spy.commands("push")) == 3
+
+
+def test_a_repository_made_public_between_two_pushes_gets_no_second_push(settings, repo, bare):
+    github = FakeGitHub({("GET", REPO_PATH): MISSING})
+    gate = gate_for(github)
+    spy = pushing_git(repo, bare)
+    commit_file(repo, "a.md")
+    assert push_backup(settings, spy, privacy=gate).state == "pushed"
+    github.routes[("GET", REPO_PATH)] = PUBLIC  # made public while the app keeps running; same gate, same address
+    commit_file(repo, "b.md")
+    before = git(bare, "rev-parse", "main").stdout
+    result = push_backup(settings, spy, privacy=gate)
+    assert (result.state, result.reason, result.ahead) == ("needs_you", "public", 1)
+    assert len(github.calls) == 2  # the check was asked again
+    assert len(spy.commands("push")) == 1 and git(bare, "rev-parse", "main").stdout == before  # the second note stayed here
+
+
+class Clock:
+    """A clock the test moves (the gate's ``clock``, in seconds)."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_asking_and_not_pushing_does_not_use_the_private_answer_up(settings, repo, bare):
+    """Only a push that was attempted spends the answer: idle asks (nothing to send) keep it for a push that follows within
+    two minutes (the next test is what happens after that), so they cost no checks."""
+    github = FakeGitHub({("GET", REPO_PATH): MISSING})
+    gate = gate_for(github)
+    spy = pushing_git(repo, bare)
+    assert push_backup(settings, spy, privacy=gate).state == "pushed"  # check 1, spent by the push
+    assert [push_backup(settings, spy, privacy=gate).state for _ in range(3)] == ["nothing"] * 3  # check 2, then kept
+    assert len(github.calls) == 2
+    commit_file(repo, "a.md")
+    assert push_backup(settings, spy, privacy=gate).state == "pushed"  # uses check 2, no new one
+    assert len(github.calls) == 2
+    commit_file(repo, "b.md")
+    assert push_backup(settings, spy, privacy=gate).state == "pushed"  # check 3
+    assert len(github.calls) == 3
+
+
+def test_a_private_answer_kept_by_an_idle_ask_is_not_used_for_a_push_after_two_minutes(settings, repo, bare):
+    """The review's scenario: the app starts in sync, an idle ask stores "private", the repository is made public later, and a
+    note is filed. The stored answer is too old by then, so the push asks again and is refused."""
+    github = FakeGitHub({("GET", REPO_PATH): MISSING})
+    clock = Clock()
+    gate = PrivacyGate(github, fake_git(LS_OK), clock=clock)
+    spy = pushing_git(repo, bare)
+    assert push_backup(settings, spy, privacy=gate).state == "pushed"
+    assert push_backup(settings, spy, privacy=gate).state == "nothing"  # the idle ask: "private" is kept
+    github.routes[("GET", REPO_PATH)] = PUBLIC  # made public meanwhile
+    clock.now += 121
+    commit_file(repo, "a.md")
+    before = git(bare, "rev-parse", "main").stdout
+    result = push_backup(settings, spy, privacy=gate)
+    assert (result.state, result.reason) == ("needs_you", "public")
+    assert len(spy.commands("push")) == 1 and git(bare, "rev-parse", "main").stdout == before  # no push command, nothing sent
+    assert len(github.calls) == 3  # asked again
+
+
+def test_a_private_answer_is_good_for_exactly_two_minutes(settings, repo, bare):
+    github = FakeGitHub({("GET", REPO_PATH): MISSING})
+    clock = Clock()
+    gate = PrivacyGate(github, fake_git(LS_OK), clock=clock)
+    spy = pushing_git(repo, bare)
+    assert push_backup(settings, spy, privacy=gate).state == "pushed"
+    assert push_backup(settings, spy, privacy=gate).state == "nothing"  # asked at time 0
+    clock.now += 120  # at the limit: still used
+    commit_file(repo, "a.md")
+    assert push_backup(settings, spy, privacy=gate).state == "pushed"
+    assert len(github.calls) == 2
+
+
+def test_only_a_private_answer_grows_old():
+    github = FakeGitHub({("GET", REPO_PATH): PUBLIC})
+    clock = Clock()
+    gate = PrivacyGate(github, fake_git(), clock=clock)
+    assert gate(HTTPS) == "public"
+    clock.now += 100_000
+    assert gate(HTTPS) == "public" and len(github.calls) == 1  # a public answer stands until the address changes
+
+
+def test_a_private_answer_from_a_check_that_finished_long_before_it_was_read_is_not_used(settings, repo, bare):
+    """With ``submit`` the answer is as old as the check, not as old as the read: a worker busy with a long filing reads it
+    late, and a new check is started instead."""
+    from transcript_shelf.background import Background
+
+    bg = Background()
+    try:
+        github = FakeGitHub({("GET", REPO_PATH): MISSING})
+        clock = Clock()
+        gate = PrivacyGate(github, fake_git(LS_OK), bg.submit, clock=clock)
+        spy = pushing_git(repo, bare)
+        assert push_backup(settings, spy, privacy=gate).reason == "checking"
+        wait_until(gate.ready)  # the check ran at time 0
+        clock.now += 300  # the worker was busy; the answer is read late
+        result = push_backup(settings, spy, privacy=gate)
+        assert (result.state, result.reason) == ("pending", "checking") and spy.commands("push") == []
+        wait_until(lambda: len(github.calls) == 2 and gate.ready())  # a new check ran, now
+        assert push_backup(settings, spy, privacy=gate).state == "pushed"
+    finally:
+        bg.stop()
+
+
+def test_a_push_that_was_abandoned_before_it_started_does_not_use_the_answer_up(settings, repo, bare):
+    github = FakeGitHub({("GET", REPO_PATH): MISSING})
+    gate = gate_for(github)
+    spy = pushing_git(repo, bare)
+    result = push_backup(settings, spy, privacy=gate, still_wanted=lambda: False)  # the address was changed meanwhile
+    assert result.state == "pending" and spy.commands("push") == []
+    assert push_backup(settings, spy, privacy=gate).state == "pushed"
+    assert len(github.calls) == 1  # the answer from before was still good: nothing was sent with it
+
+
+def test_a_push_that_failed_still_uses_the_answer_up(settings, repo, bare):
+    """The answer allowed one attempt; a failed attempt is an attempt."""
+    github = FakeGitHub({("GET", REPO_PATH): MISSING})
+    gate = gate_for(github)
+    inner = pushing_git(repo, bare)
+    refusing = Spy(lambda cmd, kwargs: Result(1, "", "remote: refused") if cmd[3:4] == ["push"] else inner.handler(cmd, kwargs))
+    assert push_backup(settings, refusing, privacy=gate).reason == "refused"
+    assert push_backup(settings, inner, privacy=gate).state == "pushed"
+    assert len(github.calls) == 2
+
+
+def test_spend_drops_only_a_private_answer_for_that_address():
+    github = FakeGitHub({("GET", REPO_PATH): MISSING, ("GET", "/repos/someone/other"): PUBLIC})
+    gate = PrivacyGate(github, fake_git(LS_OK))
+    assert gate(HTTPS) == "private"
+    gate.spend("https://github.com/someone/other.git")  # another address: nothing to drop
+    assert gate(HTTPS) == "private" and len(github.calls) == 1
+    gate.spend(HTTPS)
+    assert gate(HTTPS) == "private" and len(github.calls) == 2  # asked again
+    public = PrivacyGate(github, fake_git())
+    assert public("https://github.com/someone/other.git") == "public"
+    public.spend("https://github.com/someone/other.git")
+    assert public("https://github.com/someone/other.git") == "public" and len(github.calls) == 3  # public and not_github stand
+
+
+def test_the_second_push_on_the_background_thread_waits_for_a_new_check(settings, repo, bare):
+    """With ``submit``: after a push has used the answer, the next push is "not yet" while a new check runs, and goes out
+    only when that check says private; when it says public nothing is sent."""
+    from transcript_shelf.background import Background
+
+    bg = Background()
+    try:
+        github = FakeGitHub({("GET", REPO_PATH): MISSING})
+        gate = PrivacyGate(github, fake_git(LS_OK), bg.submit)
+        spy = pushing_git(repo, bare)
+        assert push_backup(settings, spy, privacy=gate).reason == "checking"  # the first check starts
+        wait_until(gate.ready)
+        assert push_backup(settings, spy, privacy=gate).state == "pushed"
+        commit_file(repo, "a.md")
+        assert gate.ready() is False
+        waiting = push_backup(settings, spy, privacy=gate)  # asks again: a new check starts, nothing is sent
+        assert (waiting.state, waiting.reason) == ("pending", "checking") and len(spy.commands("push")) == 1
+        wait_until(gate.ready)
+        github.routes[("GET", REPO_PATH)] = PUBLIC  # made public after that check ran: its answer, "private", is used once
+        assert push_backup(settings, spy, privacy=gate).state == "pushed"
+        assert len(github.calls) == 2 and len(spy.commands("push")) == 2  # one check for each push
+        commit_file(repo, "b.md")
+        assert push_backup(settings, spy, privacy=gate).reason == "checking"  # starts the third check; it sees public
+        wait_until(gate.ready)
+        result = push_backup(settings, spy, privacy=gate)
+        assert (result.state, result.reason) == ("needs_you", "public") and len(spy.commands("push")) == 2
+        assert len(github.calls) == 3
+    finally:
+        bg.stop()
 
 
 def test_a_check_that_raises_stops_the_push_and_is_not_an_answer(settings, repo, bare):

@@ -480,6 +480,10 @@ def _load_model(faster_whisper, device: str):
 
 
 def main(argv: list[str] | None = None) -> int:
+    # The tool sets this for every program it starts and this one inherits it; repeated so a run by hand is the same. This
+    # file starts one program by its bare name (FFmpeg, ``decode_audio``), and Windows must not look for it in the current
+    # folder (it never imports the tool's ``proc``: it runs under the engine's own Python).
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
     args = parse_args(sys.argv[1:] if argv is None else argv)
     device = _device_from_environment()
     if device is None:  # the tool always names it; anything else is a wrong call, answered before the engine is touched

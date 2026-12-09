@@ -74,7 +74,7 @@ you stop wanting Git, you can stop using it by hand; the notes stay plain files.
 
 In Settings, **Backup**, enter the address of a **private** GitHub repository (`https://github.com/<owner>/<name>`) and
 press **Test**. Transcript Shelf shows "Private repository. Backups go here." only after GitHub shows it is private; it
-checks again before pushing, and a public repository or one it cannot reach is never pushed to. A new address applies
+checks again for each push, a few minutes before it at most, and a public repository or one it cannot reach is never pushed to. A new address applies
 at once when the saved folder is the one Transcript Shelf is working in, and Settings connects the library to it itself: once
 GitHub shows the address private, a library with no `origin` (one made from a folder with **Make it a study library…**)
 gets `origin` set to the address, and no terminal step is needed. Nothing is sent to the old address from the moment you

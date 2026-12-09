@@ -127,6 +127,17 @@ def keep_own_path(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def keep_own_exe_search(monkeypatch):
+    """Every entry point (``cli.main``, ``app.main_window``, the engine helper) switches Windows' search of the current
+    folder for programs off for the whole process with ``NoDefaultCurrentDirectoryInExePath`` (``proc.harden_environment``).
+    A test that reaches one must not leave that in the test run: the variable is put back (or taken away again) after every
+    test. Set and then deleted, so ``monkeypatch`` records what it was, absent or not."""
+    name = "NoDefaultCurrentDirectoryInExePath"
+    monkeypatch.setenv(name, "1")
+    monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
 def no_job_object(monkeypatch):
     """``app.main`` puts its own process in a kill-on-close job object. Tests that call it must not do
     that to pytest itself, so the call is replaced here; the real one is tested through a helper
