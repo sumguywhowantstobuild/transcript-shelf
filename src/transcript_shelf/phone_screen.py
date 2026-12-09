@@ -41,7 +41,7 @@ from transcript_shelf.settings_screen import (
 from transcript_shelf.window import NARROW_BELOW, _draw_tick, _FlowLayout, _label, _link_button, _set_property, _Tick
 
 # The phone guide on GitHub (``docs/PHONE.md``, written by Task 21), at the anchor of each section the buttons name (a test
-# keeps the four anchors and the file's headings together). The repository is the one the release check reads
+# keeps the six anchors and the file's headings together). The repository is the one the release check reads
 # (``net.RELEASES_PATH``; a test keeps the two together).
 GUIDE_ADDRESS = "https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/docs/PHONE.md"
 # The first four are the steps' own buttons (by position); the last two are THIS LAPTOP's "How to make these" (design D10).
@@ -104,7 +104,7 @@ _STACK_BELOW = 520  # narrower than this, a field's button goes under it
 
 
 def guide_address(section: str) -> str:
-    """The guide at one of its four sections. ValueError for anything else, so only these addresses are ever opened."""
+    """The guide at one of its six sections. ValueError for anything else, so only these addresses are ever opened."""
     if section not in GUIDE_SECTIONS:
         raise ValueError("not a section of the phone guide")
     return f"{GUIDE_ADDRESS}#{section}"

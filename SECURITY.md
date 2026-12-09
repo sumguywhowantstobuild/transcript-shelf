@@ -17,7 +17,9 @@ then report again if the problem is still there.
 
 - **The working folder**, `%LOCALAPPDATA%\transcript-shelf`: your settings, the line of links waiting to be filed,
   yt-dlp, the speech engine, subtitle copies and the folders of runs in progress.
-- **Your transcripts**, in the folder you pick in first setup. The app never deletes it.
+- **Your transcripts**, in the folder you pick in first setup. The app never deletes the folder itself. It deletes a
+  single note only when you click **Delete…** and confirm, and then only into the library's history (a study library,
+  where **Bring it back** restores it) or the Windows Recycle Bin (a plain folder), never for good.
 - **The phone key**, if you use the phone route: the laptop's key is kept only in Windows Credential Manager, under
   `transcript-shelf/inbox-key`, never in a file. The phone's key lives in the HTTP Shortcuts app on your phone.
 - **The speech engine**, in its own folder inside the working folder.

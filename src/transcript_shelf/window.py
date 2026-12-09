@@ -2023,10 +2023,7 @@ class MainWindow(QMainWindow):
             return
         # Plan 4 design D2: in Obsidian when Obsidian knows the folder (as a vault or inside one); in every other case
         # (no Obsidian, an unreadable list, a list without it) in Windows' own app for .md files, exactly as before.
-        if progress.obsidian_knows(self._repo) is True:
-            self._open(progress.obsidian_url(path), "That note could not be opened.")
-            return
-        self._open(path, "That note could not be opened.")
+        self._open(progress.note_target(path, progress.obsidian_knows(self._repo)), "That note could not be opened.")
 
     def _open_obsidian(self) -> None:
         """Open the transcripts folder in Obsidian, which resolves ``obsidian://open?path=`` only inside a vault it already has

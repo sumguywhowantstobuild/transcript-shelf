@@ -17,8 +17,29 @@ ROOT = Path(__file__).resolve().parents[1]
 # "Ask a session" / "ask the session" is the same instruction with no name in it.
 _GAP = r"(?:[^.\n]|\n(?!\s*\n)){0,24}?"
 ASK = re.compile(rf"\bask(?:s|ed|ing)?\b{_GAP}\bclaude\b|\bask(?:s|ing)?\s+(?:a|the|your)\s+session\b", re.IGNORECASE)
-# The library's own Claude setup files (see the plan: they stay). Paths are from the source folder, with "/".
+# The library's own Claude setup files (see the plan: they stay). Paths are from the source folder, with "/". Two whole files, and
+# one section of the library's README (README_SECTION), never the rest of that README.
 ALLOWED = ("scaffold/local-claude.md", "scaffold/README.md", "scaffold/gitignore.txt")
+WHOLE_FILES = ("scaffold/local-claude.md", "scaffold/gitignore.txt")
+README = "scaffold/README.md"
+README_SECTION = "## Local `CLAUDE.md`"
+
+
+def without_the_claude_section(text: str) -> str:
+    """The README's text with its section about the local ``CLAUDE.md`` left out: from the heading to the next ``## `` heading
+    that is not inside a code fence (the section holds the file's own content, in a fence, with ``## `` lines of its own)."""
+    kept: list[str] = []
+    inside = fenced = False
+    for line in text.splitlines(keepends=True):
+        if line.startswith("```"):
+            fenced = not fenced
+        if not fenced and line.startswith("## ") and inside:
+            inside = False
+        if not inside and line.rstrip() == README_SECTION:
+            inside = True
+        if not inside:
+            kept.append(line)
+    return "".join(kept)
 
 
 def collect(root: Path) -> dict[str, list[str]]:
@@ -47,8 +68,14 @@ def offenders(root: Path) -> tuple[int, list[tuple[str, str]]]:
     found = collect(root)
     count = sum(len(texts) for texts in found.values())
     assert count > 0, "no text was collected, so the search proves nothing"
-    bad = [(where, ASK.search(text).group(0)) for where, texts in found.items() for text in texts
-           if where not in ALLOWED and ASK.search(text)]
+    bad = []
+    for where, texts in found.items():
+        if where in WHOLE_FILES:
+            continue
+        for text in texts:
+            text = without_the_claude_section(text) if where == README else text
+            if ASK.search(text):
+                bad.append((where, ASK.search(text).group(0)))
     return count, bad
 
 
@@ -78,11 +105,37 @@ def test_the_search_catches_a_planted_phrase_wherever_it_is_and_reads_nothing_as
     count, bad = offenders(tmp_path)
     assert count == 6  # one string in each of 2 sources, 2 scaffold files, 2 guides
     assert sorted(where for where, _ in bad) == ["guide/SETUP.md", "scaffold/how-to.md", "src/notices.py", "src/window.py"]
-    assert not any(where in ALLOWED for where, _ in bad)  # the setup files that stay are not reported
+    assert not any(where in WHOLE_FILES for where, _ in bad)  # the setup files that stay are not reported
     empty = tmp_path / "nothing"
     (empty / "src" / "transcript_shelf").mkdir(parents=True)
     with pytest.raises(AssertionError, match="no text was collected"):
         offenders(empty)
+
+
+def test_only_the_readmes_section_about_claude_md_is_exempt_not_the_rest_of_that_readme(tmp_path):
+    source = tmp_path / "src" / "transcript_shelf"
+    (source / "scaffold").mkdir(parents=True)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "README.md").write_text("A clean readme.\n", encoding="utf-8")
+    readme = source / "scaffold" / "README.md"
+    section = ("## Local `CLAUDE.md`\n\nAsk Claude to keep this file.\n\n````markdown\n# Transcripts library\n\n"
+               "## My setup\n\nAsk Claude to read it.\n````\n\n")
+    readme.write_text("# Transcripts\n\nA library.\n\n" + section + "## The table\n\nThe table is here.\n", encoding="utf-8")
+    count, bad = offenders(tmp_path)
+    assert count == 2 and bad == []  # the section's own words (and its fence's own "## My setup") stay
+    # a phrase planted in any other section of that README is reported: before the section, after it, or in a heading
+    for planted in ("# Transcripts\n\nAsk Claude to file this.\n\n" + section + "## The table\n\nx\n",
+                    "# Transcripts\n\n" + section + "## The table\n\nYou can ask your Claude.\n",
+                    "# Transcripts\n\n" + section + "## Ask Claude\n\nx\n"):
+        readme.write_text(planted, encoding="utf-8")
+        count, bad = offenders(tmp_path)
+        assert [where for where, _ in bad] == [README] and count == 2, planted
+    readme.write_text("# Transcripts\n\nAsk Claude.\n", encoding="utf-8")  # no section at all: nothing is exempt
+    assert [where for where, _ in offenders(tmp_path)[1]] == [README]
+    # the two files that stay are exempt whole
+    (source / "scaffold" / "local-claude.md").write_text("Ask Claude about this folder.\n", encoding="utf-8")
+    (source / "scaffold" / "gitignore.txt").write_text("CLAUDE.md\n", encoding="utf-8")
+    assert [where for where, _ in offenders(tmp_path)[1]] == [README]
 
 
 @pytest.mark.parametrize("words", [
@@ -109,5 +162,8 @@ def test_the_library_s_claude_setup_files_stay_and_are_the_ones_on_the_allow_lis
     for where in ALLOWED:
         assert where in found, where  # a renamed file would silently leave the allow-list
     assert "CLAUDE.md" in found["scaffold/gitignore.txt"][0].splitlines()  # the .gitignore line
-    assert "Local `CLAUDE.md`" in found["scaffold/README.md"][0]  # the README's section about it
+    readme = found[README][0]
+    assert README_SECTION in readme.splitlines()  # the README's section about it (a renamed heading is caught here)
+    assert without_the_claude_section(readme) != readme  # and the cut takes something out of the real file
+    assert "Create `CLAUDE.md`" not in without_the_claude_section(readme) and "## The table and the how-to" in without_the_claude_section(readme)
     assert "Read how-to.md first" in found["scaffold/local-claude.md"][0]

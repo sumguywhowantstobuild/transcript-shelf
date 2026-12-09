@@ -289,8 +289,9 @@ def test_upkeep_describes_the_way_back_that_passed():
     (the script does not check one). A plain copy of the working folder is a safety step, so it is allowed, and pinned: it is
     its own step after Quit (a copy taken while the app writes its line can be broken) and before the download. Putting the
     copy back is named only for the case the step back did not work, after the newer installer is run again. The release to
-    pick is the newest full release (not a pre-release) older than the one you have, not marked withdrawn, with its SHA-256
-    checked before it is run."""
+    pick is the newest release older than the one you have (a pre-release counts), not withdrawn (its notes carry a line
+    starting with the word Withdrawn), with its SHA-256 checked before it is run. The last paragraph names the check's two runs:
+    the same code one patch up, and the newest published release with its step back."""
     section = upkeep_going_back().lower()
     script = SMOKE.read_text(encoding="utf-8")
     assert "-StepBack" in script and "the step back" in script  # the way the guide describes is the mode the script has
@@ -320,11 +321,16 @@ def test_upkeep_describes_the_way_back_that_passed():
     copy_at = section.index("copy the folder", quit_at)
     download_at = section.index("releases page", quit_at)
     assert quit_at < copy_at < download_at and re.search(r"2\. copy the folder", section)
-    # The release step: the newest full release older than yours, not marked withdrawn, its SHA-256 checked before it is run.
+    # The release step: the newest release older than yours (a pre-release counts, as in scripts/previous_release.py's
+    # pick_previous), not withdrawn, its SHA-256 checked before it is run.
     step = re.search(r"3\. (.*?) 4\. ", section).group(1)
-    assert "newest full release (not a pre-release) older than the one you have" in step
-    assert "withdrawn line" in step  # a withdrawn release is a pre-release with a withdrawn line, so it is never the pick
+    assert "newest release older than the one you have (a pre-release counts)" in step
+    assert "not a pre-release" not in step and "full release" not in step  # the old rule left no release to go back to
+    assert "notes carry a line starting with the word withdrawn" in step  # is_withdrawn's mark, so it is never the pick
     assert "sha-256" in step and "release page" in step and step.index("sha-256") < step.index("run its installer")
+    # The last paragraph names both runs (the old text said the check used only two builds of the same code).
+    assert "two runs" in section and "same code" in section and "newest published release" in section
+    assert "stepped back to" in section and "that check uses two builds" not in section
     # The guide's claim of what stays is the script's list (the settings, the line and the key are each checked by name).
     for name in ("settings.env", "line.db"):
         assert f"'{name}'" in script

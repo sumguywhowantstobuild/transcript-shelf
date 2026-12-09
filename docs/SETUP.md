@@ -32,7 +32,9 @@ Where things live:
 - The program: `%LOCALAPPDATA%\Programs\Transcript Shelf` (installer) or the folder you cloned (source).
 - Its working folder: `%LOCALAPPDATA%\transcript-shelf\`. It holds `settings.env`, the line of links
   (`line.db`), yt-dlp, the speech engine, subtitle copies (`captions\`) and a folder for each run in progress.
-- Your transcripts: the folder you pick in first setup. Transcript Shelf never deletes it.
+- Your transcripts: the folder you pick in first setup. Transcript Shelf never deletes the folder itself. It deletes a
+  single note only when you click **Delete…** and confirm, into the library's history (a study library) or the Recycle
+  Bin (a plain folder), never for good.
 - The laptop key for the phone route: only in Windows Credential Manager, under `transcript-shelf/inbox-key`.
 
 ## Steps

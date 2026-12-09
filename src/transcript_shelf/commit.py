@@ -50,7 +50,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from transcript_shelf import net, rules
-from transcript_shelf.checker import _front_matter, _read, check_note, inside
+from transcript_shelf.checker import _escapes, _front_matter, _read, inside
 from transcript_shelf.deleted import FILE as DELETED_LIST
 from transcript_shelf.deleted import MAX_BYTES as MAX_LIST_BYTES
 from transcript_shelf.deleted import ListNotUpdated, ListUnreadable, add_entry, read_deleted, take_off
@@ -1046,20 +1046,15 @@ def _deletable(repo: Path, rel: str) -> Path | None:
 
 
 def _fields(rel: str, data: bytes) -> dict | None:
-    """The note's front matter, read through the checker; None when the checker refuses the note (or it is too big or not
-    text)."""
-    if len(data) > NOTE_MAX_BYTES:
+    """The note's front matter, read through the checker's own reading (its size limit, its safe loader) and held to its
+    rules and to its folder (the note's ``platform`` is the folder ``rel`` is in); None when the checker would refuse the
+    note, or it is too big or not text. The checker's file-name rule (``<date>-<name>.md``) is the one rule left out: a
+    note is told by its front matter, never by its name, and Obsidian renames to any name the person types (design D6)."""
+    if _escapes(rel):
         return None
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
+    meta = _parsed(data)  # None for too big, not text, no front matter, or front matter the checker cannot read
+    if meta is None or rules.check(meta) or meta.get("platform") != rel.partition("/")[0]:
         return None
-    if check_note(rel, text):
-        return None
-    block, _problem = _front_matter(text)
-    if block is None:
-        return None
-    meta, _problem = _read(block)
     return meta
 
 

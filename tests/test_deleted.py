@@ -1129,6 +1129,38 @@ def test_a_renamed_note_is_not_put_on_the_deleted_list(repo, home):
     assert found.added == (("youtube/my-own-notes.md", "my-own-notes.md"),)
 
 
+def test_finish_deleting_a_note_renamed_to_a_name_with_spaces_gets_its_entry_from_the_saved_copy(repo, home):
+    old = file_it(repo, video_id="sp9", title="Spaced out")
+    spaced = "youtube/My talk.md"  # Obsidian renames to whatever is typed; the checker's file-name rule is not applied here
+    git(repo, "mv", old, spaced)
+    git(repo, "commit", "-q", "-m", "a rename", "--", old, spaced)
+    (repo / spaced).unlink()
+    assert deleted_rels(repo) == (spaced,)
+    assert finish(repo, home, (spaced,)) == DeleteResult(True, "Finished deleting: Spaced out.")
+    entry = find_deleted(repo, "youtube", "sp9")
+    assert entry is not None and entry.title == "Spaced out" and entry.deleted_on == DAY
+    assert commit.find_deletion(repo, "youtube", "sp9") == spaced
+    assert commit.bring_back(repo, spaced, home=home).ok and find_deleted(repo, "youtube", "sp9") is None
+
+
+def test_a_note_whose_front_matter_names_another_site_than_its_folder_gets_no_entry(repo, home):
+    """Only the checker's file-name rule is left out of the history's copy: its folder rule (platform matches the folder) is not."""
+    rel = file_it(repo, video_id="sp8", title="Wrong folder")
+    other = (repo / rel).read_text(encoding="utf-8").replace('platform: "youtube"', 'platform: "tiktok"')
+    assert 'platform: "tiktok"' in other
+    spaced = "youtube/Wrong folder.md"
+    git(repo, "rm", "-q", "--", rel)
+    (repo / "youtube").mkdir(exist_ok=True)  # git took the emptied folder away with the note
+    (repo / spaced).write_text(other, encoding="utf-8", newline="")
+    git(repo, "add", "--", spaced)
+    git(repo, "commit", "-q", "-m", "a note", "--", rel, spaced)
+    (repo / spaced).unlink()
+    assert deleted_rels(repo) == (spaced,)
+    assert finish(repo, home, (spaced,)).ok
+    assert read_deleted(repo).entries == ()  # no entry: the note says tiktok, and is in youtube's folder
+    assert not (repo / "deleted.json").exists() or find_deleted(repo, "youtube", "sp8") is None
+
+
 def test_a_rename_is_matched_by_front_matter_never_by_the_file_name(repo):
     rel = file_it(repo, video_id="m5", title="Market structure basics")
     other = file_it(repo, video_id="m7", title="Not the same video")

@@ -1134,6 +1134,24 @@ def test_the_licence_security_policy_and_readme_are_in_place():
     assert not (ROOT / "CONTRIBUTING.md").exists()  # decided: no contributing guide for the preview
 
 
+def test_no_promise_says_the_app_never_deletes_the_transcripts_now_that_it_deletes_a_note_on_a_click():
+    """Since 0.3.0 the app deletes one note when the person clicks Delete and confirms (into the library's history, or the Recycle
+    Bin for a plain folder). What is promised is the folder itself, and uninstalling; no public page says the transcripts are
+    never deleted in words a reader takes to cover the notes."""
+    security = " ".join((ROOT / "SECURITY.md").read_text(encoding="utf-8").split())
+    for needed in ("never deletes the folder itself", "only when you click **Delete…** and confirm", "library's history",
+                   "Recycle Bin", "never for good"):
+        assert needed in security, needed
+    setup = " ".join((ROOT / "docs" / "SETUP.md").read_text(encoding="utf-8").split())
+    upkeep = " ".join((ROOT / "docs" / "UPKEEP.md").read_text(encoding="utf-8").split())
+    guide = " ".join((ROOT / "site" / "guide" / "index.html").read_text(encoding="utf-8").split())
+    # each page says what its promise covers, and the old bare sentence is gone (the check fires on it: it is the old text)
+    assert "The app never deletes it." not in security
+    assert "never deletes the folder itself" in setup and "Transcript Shelf never deletes it." not in setup
+    assert "Uninstalling never deletes them" in upkeep and "Transcript Shelf never deletes them." not in upkeep
+    assert "which uninstalling never deletes" in guide and "which is never deleted" not in guide
+
+
 def test_the_security_policy_states_what_the_code_does():
     """A public privacy statement must not go stale: the names it gives are the code's own constants, the update check does
     what it says, and it does not say nothing leaves the computer (the optional backup sends the transcripts to GitHub)."""

@@ -851,6 +851,7 @@ def worker_loop(ctx: Context, finished: Callable[[Outcome | None], None], sleep=
         elif ctx.wants_push():  # after a delete or a bring back: the same push, with nothing said on the reply line
             if backup is not None:
                 backup.settle(at_start=True)
+                _scan_hand_changes(ctx)  # the delete (or bring back) the push is for: its notice must not stand a batch longer
         elif backup is not None and backup.retry_due():  # the privacy check came back while links were filed or idle
             backup.settle(at_start=True)
         sleep(_IDLE_SECONDS)

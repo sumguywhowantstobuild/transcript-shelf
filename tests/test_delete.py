@@ -464,6 +464,48 @@ def test_bring_back_my_note_finds_the_latest_deletion_by_front_matter_and_says_w
     assert commit.bring_back(repo, "youtube/2026-12-08-never-there-x9.md", home=home) == commit.DeleteResult(False, NO_COPY)
 
 
+def rename_in_history(repo: Path, rel: str, new: str) -> None:
+    """A rename the person made (Obsidian renames to whatever is typed, spaces and capitals included), saved as a commit."""
+    git(repo, "mv", rel, new)
+    git(repo, "commit", "-q", "-m", "a rename", "--", rel, new)
+
+
+def test_a_note_renamed_to_a_name_with_spaces_is_found_entered_and_brought_back_by_what_it_says(repo, home):
+    # The checker's file-name rule (<date>-<letters, digits, _ or ->.md) is not applied to a copy read from the history: the
+    # video is told by the front matter's platform and id (design D6), so Obsidian's usual "My talk.md" is still that video.
+    old = file_it(repo, video_id="sp1", title="Spaced out")
+    renamed = "youtube/My talk.md"
+    rename_in_history(repo, old, renamed)
+    assert delete(repo, renamed, home).ok  # the app's own Delete: the entry comes from the note's front matter
+    entry = find_deleted(repo, "youtube", "sp1")
+    assert entry is not None and entry.title == "Spaced out"
+    assert commit.find_deletion(repo, "youtube", "sp1") == renamed  # found by the front matter, not by the name
+    assert commit.find_deletion(repo, "youtube", "sp2") is None  # another video is not it
+    assert commit.bring_back(repo, renamed, home=home).ok and (repo / renamed).is_file()
+    assert find_deleted(repo, "youtube", "sp1") is None  # the entry came off, so the copy was read
+
+
+def test_a_spaced_name_is_no_way_round_the_rest_of_the_checker(repo, home):
+    # Only the file-name rule is left out: a copy whose front matter is not a valid note, or says another site than its
+    # folder, is still refused, so it is neither found nor entered.
+    good = render_note(info(video_id="sp3", title="Wrong folder"), ["knots"], PARAGRAPHS, TODAY, "")
+    other = good.replace('platform: "youtube"', 'platform: "tiktok"')
+    assert other != good
+    spaced = "youtube/Wrong folder.md"
+    (repo / "youtube").mkdir(exist_ok=True)
+    (repo / spaced).write_text(other, encoding="utf-8", newline="")
+    git(repo, "add", "--", spaced)
+    git(repo, "commit", "-q", "-m", "a note", "--", spaced)
+    git(repo, "rm", "-q", "--", spaced)
+    git(repo, "commit", "-q", "-m", "gone", "--", spaced)
+    assert commit.find_deletion(repo, "tiktok", "sp3") is None  # not under its own site's folder
+    assert commit.find_deletion(repo, "youtube", "sp3") is None  # and not as its folder's site
+    broken = file_it(repo, video_id="sp4", title="Broken", text="---\nbroken: [\n---\nx\n")
+    git(repo, "rm", "-q", "--", broken)
+    git(repo, "commit", "-q", "-m", "gone", "--", broken)
+    assert commit.find_deletion(repo, "youtube", "sp4") is None
+
+
 def test_a_file_note_gets_no_entry_and_the_dropped_file_words(repo, home):
     rel = file_it(repo, video_id="file-3", title="Lecture 4", platform="other", page_url="https://e.invalid/lecture")
     facts = commit.delete_facts(repo, rel, home=home)

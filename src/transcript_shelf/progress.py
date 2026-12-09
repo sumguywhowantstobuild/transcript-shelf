@@ -665,6 +665,15 @@ def obsidian_knows(folder: PurePath) -> bool | None:
     return False if understood else None
 
 
+def note_target(path: Path, knows: bool | None) -> str | Path:
+    """What opens a note, given what ``obsidian_knows`` said about its folder: Obsidian's address when it has the folder (True);
+    in every other case the note's own path, which Windows opens in its app for .md files. (A False answer never gets here with
+    an address: the caller says how to add the folder instead. A None, no Obsidian or a list that can't be read, must not make an
+    ``obsidian://`` address, which a computer with no Obsidian cannot open.) The row's Open note and the Read panel's Open in
+    Obsidian both use this."""
+    return obsidian_url(path) if knows is True else path
+
+
 def obsidian_unknown_reply(folder: PurePath) -> Reply:
     """What Open in Obsidian says, instead of opening, for a folder Obsidian does not have as a vault. The folder can be
     copied from the reply line's button (the words are plain text; the person pastes the folder into Obsidian's picker)."""

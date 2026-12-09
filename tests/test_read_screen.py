@@ -646,6 +646,28 @@ def test_when_obsidian_does_not_know_the_folder_the_existing_reply_shows(make, r
     assert footer.text() == progress.obsidian_unknown_reply(repo).text and footer.property("kind") == "plain"
 
 
+def test_open_in_obsidian_with_no_obsidian_opens_the_note_in_windows_own_app(make, repo, outside, tmp_path, monkeypatch):
+    """Plan 4 Global Constraints: when Obsidian's vault list can't be read (``None``: no Obsidian, a list too odd to trust) the
+    note opens in Windows' app for .md files, as the board's Open note does, never as an ``obsidian://`` address that Windows
+    answers with "You'll need a new app to open this obsidian link"."""
+    from transcript_shelf import progress
+
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "no-obsidian-here"))  # no obsidian.json at all
+    assert progress.obsidian_knows(repo) is None
+    screen = make(rel=rel)
+    child(screen, QPushButton, "openObsidian").click()
+    assert outside.opened == [repo / rel]  # the note's own checked path, the one Open file opens
+    footer = child(screen, QLabel, "readFooterText")
+    assert footer.property("kind") != "bad" and not shown(screen, QPushButton, "readCopyFolder")
+    outside.opened.clear()
+    (tmp_path / "no-obsidian-here" / "obsidian").mkdir(parents=True)
+    (tmp_path / "no-obsidian-here" / "obsidian" / "obsidian.json").write_text("{ not json", encoding="utf-8")
+    assert progress.obsidian_knows(repo) is None  # a list that can't be read is the same answer
+    child(screen, QPushButton, "openObsidian").click()
+    assert outside.opened == [repo / rel]
+
+
 def test_the_obsidian_reply_is_shown_whole_with_the_boards_copy_folder(make, repo, outside, tmp_path, monkeypatch):
     """The footer runs the words onto a second line instead of cutting them, and offers Copy folder as the board's reply
     does: the folder goes to the clipboard, the words say what to do next, and it can be copied again."""

@@ -1108,6 +1108,30 @@ def test_a_push_asked_for_after_a_delete_goes_out_and_posts_no_reply(pushing, li
     assert said == [] and backup_counts[-1].state == "up_to_date"
 
 
+def test_a_push_asked_for_after_a_delete_looks_at_the_hand_changes_again(pushing, line, repo, bare, said):
+    """After a delete from the app the worker asks for a push; the notices that name hand changes must not go on naming the
+    note just deleted, so the same pass looks at the folder again (it shows only what the folder holds now)."""
+    asked = threading.Event()
+    seen: list = []
+
+    def wants_push() -> bool:  # the box's request: taken once
+        if asked.is_set():
+            asked.clear()
+            return True
+        return False
+
+    finish = run_worker(replace(pushing, wants_push=wants_push, on_hand_changes=seen.append))
+    wait_for(lambda: in_sync(repo, bare) and bool(seen))  # the first look, at start
+    looks = len(seen)
+    (repo / "youtube").mkdir(exist_ok=True)
+    (repo / "youtube" / "my-own-notes.md").write_text("---\ntitle: \"Mine\"\n---\nx\n", encoding="utf-8")  # a hand change
+    asked.set()
+    wait_for(lambda: not asked.is_set() and len(seen) > looks)
+    finish()
+    assert seen[-1].added == (("youtube/my-own-notes.md", "my-own-notes.md"),)  # the look after the push saw the folder now
+    assert said == []
+
+
 def test_a_push_that_blows_up_after_it_started_is_not_left_saying_backing_up(pushing, backup_counts, monkeypatch):
     def broken(settings, git, on_sending=None, privacy=None, still_wanted=None):
         on_sending(2)

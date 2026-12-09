@@ -760,15 +760,17 @@ class ReadScreen(QWidget):
     def _open_in_obsidian(self) -> None:
         """The note's own checked path as an ``obsidian://`` address. When Obsidian's readable vault list has neither the
         folder nor a vault holding it, nothing opens and the footer says what to do in Obsidian (the board's own words);
-        when the list can't be read it opens anyway, as the board's Open in Obsidian does."""
+        when the list can't be read (no Obsidian) the note opens in Windows' app for .md files, as the board's Open note does
+        (``progress.note_target`` is the one place that decides)."""
         path = self._path()
         if path is None:
             return
-        if progress.obsidian_knows(self._repo) is False:
+        knows = progress.obsidian_knows(self._repo)
+        if knows is False:
             reply = progress.obsidian_unknown_reply(self._repo)
             self._say(reply.text, "plain", folder=reply.copy)
             return
-        self._open(progress.obsidian_url(path))
+        self._open(progress.note_target(path, knows))
 
     def _copy_folder(self) -> None:
         """The footer's Copy folder: the folder Obsidian needs goes to the clipboard and the button stays (it can be copied
