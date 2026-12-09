@@ -32,7 +32,7 @@ from transcript_shelf.linestore import NewerFile, open_line
 from transcript_shelf.lock import acquire, clear_command_mark, command_holds
 from transcript_shelf.mutex import APP_MUTEX, create_mutex
 from transcript_shelf.notices import Notice, Recheck, read_last_open, startup_notices
-from transcript_shelf.proc import contain_self, open_outside
+from transcript_shelf.proc import contain_self, harden_environment, open_outside
 from transcript_shelf.proc import run as _run_program  # the engine's own check at a start (replaced in tests)
 from transcript_shelf.progress import (
     ProgressBox, Reply, failed_reporter, finished_reporter, info_reporter, step_reporter,
@@ -230,7 +230,7 @@ class _Checks:
         ctx = Context(settings, tools_from(settings, shutil.which), self._line, date.today, step_reporter(box),
                       say=box.say, backup=box.set_backup, on_bytes=box.set_bytes, on_progress=box.set_progress,
                       on_info=info_reporter(box), on_failed=failed_reporter(box),
-                      wants_backup=box.take_backup_request, quitting=self._quitting,
+                      wants_backup=box.take_backup_request, wants_push=box.take_push_request, quitting=self._quitting,
                       on_hand_changes=box.set_hand_changes, on_deleted_list=box.set_deleted_list_problem,
                       live=self.live, gate=self._gate, on_device=box.set_device)
         threading.Thread(target=worker_loop, args=(ctx, finished_reporter(box)), daemon=True).start()
@@ -326,7 +326,8 @@ def _sweep_old_runs(home: Path, line) -> None:
 def main_window(argv: list[str] | None = None) -> int:
     """Start the desktop app and run it until the window closes. Returns 0 (also for a second launch that brought
     the first copy to the front) or 1 (a box said why it did not open)."""
-    hold_mutex()  # first of all: the installer must see the app as soon as it starts
+    harden_environment()  # first: no program is looked for in the current folder, by this process or by anything it starts
+    hold_mutex()  # then, before anything else: the installer must see the app as soon as it starts
     application = QApplication.instance() or QApplication([_TITLE, *(argv or [])])
     theme.apply(application, "dark")
     application.setWindowIcon(mark.app_icon())  # every window's title bar and taskbar button

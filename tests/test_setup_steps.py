@@ -1307,6 +1307,25 @@ def test_test_push_makes_the_empty_commit_and_pushes_once_private(library, home)
     assert len(pushed) == 1 and pushed[0][-3:] == ["--", ADDRESS, f"{sent}:refs/heads/main"]  # to the address that was checked
 
 
+def test_the_backup_tests_own_git_writes_run_under_the_git_lock(library, home):
+    """Setup's origin and its ``transcripts: backup test`` commit are git writes in the library, so they take the one lock a
+    delete, a batch and a push take (a delete landing at the same moment would otherwise meet ``index.lock``)."""
+    from transcript_shelf import commit
+
+    owned: dict[str, bool] = {}
+    delegate = push_handler([])
+
+    def handle(cmd, kwargs):
+        if cmd[3:5] == ["remote", "add"]:
+            owned["remote add"] = commit._GIT_LOCK._is_owned()
+        if "commit" in cmd:
+            owned["commit"] = commit._GIT_LOCK._is_owned()
+        return delegate(cmd, kwargs)
+
+    result = push_test(home, library, ADDRESS, Spy(handle), github_says(404))
+    assert result.ok and owned == {"remote add": True, "commit": True}
+
+
 def test_a_rejected_test_push_says_what_the_backup_says(library, home):
     pushed: list[list[str]] = []
     result = push_test(home, library, ADDRESS, Spy(push_handler(pushed, 1, "rejected")), github_says(404))
@@ -1567,6 +1586,48 @@ def test_make_library_replaces_shipped_readme_keeps_changed_one(home, notes_fold
     assert result2.ok and "README.md" in result2.kept
     assert (changed / "README.md").read_bytes() == b"# My own words about this folder\n"  # kept, and not replaced
     assert "README.md" not in tracked(changed) and len(tracked(changed)) == 1 + len(expected_scaffold())
+
+
+README_0_2_0 = Path(__file__).parent / "data" / "folder_readme_0_2_0.md"  # the exact bytes 0.2.0's folder step wrote
+README_0_2_0_SHA256 = "e26ad69bedfabfa51b457e677052f91b29973ce88759be78868bee8d07cdad70"
+
+
+def test_a_folder_readme_from_0_2_0_is_still_the_apps_own(home, notes_folder, with_identity, tmp_path):
+    import hashlib
+
+    used, folder, rels = notes_folder
+    old = README_0_2_0.read_bytes()
+    assert hashlib.sha256(old).hexdigest() == README_0_2_0_SHA256 and len(old) > 500  # the fixture is 0.2.0's own bytes
+    assert old != shipped("folder-readme.md")  # this version's folder README is another text: the old one is kept beside it
+    assert README_0_2_0_SHA256 in steps.EARLIER_FOLDER_READMES
+    (folder / "README.md").write_bytes(old)
+    preview = preview_of(home, used)
+    assert preview.readme == "replace" and "README.md" not in preview.untracked  # the app's own: not "changed by the person"
+    result = steps.make_library(home, used, preview, WorkerGate())
+    assert result.ok and "README.md" not in result.kept
+    assert (folder / "README.md").read_bytes() == shipped("README.md") and "README.md" in tracked(folder)  # replaced as before
+    # one byte different is the person's own README: kept, named, never replaced
+    mine = make_folder(tmp_path / "Edited notes")
+    (mine / "README.md").write_bytes(old + b"My own line.\n")
+    write_note(mine)
+    other_home = tmp_path / "home-b"
+    other_home.mkdir()
+    used_mine = replace(used, transcripts=mine, home=other_home)
+    kept = preview_of(other_home, used_mine)
+    assert kept.readme == "keep" and "README.md" in kept.untracked
+    assert steps.make_library(other_home, used_mine, kept, WorkerGate()).ok
+    assert (mine / "README.md").read_bytes() == old + b"My own line.\n"
+
+
+def test_a_failed_conversion_puts_0_2_0s_folder_readme_back_byte_for_byte(home, notes_folder, with_identity):
+    used, folder, rels = notes_folder
+    (folder / "README.md").write_bytes(README_0_2_0.read_bytes())
+    preview = preview_of(home, used)
+    before = snapshot(folder)
+    refuse_commit = Spy(lambda cmd, kw: Result(1, "", "fatal: no") if "commit" in cmd else None)
+    result = steps.make_library(home, used, preview, WorkerGate(), git=refuse_commit)
+    assert result.ok is False and len(refuse_commit.words("commit")) == 1  # it got as far as the commit, after the README
+    assert snapshot(folder) == before and (folder / "README.md").read_bytes() == README_0_2_0.read_bytes()
 
 
 def test_a_folder_that_has_other_scaffold_named_files_keeps_them(home, notes_folder, with_identity):

@@ -5,7 +5,9 @@ own (``CREATE_NO_WINDOW``) and standard handles given explicitly, so the windowe
 never hands a child an invalid handle. ``contain_self`` puts the tool's own process in a job object that
 kills everything in it when the tool's last handle to it closes (the tool ending, however it ends), so a
 child or grandchild never outlives the tool: children inherit the job when they are created, so there is
-no moment before they are inside it.
+no moment before they are inside it. A program named by a bare name is started from its full path, found with the current
+folder left out (``trusted_command``, after ``harden_environment`` at every entry point), and no child is given
+``SSLKEYLOGFILE``.
 
 ``run`` is for short calls under a time limit. ``run_watched`` is for the long ones (a download, a
 transcription): it has no time limit, it stops the program only when it has shown no progress for as long
@@ -13,13 +15,14 @@ as the caller allows.
 """
 
 import ctypes
+import errno
 import os
 import queue
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, MutableMapping
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -112,6 +115,47 @@ class Result:
     timed_out: bool = False
 
 
+# Windows looks for a program given by a bare name in the current folder before ``PATH`` (``CreateProcess``, and Python's
+# ``shutil.which``, which asks ``NeedCurrentDirectoryForExePath``), so a folder the person's shell happens to be in could
+# supply the ``git`` or ``ffprobe`` the tool runs with the person's rights. This variable switches that search off for the
+# process and, being inherited, for every program it starts (yt-dlp's own lookups of FFmpeg and Deno included).
+_NO_CURRENT_FOLDER = "NoDefaultCurrentDirectoryInExePath"
+_KEY_LOG = "SSLKEYLOGFILE"  # makes a program write its TLS session secrets to a file; ``net.py`` refuses it for its own calls
+
+
+def harden_environment(environ: MutableMapping[str, str] | None = None) -> None:
+    """Switch the current-folder search for programs off for this process and its children. Called first thing by every entry
+    point (the window, the command, the engine helper), before any program is looked for. ``environ`` is the process's own
+    environment unless a test gives another mapping."""
+    (os.environ if environ is None else environ)[_NO_CURRENT_FOLDER] = "1"
+
+
+def trusted_command(cmd: list[str]) -> list[str]:
+    """A copy of ``cmd`` whose first word, when it is a bare program name (no folder part), is the full path of the program
+    of that name in an absolute folder of ``PATH``. The search is this one and not the standard library's, so it never meets
+    the current folder (an empty entry, a ``.`` or any other relative entry of ``PATH`` is skipped, with
+    ``NoDefaultCurrentDirectoryInExePath`` set or not) and finds a program, never a script: as ``CreateProcess`` does, the name
+    gets ``.exe`` (when it does not end in it already) and only that file is taken, so a ``git.cmd`` or ``git.bat`` earlier on
+    ``PATH`` is not run through ``cmd.exe``. A word with a folder part is left as it is. A name found nowhere there is a
+    ``FileNotFoundError`` (errno 2, the name as ``filename``), the error a missing program always gave, raised before anything
+    starts, so Windows is never asked to search for it."""
+    if not cmd or not isinstance(cmd[0], str) or not cmd[0] or os.path.split(cmd[0])[0]:
+        return list(cmd)
+    name = cmd[0] if cmd[0].lower().endswith(".exe") else cmd[0] + ".exe"
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip().strip('"')  # Windows reads a quoted entry
+        if folder and os.path.isabs(folder) and os.path.isfile(candidate := os.path.join(folder, name)):
+            return [candidate, *cmd[1:]]
+    raise FileNotFoundError(errno.ENOENT, "The program was not found in a folder of PATH", cmd[0])
+
+
+def _child_environment(env: Mapping[str, str] | None) -> dict[str, str]:
+    """A copy of the environment a child gets (``env``, or the process's own when None) without ``SSLKEYLOGFILE``, in any
+    spelling Windows reads as the same name, so no child program writes its TLS secrets to a file. The caller's mapping and
+    ``os.environ`` are never changed."""
+    return {name: value for name, value in (os.environ if env is None else env).items() if name.upper() != _KEY_LOG}
+
+
 def run(cmd: list[str], env: dict | None = None, cwd: Path | None = None, input_text: str | None = None,
         timeout: float | None = None) -> Result:
     """Run a program from an argument list and wait for it. ``input_text`` goes to its stdin as
@@ -120,7 +164,7 @@ def run(cmd: list[str], env: dict | None = None, cwd: Path | None = None, input_
     ``timed_out`` instead of raising. Its output comes back as far as it can be collected within a few
     seconds of the kill, so a timeout never hangs on a stray program that still holds the pipes."""
     process = subprocess.Popen(
-        cmd, env=env, cwd=cwd, shell=False,
+        trusted_command(cmd), env=_child_environment(env), cwd=cwd, shell=False,
         stdin=subprocess.DEVNULL if input_text is None else subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
     data = None if input_text is None else input_text.encode("utf-8")
@@ -143,13 +187,14 @@ def start_outside(cmd: list[str]) -> subprocess.Popen:
     tool does not close it. If Windows refuses the breakaway (the tool itself was started inside a job that forbids
     it), the program starts again without it and then closes with the tool, rather than not opening at all."""
     handles = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    cmd, env = trusted_command(cmd), _child_environment(None)
     try:
-        return subprocess.Popen(cmd, shell=False, **handles,
+        return subprocess.Popen(cmd, env=env, shell=False, **handles,
                                 creationflags=_CREATE_BREAKAWAY_FROM_JOB | subprocess.CREATE_NO_WINDOW)
     except OSError as error:
         if getattr(error, "winerror", None) != _ERROR_ACCESS_DENIED:
             raise
-    return subprocess.Popen(cmd, shell=False, **handles, creationflags=subprocess.CREATE_NO_WINDOW)
+    return subprocess.Popen(cmd, env=env, shell=False, **handles, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 def open_outside(target: str | Path) -> None:
@@ -222,7 +267,8 @@ def run_watched(cmd: list[str], env: dict | None, cwd: Path | None, stderr_path:
     killed before the error goes on."""
     with open(stderr_path, "wb") as stderr_file:
         process = subprocess.Popen(
-            cmd, env=env, cwd=cwd, shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            trusted_command(cmd), env=_child_environment(env), cwd=cwd, shell=False, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=stderr_file, creationflags=subprocess.CREATE_NO_WINDOW)
     lines: queue.Queue[str | None] = queue.Queue(maxsize=_QUEUE_LINES)
     stop = threading.Event()  # set when the runner is done with the queue, so a reader waiting on it gives up

@@ -971,14 +971,18 @@ def test_edited_note_not_sent_and_the_session_is_told(ctx, line, repo, said):
     path.parent.mkdir()
     path.write_bytes(b"as filed\n")
     line.outbox_add(NOTE, sha_of(path))
+    from transcript_shelf.line import FiledNote, folder_key
+
+    line.add(link_for("filed"), "")  # the filing that wrote it left its row for the board
+    line.done(line.next().id, FiledNote(NOTE, "As filed", "youtube", (), time.time(), folder_key(repo)))
     path.write_bytes(b"as a session edited it\n")
     seen = []
     finish = run_worker(replace(ctx, on_hand_changes=seen.append))
     wait_for(lambda: line.outbox_pending() == [] and bool(seen))
     finish()
-    # Task 12: the "Left for you" notice carries it, so there is no second message on the reply line
+    # the "Changed in your folder" notice carries it, so there is no second message on the reply line
     assert subjects(repo) == ["first"] and said == []
-    assert seen[-1].changed == ((NOTE, NOTE.split("/")[1]),)
+    assert seen[-1].edited == ((NOTE, NOTE.split("/")[1]),) and seen[-1].added == ()  # the app filed it: not "added by hand"
 
 
 def in_sync(repo, bare) -> bool:
@@ -1014,8 +1018,9 @@ def test_the_backup_states_follow_the_batches(pushing, line, repo, bare, ids_fro
     wait_for(lambda: line.snapshot().done == 1 and line.outbox_pending() == [] and in_sync(repo, bare)
              and backup_counts[-1].state == "up_to_date")
     finish()
-    # "pending" is the start's push held for the privacy check, which the worker does not wait for
-    assert states(backup_counts) == ["pending", "pushing", "up_to_date", "after_line", "pushing", "up_to_date"]
+    # "pending" is a push held for the privacy check, which the worker does not wait for: the start's, and now the batch's
+    # too, because a "private" answer allows one push (it used to stand for the whole session, so only the start waited)
+    assert states(backup_counts) == ["pending", "pushing", "up_to_date", "after_line", "pending", "pushing", "up_to_date"]
     sent = [each for each in backup_counts if each.state == "pushing"]
     assert sent[-1].notes == 1
 
@@ -1082,6 +1087,50 @@ def test_try_now_pushes_once_the_line_is_idle_and_says_how_it_went(pushing, line
     wait_for(lambda: len(said) == 2)
     finish()
     assert said[1] == "Backup: 1 note pushed" and in_sync(repo, bare) and backup_counts[-1].state == "up_to_date"
+
+
+def test_a_push_asked_for_after_a_delete_goes_out_and_posts_no_reply(pushing, line, repo, bare, said, backup_counts):
+    """Design D4: the push a delete asks for is silent (no "Backup: n pushed", no "still waits"), unlike Try now."""
+    asked = threading.Event()
+
+    def wants_push() -> bool:  # the box's request: taken once
+        if asked.is_set():
+            asked.clear()
+            return True
+        return False
+
+    finish = run_worker(replace(pushing, wants_push=wants_push))
+    wait_for(lambda: in_sync(repo, bare))  # the push at start (it waits for the privacy check)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "transcripts: delete")  # what a delete leaves
+    assert not in_sync(repo, bare)
+    asked.set()
+    wait_for(lambda: in_sync(repo, bare) and not asked.is_set())
+    finish()
+    assert said == [] and backup_counts[-1].state == "up_to_date"
+
+
+def test_a_push_asked_for_after_a_delete_looks_at_the_hand_changes_again(pushing, line, repo, bare, said):
+    """After a delete from the app the worker asks for a push; the notices that name hand changes must not go on naming the
+    note just deleted, so the same pass looks at the folder again (it shows only what the folder holds now)."""
+    asked = threading.Event()
+    seen: list = []
+
+    def wants_push() -> bool:  # the box's request: taken once
+        if asked.is_set():
+            asked.clear()
+            return True
+        return False
+
+    finish = run_worker(replace(pushing, wants_push=wants_push, on_hand_changes=seen.append))
+    wait_for(lambda: in_sync(repo, bare) and bool(seen))  # the first look, at start
+    looks = len(seen)
+    (repo / "youtube").mkdir(exist_ok=True)
+    (repo / "youtube" / "my-own-notes.md").write_text("---\ntitle: \"Mine\"\n---\nx\n", encoding="utf-8")  # a hand change
+    asked.set()
+    wait_for(lambda: not asked.is_set() and len(seen) > looks)
+    finish()
+    assert seen[-1].added == (("youtube/my-own-notes.md", "my-own-notes.md"),)  # the look after the push saw the folder now
+    assert said == []
 
 
 def test_a_push_that_blows_up_after_it_started_is_not_left_saying_backing_up(pushing, backup_counts, monkeypatch):
@@ -2348,7 +2397,9 @@ def test_the_git_guard_sees_a_git_start_whoever_makes_it(git_processes):
     """The check "no git was started" is not blind: a git started through ``run`` or by hand is recorded."""
     run(["git", "--version"], timeout=30)
     subprocess.run(["git", "--version"], capture_output=True, check=True)
-    assert len(git_processes) == 2 and all(started[0] == "git" for started in git_processes)
+    assert len(git_processes) == 2 and all(Path(started[0]).stem.lower() == "git" for started in git_processes)
+    # ``run`` now starts the program by the full path it found (never the current folder's); a start by hand keeps its name
+    assert Path(git_processes[0][0]).is_absolute() and git_processes[1][0] == "git"
 
 
 def test_folder_mode_makes_no_git_call(folder_settings, folder, tools, line, said, backup_counts, git_processes,
@@ -2755,6 +2806,30 @@ def test_an_address_changed_and_changed_back_between_two_settles_is_asked_about_
     git(repo, "commit", "-q", "-m", "later")
     backup.settle(asked=True)
     assert (states[-1].state, states[-1].reason) == ("needs_you", "public")
+
+
+def test_a_backup_made_public_while_the_app_runs_gets_no_second_push_through_the_workers_backup(pushing, line, repo, bare,
+                                                                                               monkeypatch):
+    """The audit's finding: a "private" answer used to stand for the whole session. Now each push asks again, so a repository
+    made public while the app runs (the address never changed) is found at the very next push."""
+    from transcript_shelf.settings import LiveSettings
+
+    verdict = {"now": "private"}
+    asked: list[str] = []
+    monkeypatch.setattr(commit, "backup_privacy",
+                        lambda remote, github=None, git=None, cwd=None: asked.append(remote) or verdict["now"])
+    live = LiveSettings(pushing.settings.word_list, str(bare))
+    states = []
+    backup = worker._Backup(_backup_ctx(pushing, bare, live, states))
+    backup.settle(at_start=True)
+    assert in_sync(repo, bare) and states[-1].state == "up_to_date" and len(asked) == 1
+    verdict["now"] = "public"  # no address change, no restart
+    (repo / "later.md").write_text("later\n", encoding="utf-8")
+    git(repo, "add", "--", "later.md")
+    git(repo, "commit", "-q", "-m", "later")
+    backup.settle(asked=True)
+    assert (states[-1].state, states[-1].reason) == ("needs_you", "public")
+    assert not in_sync(repo, bare) and len(asked) == 2  # asked again, once, and nothing was sent
 
 
 def test_clearing_the_backup_while_the_remote_history_is_read_stops_the_send(pushing, line, repo, bare, monkeypatch):

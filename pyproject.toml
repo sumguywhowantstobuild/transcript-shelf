@@ -30,4 +30,5 @@ testpaths = ["tests"]
 qt_api = "pyside6"
 markers = [
     "real_store: uses Windows' own Credential Manager (under the test's own name), one test process at a time; every other test gets an in-memory store",
+    "windows_runner: reaches the real Recycle Bin call; runs only on CI's hosted Windows runner (tests/ci_runner.py) and is skipped everywhere else; every other test has that call replaced by one that fails the test",
 ]

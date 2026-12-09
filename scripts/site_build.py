@@ -125,9 +125,10 @@ def format_date(published: object) -> str:
     return f"{when.day} {MONTHS[when.month - 1]} {when.year}"
 
 
-def fetch_release(api: "guard.Api", tag: str, sha256: str, run_gh, work: Path) -> dict:
+def fetch_release(api: "guard.Api", tag: str, sha256: str, run_gh, work: Path, repository: str = REPOSITORY) -> dict:
     """The release's values, from one verified download. ``work`` is a folder of its own where the two files are kept for the
-    checks; the caller removes it."""
+    checks; the caller removes it. ``repository`` is the one whose release.yml signed the attestations (this project's, unless
+    a caller says another: scripts/previous_release.py names the repository its own run belongs to)."""
     version = guard.parse_tag(tag)
     name = guard.installer_name(version)
     sidecar_name = f"{name}.sha256"
@@ -164,7 +165,7 @@ def fetch_release(api: "guard.Api", tag: str, sha256: str, run_gh, work: Path) -
     if digest is not None and digest != checked["digest"]:
         raise Refused("GitHub's digest for the installer differs from the file that was downloaded")
     source = guard.peel_tag_api(api, tag)
-    verified = guard.verify_attestations(path, tag=tag, source=source, version=version, repository=REPOSITORY,
+    verified = guard.verify_attestations(path, tag=tag, source=source, version=version, repository=repository,
                                          **({"run_gh": run_gh} if run_gh else {}))
     if verified["sha256"] != checked["sha256"]:
         raise Refused("the attested file is not the downloaded installer")

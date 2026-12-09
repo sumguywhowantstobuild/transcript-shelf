@@ -109,6 +109,12 @@ class Line(Protocol):
     def snapshot(self) -> Snapshot: ...
     def filed_today(self, now: float | None = None) -> list[FiledNote]: ...  # newest first
     def filed_since(self, at: float) -> int: ...
+    # The path of every note filed in this folder (``folder_key``), whatever day: what a note "the app filed" is known by.
+    def filed_rels(self, folder: str | None = None) -> set[str]: ...
+    # A deleted note's filed row comes off the board: the rows for ``rel`` filed in this folder (``folder_key``) go, and are
+    # returned; ``filed_add`` puts one back (the note was brought back).
+    def filed_remove(self, rel: str, folder: str | None = None) -> list[FiledNote]: ...
+    def filed_add(self, note: FiledNote) -> None: ...
     def meta_get(self, key: str) -> str | None: ...
     def meta_set(self, key: str, value: str) -> None: ...
 
@@ -255,6 +261,20 @@ class MemoryLine:
     def filed_since(self, at: float) -> int:
         with self._lock:
             return sum(1 for note in self._filed if note.filed_at >= at)
+
+    def filed_rels(self, folder: str | None = None) -> set[str]:
+        with self._lock:
+            return {note.rel for note in self._filed if note.folder in (None, folder)}
+
+    def filed_remove(self, rel: str, folder: str | None = None) -> list[FiledNote]:
+        with self._lock:
+            gone = [note for note in self._filed if note.rel == rel and note.folder in (None, folder)]
+            self._filed = [note for note in self._filed if note not in gone]
+            return gone
+
+    def filed_add(self, note: FiledNote) -> None:
+        with self._lock:
+            self._filed.append(note)
 
     def meta_get(self, key: str) -> str | None:
         with self._lock:

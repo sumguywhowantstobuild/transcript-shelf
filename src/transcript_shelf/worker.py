@@ -49,7 +49,7 @@ from transcript_shelf.captions_store import keep_captions
 from transcript_shelf.checker import check_note
 from transcript_shelf.cleanup import remove_run
 from transcript_shelf.commit import (
-    CHANGED_WHY, BackupState, HandChanges, PrivacyGate, flush_outbox, hand_changes, is_note_path, push_backup,
+    CHANGED_WHY, BackupState, HandChanges, PrivacyGate, flush_outbox, git_lock, hand_changes, is_note_path, push_backup,
 )
 from transcript_shelf.deleted import FILE as DELETED_LIST
 from transcript_shelf.deleted import ListNotUpdated, find_deleted, read_deleted, take_off
@@ -93,6 +93,8 @@ class Context:
     say: Callable[[str], None] = _ignore  # a message for the window, shown once
     backup: Callable[[BackupState], None] = _ignore  # the backup's state, each time it changes
     wants_backup: Callable[[], bool] = _never  # the window's "Try now": True once per press, taken when idle
+    # The push a delete (or a bring back) asks for: like Try now, but it says nothing on the reply line. True once per request.
+    wants_push: Callable[[], bool] = _never
     git: Callable[..., Result] = run  # replaced in tests
     # The words and the backup address as Settings last saved them (the window writes, the worker reads); None in tests.
     live: LiveSettings | None = None
@@ -126,6 +128,7 @@ class Outcome:
     topic: str = ""
     deleted_on: date | None = None  # "deleted" only: the day the list says it was deleted
     file_path: str | None = None  # "deleted" only, for a dropped file: the file File it anyway adds again
+    video_id: str = ""  # "deleted" only: the video's id, for the reply's Bring back my note (found in the history by it)
     # "filed" only, for a video or a dropped file: the link row's id (its caption file is ``captions\<id>.srt``) and what
     # became of the copy: "short" (the helper's short lines), "kept" (the long captions) or "failed". A written X post and a duplicate keep the defaults: no id, "none".
     filing_id: int | None = None
@@ -272,7 +275,8 @@ def _refused_as_deleted(item: Item, ctx: Context, platform: str, video_id: str, 
         return None
     shown = entry.title or title
     return Outcome("deleted", None, f"You deleted this on {entry.deleted_on.isoformat()}: {shown}", shown, platform,
-                   url=item.url, topic=item.topic, deleted_on=entry.deleted_on, file_path=item.file_path)
+                   url=item.url, topic=item.topic, deleted_on=entry.deleted_on, file_path=item.file_path,
+                   video_id=video_id)
 
 
 def _take_off_the_list(ctx: Context, platform: str, video_id: str, title: str) -> None:
@@ -283,9 +287,10 @@ def _take_off_the_list(ctx: Context, platform: str, video_id: str, title: str) -
     if _in_folder_mode(ctx):
         return
     try:
-        sha = take_off(ctx.settings.transcripts, platform, video_id)
-        if sha is not None:
-            ctx.line.outbox_add(DELETED_LIST, sha)
+        with git_lock():  # a delete the person asks for never rewrites the list while this does
+            sha = take_off(ctx.settings.transcripts, platform, video_id)
+            if sha is not None:
+                ctx.line.outbox_add(DELETED_LIST, sha)
     except ListNotUpdated:
         ctx.say(f"deleted.json could not be updated, so {title} is still on the deleted list. It comes off the next "
                 "time it is filed.")
@@ -678,8 +683,8 @@ class _Backup:
         self._ctx = ctx
         self._told: dict[str, str | None] = {"commit": None, "push": None, "read": None}
         self._state = BackupState("unknown")
-        # A private or public answer stands for the address until it changes or the tool starts again (this lives as
-        # long as the worker); an unknown one is asked again before the next push.
+        # A private answer allows one push (the next push asks again); a public one stands for the address until it changes
+        # or the tool starts again (this lives as long as the worker); an unknown one is asked again before the next push.
         # The check runs on the background thread and the worker never waits for it: it goes on taking links and sends
         # at its first settle after the answer is in (``retry_due``). The probe runs in the transcripts repo.
         self._privacy = PrivacyGate(ctx.github, ctx.git, ctx.submit, ctx.settings.transcripts)
@@ -785,10 +790,13 @@ class _Backup:
 
 
 def _scan_hand_changes(ctx: Context) -> None:
-    """Tell the window which notes a person deleted or changed by hand and whether the deleted list can be read. The
-    tool only looks: it never stages, commits or restores them. Nothing here may stop the worker."""
+    """Tell the window which notes a person deleted, edited, added or renamed by hand and whether the deleted list can be
+    read. The tool only looks: it never stages, commits or restores them (only the person's click on a notice does). A note
+    the app filed is known by the line's filed rows. Nothing here may stop the worker."""
     try:
-        ctx.on_hand_changes(hand_changes(ctx.settings.transcripts, ctx.git, ctx.line.outbox_pending()))
+        repo = ctx.settings.transcripts
+        filed = ctx.line.filed_rels(folder_key(repo)) if hasattr(ctx.line, "filed_rels") else ()
+        ctx.on_hand_changes(hand_changes(repo, ctx.git, ctx.line.outbox_pending(), filed))
         ctx.on_deleted_list(read_deleted(ctx.settings.transcripts).problem)
     except Exception:
         pass
@@ -840,6 +848,10 @@ def worker_loop(ctx: Context, finished: Callable[[Outcome | None], None], sleep=
             if backup is not None:
                 backup.settle(asked=True)
                 _scan_hand_changes(ctx)
+        elif ctx.wants_push():  # after a delete or a bring back: the same push, with nothing said on the reply line
+            if backup is not None:
+                backup.settle(at_start=True)
+                _scan_hand_changes(ctx)  # the delete (or bring back) the push is for: its notice must not stand a batch longer
         elif backup is not None and backup.retry_due():  # the privacy check came back while links were filed or idle
             backup.settle(at_start=True)
         sleep(_IDLE_SECONDS)

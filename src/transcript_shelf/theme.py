@@ -34,8 +34,10 @@ TOKENS: dict[str, dict[str, str]] = {
 FONT_FILES = ("fonts/IBMPlexSans-Regular.ttf", "fonts/IBMPlexSans-Medium.ttf",
               "fonts/IBMPlexMono-Regular.ttf", "fonts/IBMPlexMono-Medium.ttf")
 
-SANS = ["IBM Plex Sans", "Segoe UI", "sans-serif"]
-MONO = ["IBM Plex Mono", "Consolas", "monospace"]
+# Last in each list: Windows' emoji font and Windows 11's Sans Serif Collection, which has the rare symbols titles carry
+# (a Cham sign, U+AA5C, used as decoration on X, drew as an empty box in 0.2.0; plan 4 design D9).
+SANS = ["IBM Plex Sans", "Segoe UI", "sans-serif", "Segoe UI Emoji", "Sans Serif Collection"]
+MONO = ["IBM Plex Mono", "Consolas", "monospace", "Segoe UI Emoji", "Sans Serif Collection"]
 
 _loaded: list[str] | None = None  # the families loaded, once per process
 _mode = "dark"  # what ``apply`` last used, for the parts that paint themselves
@@ -71,12 +73,15 @@ QLabel#replyLine[kind="bad"] { color: $danger; }
 QPushButton[role="outlined"] { background: transparent; color: $text; border: 1px solid $line; border-radius: 3px;
                                padding: 0 10px; }
 QPushButton[role="outlined"][tone="accent"] { color: $accentText; border: 1px solid $accentLine; }
+QPushButton[role="outlined"][tone="danger"] { color: $danger; border: 1px solid $dangerLine; }
 QPushButton[role="outlined"][level="ERROR"] { color: $danger; border: 1px solid $dangerLine; }
 QPushButton[role="outlined"][level="WARN"] { color: $warn; border: 1px solid $warnLine; }
 QPushButton[role="outlined"]:checked { background: $sel; }
 QPushButton[role="outlined"]:hover { border: 1px solid $text; }
 QPushButton[role="outlined"][keyFocus="true"]:focus { border: 1px solid $accentText; }
 QPushButton[role="outlined"]:pressed { background: $sel; }
+QPushButton[role="outlined"]:disabled { color: $muted; border: 1px solid $hair; }
+QPushButton[role="outlined"][tone]:disabled { color: $muted; border: 1px solid $hair; }
 QPushButton#replyButton { padding: 0 8px; }
 QPushButton[role="link"] { background: transparent; color: $text; border: 1px solid transparent; border-radius: 3px;
                            padding: 0 2px; }
@@ -119,6 +124,13 @@ QPushButton#keepButton { background: $accent; color: $onAccent; border: 1px soli
 QPushButton#keepButton[keyFocus="true"]:focus { border: 1px solid $text; }
 QPushButton#keepButton:pressed { background: $accentText; border: 1px solid $accentText; }
 QDialog#closeQuestion QPushButton[role="outlined"] { border-radius: 4px; }
+
+QDialog#deleteQuestion { background: $win; }
+QLabel#deleteTitle, QLabel#deleteNoteTitle { color: $text; }
+QLabel#deleteNoteMeta, QLabel#deleteWords { color: $muted; }
+QDialog#deleteQuestion QPushButton[role="outlined"] { border-radius: 4px; }
+QDialog#deleteQuestion QPushButton[role="outlined"][keyFocus="true"]:focus { border: 1px solid $accentText; }
+QFrame#readDivider { background: $hair; border: 0; }
 
 QMenu { background: $panel; color: $text; border: 1px solid $line; border-radius: 6px; padding: 6px; }
 QMenu::item { height: 34px; padding: 0 10px; border-radius: 4px; background: transparent; }
@@ -172,6 +184,7 @@ QPushButton[role="primary"] { background: $accent; color: $onAccent; border: 1px
                               padding: 0 18px; }
 QPushButton[role="primary"][keyFocus="true"]:focus { border: 1px solid $text; }
 QPushButton[role="primary"]:pressed { background: $accentText; border: 1px solid $accentText; }
+QPushButton[role="primary"]:disabled { background: transparent; color: $muted; border: 1px solid $line; }
 QPushButton[role="choice"] { background: transparent; color: $text; border: 1px solid $line; border-radius: 3px;
                              padding: 0 12px; }
 QPushButton[role="choice"]:hover { border: 1px solid $text; }
@@ -187,6 +200,8 @@ QFrame#pageBar { background: $bar; border: 0; border-bottom: 1px solid $hair; }
 QFrame#pageFooter { background: $bar; border: 0; border-top: 1px solid $hair; }
 QFrame[role="stepRow"] { background: transparent; border: 0; border-bottom: 1px solid $hair; }
 QFrame[role="stepRow"][last="true"] { border-bottom: 0; }
+QLabel[role="optionalTag"] { color: $muted; background: transparent; border: 1px solid $hair; border-radius: 3px;
+                             padding: 0 5px; }
 QFrame[role="statusBox"] { background: $panel; border: 1px solid $hair; border-radius: 4px; }
 QFrame[role="banner"] { background: transparent; border: 1px solid $warnLine; border-radius: 6px; }
 QFrame[role="banner"][tone="ok"] { border: 1px solid $hair; }
@@ -212,6 +227,8 @@ QScrollArea#readRail[narrow="true"] { border: 0; border-top: 1px solid $hair; }
 QWidget#readRailContent QPushButton[role="outlined"]:disabled { color: $muted; border: 1px solid $hair; }
 QFrame#readWarn { background: transparent; border: 1px solid $warnLine; border-radius: 6px; }
 QLabel#readWarnTag { color: $warn; }
+QFrame#readWarn[kind="gone"] { border-color: $hair; }
+QLabel#readWarnTag[kind="gone"] { color: $info; }
 QLabel#readWarnText { color: $text; }
 QLabel#readWarnNote { color: $muted; }
 

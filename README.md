@@ -21,7 +21,8 @@ Python 3.14 with a PySide6 (Qt) window and PyYAML. yt-dlp downloads the audio an
 faster-whisper (CTranslate2) running offline in a small helper program, downloaded by first setup and checked against
 pinned SHA-256 fingerprints; nothing you transcribe leaves the laptop, unless you choose to back up your notes to your own
 GitHub. Links wait in a line (SQLite) that survives a
-restart. The phone route is an HTTP Shortcuts button that adds the link to a private GitHub inbox repository, which the
+restart. The phone route is a button in the Android app HTTP Request Shortcuts (its name on Google Play; once installed
+it shows as HTTP Shortcuts) that adds the link to a private GitHub inbox repository, which the
 laptop collects with its own key, kept in Windows Credential Manager. Every dependency is pinned with hashes and audited
 in CI. A per-user Windows installer (PyInstaller and Inno Setup) is built and tested on a clean runner in CI.
 

@@ -131,11 +131,17 @@ jobs:
     # minutes count 2x, so pushes to other branches skip it. The build is the one reusable workflow the release calls too,
     # on the commit this run is for; the tests run in their own job above, so the build leaves them out.
     if: (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    # The build also installs the last published release and upgrades it to this build, which needs to read that release's
+    # attestations; a called workflow gets no more than this job gives it.
+    permissions:
+      contents: read
+      attestations: read
     uses: ./.github/workflows/build-installer.yml
     with:
       source: ${{ github.sha }}
       # The way back (the first installer over the upgraded install) is checked on a start by hand, and always by the release;
-      # a push or a pull request keeps the shorter check.
+      # a push or a pull request keeps the shorter check. The upgrade from the last published release runs here whenever there
+      # is one (it is skipped, with a plain line, where there is none); only the release requires one.
       step_back: ${{ github.event_name == 'workflow_dispatch' }}
 
   deps:

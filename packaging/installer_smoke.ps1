@@ -5,8 +5,13 @@ Installs, upgrades and uninstalls the real Transcript Shelf installer on a clean
 did and did not touch.
 
 .DESCRIPTION
-  installer_smoke.ps1 -Installer <TranscriptShelf-Setup-N.exe> -Upgrade <TranscriptShelf-Setup-N+1.exe> -SmokeRoot <folder> [-StepBack]
+  installer_smoke.ps1 -Installer <TranscriptShelf-Setup-N.exe> -Upgrade <TranscriptShelf-Setup-N+1.exe> -SmokeRoot <folder> [-StepBack] [-RunName <words>]
   installer_smoke.ps1 -SelfTest
+
+The build runs it twice on the same clean runner (one run ends with the uninstall, which leaves it clean again): once on the
+installer it just made, and once on the last published release (checked first, scripts/previous_release.py), upgraded to the
+new installer and stepped back. -RunName only says which run a line of the log belongs to; it changes nothing that is
+planted or checked.
 
 1. Install N silently: both programs, one Installed apps entry at N, the PATH entry once, the Start menu shortcut, and the
    installed tshelf.exe checking the build's made-up note in -SmokeRoot (build.ps1's smoke folder).
@@ -35,6 +40,7 @@ param(
     [string]$Upgrade = '',
     [string]$SmokeRoot = '',
     [switch]$StepBack,
+    [ValidatePattern('^[A-Za-z0-9 -]{0,60}$')][string]$RunName = '',
     [switch]$SelfTest
 )
 
@@ -256,17 +262,20 @@ function Get-UserPath { return [string](Get-ItemProperty -LiteralPath 'HKCU:\Env
 $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Transcript Shelf.lnk'
 
 function Invoke-Setup([string]$File, [string]$Label) {
+    # With a run name the line says which run it belongs to, and so does the setup's log file (a second run installs the same
+    # versions again).
+    $shown = if ($RunName) { "$Label ($RunName)" } else { $Label }
     Write-Host ''
-    Write-Host "== Installing $Label"
-    $log = Join-Path $env:RUNNER_TEMP "MU-setup-$Label.log"
+    Write-Host "== Installing $shown"
+    $log = Join-Path $env:RUNNER_TEMP ("MU-setup-" + ($shown -replace '[^A-Za-z0-9.-]', '-') + ".log")
     $process = Start-Process -FilePath $File -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=`"$log`"" -PassThru
     $null = $process.Handle  # so the exit code can still be read once it has ended
     $finished = $process.WaitForExit($InstallSeconds * 1000)
     if (-not $finished) {
-        Report "$Label setup finished within $InstallSeconds s" $false
+        Report "$shown setup finished within $InstallSeconds s" $false
         try { $process.Kill() } catch { }
     } else {
-        Report "$Label setup exited with 0" ($process.ExitCode -eq 0) "exit code $($process.ExitCode)"
+        Report "$shown setup exited with 0" ($process.ExitCode -eq 0) "exit code $($process.ExitCode)"
     }
     if ((-not $finished -or $process.ExitCode -ne 0) -and (Test-Path -LiteralPath $log)) {
         Write-Host "-- setup's log ($log):"
@@ -330,6 +339,9 @@ function Get-UninstallProcesses {
 function Invoke-Uninstall {
     Write-Host ''
     Write-Host '== Uninstalling'
+    # An earlier run on this runner (the build runs this script twice) left its report: this run shows only its own.
+    $report = Join-Path $env:TEMP 'transcript-shelf-uninstall.txt'
+    if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report -Force }
     $command = [string](Get-ItemProperty -LiteralPath $Entry).UninstallString
     $program = $command.Trim().Trim('"')
     Report 'the entry names its uninstaller' (Test-Path -LiteralPath $program -PathType Leaf) $program
@@ -341,7 +353,6 @@ function Invoke-Uninstall {
         @(Get-UninstallProcesses).Count -eq 0 } $UninstallSeconds
     $running = @(Get-UninstallProcesses)
     Report "the uninstall finished within $UninstallSeconds s" $done ("still running: " + (($running | ForEach-Object { $_.ProcessName }) -join ', '))
-    $report = Join-Path $env:TEMP 'transcript-shelf-uninstall.txt'
     if (Test-Path -LiteralPath $report) {
         Write-Host '-- the clean-up''s report:'
         Get-Content -LiteralPath $report | ForEach-Object { Write-Host "   $_" }

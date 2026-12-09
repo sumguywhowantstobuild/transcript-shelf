@@ -53,6 +53,11 @@ class Reply:
     filing_id: int | None = None  # the ``links`` row id; names the kept captions file
     captions: str | None = None  # "short", "kept", "failed" or "none"; None when the outcome does not say
     copy: str | None = None  # set: the reply line shows a "Copy folder" button that puts this text on the clipboard
+    # Bringing a deleted note back (a study library only): ``restore_rel`` is the note's name in the folder (the line that says it
+    # was deleted: "Bring it back"); ``restore_video`` is ``(platform, video_id)`` (a link pasted again: "Bring back my note",
+    # which finds the note in the history by what it says). A reply with ``restore_rel`` is kept against later plain replies.
+    restore_rel: str | None = None
+    restore_video: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -102,6 +107,7 @@ class ProgressBox:
         self._replies: list[Reply] = []
         self._backup = BackupState("unknown")
         self._backup_wanted = False
+        self._push_wanted = False
         self._stuck = False
         self._hand_changes: HandChanges | None = None
         self._deleted_list_problem = False
@@ -155,6 +161,17 @@ class ProgressBox:
     def take_backup_request(self) -> bool:
         with self._lock:
             wanted, self._backup_wanted = self._backup_wanted, False
+            return wanted
+
+    def request_push(self) -> None:
+        """A delete or a bring back asks the worker to send the commit it made, as Try now does but without a word on the
+        reply line. However often it is asked before the worker looks, it is one push."""
+        with self._lock:
+            self._push_wanted = True
+
+    def take_push_request(self) -> bool:
+        with self._lock:
+            wanted, self._push_wanted = self._push_wanted, False
             return wanted
 
     def set_stuck(self) -> None:
@@ -259,8 +276,9 @@ def finished_reporter(box: ProgressBox, today: Callable[[], date] = date.today) 
             box.reply(Reply("ok", f"Filed: {outcome.title} ({site})", outcome.note, **kept))
         elif outcome.kind == "deleted" and outcome.deleted_on is not None:
             when = deleted_on_words(outcome.deleted_on, today())
+            video = (outcome.platform, outcome.video_id) if outcome.video_id else None
             box.reply(Reply("plain", f"You deleted this on {when}: {outcome.title} ({site}).",
-                            again=(outcome.url, outcome.topic), again_file=outcome.file_path))
+                            again=(outcome.url, outcome.topic), again_file=outcome.file_path, restore_video=video))
         else:
             box.reply(Reply("plain", f"Already filed: {outcome.title} ({site})", outcome.note, **kept))
     return finished
@@ -609,9 +627,10 @@ _OBSIDIAN_LIST_LIMIT = 1_000_000  # Obsidian's own list is a few lines; a file t
 
 
 def obsidian_knows(folder: PurePath) -> bool | None:
-    """Whether Obsidian has ``folder`` as a vault, read (only read) from its own list, ``%APPDATA%\\obsidian\\obsidian.json``
-    (``{"vaults": {"<id>": {"path": "C:\\\\...", ...}}}``). Obsidian opens ``obsidian://open?path=`` only for a folder it
-    already has, and says "Vault not found" for any other. True when a vault is that folder (the paths are compared as text by
+    """Whether Obsidian has ``folder`` as a vault or inside one, read (only read) from its own list,
+    ``%APPDATA%\\obsidian\\obsidian.json`` (``{"vaults": {"<id>": {"path": "C:\\\\...", ...}}}``). Obsidian opens
+    ``obsidian://open?path=`` only inside a vault it already has, and says "Vault not found" for any other place. True when a
+    vault is that folder or holds it (the paths are compared as text by
     Windows' rules: case, slashes, a trailing separator, dot parts; no vault path is ever looked up on the file system, so a
     listed share that is gone is not touched, and a folder reached through a link is not matched); False when the list was
     read, every entry was a full Windows path and none is it; None, "don't know", for a missing, unreadable, too large or
@@ -632,13 +651,27 @@ def obsidian_knows(folder: PurePath) -> bool | None:
     if not isinstance(vaults, dict):
         return None
     understood = True
+    wanted = ntpath.normcase(ntpath.normpath(str(folder)))
     for entry in vaults.values():
         path = entry.get("path") if isinstance(entry, dict) else None
         if not isinstance(path, str) or "\x00" in path or not ntpath.isabs(path):
             understood = False  # not a full Windows path (empty, relative, drive-relative): no answer can be read from it
-        elif ntpath.normcase(ntpath.normpath(path)) == ntpath.normcase(ntpath.normpath(str(folder))):
+            continue
+        vault = ntpath.normcase(ntpath.normpath(path))
+        # The folder itself, or a larger vault holding it (plan 4 design D2: Obsidian matches ``path`` against the vault
+        # that holds it and opens the rest inside that vault).
+        if wanted == vault or wanted.startswith(vault.rstrip("\\") + "\\"):
             return True
     return False if understood else None
+
+
+def note_target(path: Path, knows: bool | None) -> str | Path:
+    """What opens a note, given what ``obsidian_knows`` said about its folder: Obsidian's address when it has the folder (True);
+    in every other case the note's own path, which Windows opens in its app for .md files. (A False answer never gets here with
+    an address: the caller says how to add the folder instead. A None, no Obsidian or a list that can't be read, must not make an
+    ``obsidian://`` address, which a computer with no Obsidian cannot open.) The row's Open note and the Read panel's Open in
+    Obsidian both use this."""
+    return obsidian_url(path) if knows is True else path
 
 
 def obsidian_unknown_reply(folder: PurePath) -> Reply:
@@ -646,6 +679,11 @@ def obsidian_unknown_reply(folder: PurePath) -> Reply:
     copied from the reply line's button (the words are plain text; the person pastes the folder into Obsidian's picker)."""
     return Reply("plain", f"Obsidian doesn't know this folder yet. In Obsidian, use Open folder as vault on {folder}, then "
                  "press Open in Obsidian again.", copy=str(folder))
+
+
+# What Copy folder says, on the board's reply line and in the Read panel's footer alike.
+OBSIDIAN_COPIED = ("Copied the folder. In Obsidian, use Open folder as vault, paste it, then press Open in Obsidian "
+                   "again.")
 
 
 def file_anyway_reply(line: Line, url: str, topic: str, running_title: str = "", file_path: str | None = None) -> Reply:

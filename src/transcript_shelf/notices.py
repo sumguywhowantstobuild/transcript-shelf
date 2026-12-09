@@ -11,7 +11,7 @@ again without "1" was closed unexpectedly (a crash, a power cut, Task Manager): 
 import math
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -33,7 +33,8 @@ _WEEK = 6 * 86400  # within this, a time is named by its weekday; older, by its 
 class Notice:
     """One notice. ``fix`` and ``other`` name what their buttons do: "check_again" (the start-up checks again),
     "backup_now" (the backup's Try now), "dismiss" (take the notice away), "open_settings" (the settings file),
-    "check_inbox" (the phone inbox's Check now) or "renew_keys" (the key reminder's Renew…).
+    "check_inbox" (the phone inbox's Check now), "renew_keys" (the key reminder's Renew…) or, for notes changed outside the
+    app, "hand_finish", "hand_bring_back", "hand_save", "open_hand_note", "show_in_folder" and "restore_deleted_list".
     ``steps`` are shown inside the notice by its "How to fix" button, with ``step_buttons`` (label, action) under them:
     "open_windows_security" or "copy_program_location". A notice with steps, a muted note or a second button is drawn as
     a box of its own; one with a single button as a one-line row."""
@@ -49,6 +50,12 @@ class Notice:
     other_label: str = ""
     other: str = ""
     step_buttons: tuple[tuple[str, str], ...] = ()
+    # The notes a hand-change notice's buttons act on: exactly the paths its scan showed (``gone``: the old names, for the
+    # renamed ones). The window passes these on at the click; a path that changed since is refused there.
+    paths: tuple[str, ...] = ()
+    gone: tuple[str, ...] = ()
+    hashes: tuple[str, ...] = ()  # the SHA-256 of each of ``paths`` as the scan read it ("" for one it has none for)
+    accent: bool = False  # a one-button row whose button is the main action, drawn in the accent colour (Save my edits)
 
     @property
     def stacked(self) -> bool:
@@ -359,46 +366,100 @@ def startup_notices(settings_error: str | None, blocking: list[str], warnings: l
     return found
 
 
-# ---- notes deleted or changed by hand, and a deleted list that cannot be read (Task 12) ------------------------------
-# All INFO, none dismissible: each stays until the next look no longer finds what it names (a session committed it).
+# ---- notes deleted, edited, added or renamed by hand, and a deleted list that cannot be read (design D6) --------------
+# None dismissible: each stays until the next look no longer finds what it names. Each names at most five notes and its
+# buttons act on those five (``paths``); when there are more, "3 more after these" says so and they come in the next notice.
 
-HAND_DELETED_HELP = ('A note is missing from the folder but still in its history. Ask Claude "finish deleting it"; '
-                     "Claude saves the deletion and adds it to the deleted list.")
-_HAND_CHANGED = "hand_changed:"
+HAND_NAMED = 5
+_HAND_KEYS = ("hand_deleted", "hand_edited", "hand_renamed", "hand_added", "deleted_list")
+_MIDDLE = " · "
 
 
-def hand_deleted_notice(count: int) -> Notice:
-    """One row for every note deleted by hand; its button explains what to do (the fix is Claude's, not the tool's)."""
-    if count == 1:
-        text = ("1 transcript was deleted by hand: ask Claude to finish deleting it. This stays until a session does.")
+def _five(names: Sequence[str], total: int) -> tuple[str, str]:
+    """The names of the notes a notice shows joined as the drawings do, and " N more after these." (with its space in
+    front) when the notice does not name them all."""
+    more = f" {total - len(names)} more after these." if total > len(names) else ""
+    return _MIDDLE.join(names), more
+
+
+def hand_deleted_notice(items: Sequence[tuple[str, str]]) -> Notice:
+    """Notes deleted outside the app: ``items`` are ``(path, title)``. A box with Bring them back and Finish deleting (the
+    main action, second, in the accent colour)."""
+    shown = items[:HAND_NAMED]
+    names, more = _five([title for _, title in shown], len(items))
+    if len(items) == 1:
+        text = f"1 note was deleted outside the app: {names}. It's still in the library's history."
     else:
-        text = (f"{count} transcripts were deleted by hand: ask Claude to finish deleting them. This stays until a "
-                "session does.")
-    return Notice("INFO", "hand_deleted", text, "What this means", "hand_deleted_help", title="Deleted by hand")
+        text = f"{len(items)} notes were deleted outside the app: {names}.{more} They're still in the library's history."
+    return Notice("INFO", "hand_deleted", text, "Finish deleting", "hand_finish", title="Deleted in your folder",
+                  other_label="Bring it back" if len(shown) == 1 else "Bring them back", other="hand_bring_back",
+                  paths=tuple(rel for rel, _ in shown))
 
 
-def hand_changed_notice(rel: str, title: str) -> Notice:
-    """One box for a note changed after it was filed. ``title`` is the note's own words, shown as plain text. The box
-    is the stacked form: its one button (Open note) is the neutral one, not the accent one."""
-    text = (f'"{title}" was changed after it was filed, so the tool didn\'t save it to the backup. Your change stays as '
-            "you made it; ask Claude to save it. This stays until it is saved.")
-    return Notice("INFO", f"{_HAND_CHANGED}{rel}", text, title="Left for you", other_label="Open note",
-                  other="open_hand_note")
+def _hashes(paths: Sequence[str], hashes: Mapping[str, str] | None) -> tuple[str, ...]:
+    """The scan's hash of each path, in the paths' order; none at all when the scan gave none."""
+    return tuple(hashes.get(rel, "") for rel in paths) if hashes else ()
+
+
+def hand_edited_notice(items: Sequence[tuple[str, str]], hashes: Mapping[str, str] | None = None) -> Notice:
+    """Notes edited outside the app: ``items`` are ``(path, title)``; ``hashes`` the scan's SHA-256 of each path. One note:
+    Open note and Save my edit; several: one button, Save my edits, drawn in the accent colour."""
+    shown = items[:HAND_NAMED]
+    names, more = _five([title for _, title in shown], len(items))
+    paths = tuple(rel for rel, _ in shown)
+    history = "Your edits aren't in the library's history yet."
+    if len(items) == 1:
+        return Notice("INFO", "hand_edited", f"You edited {names}. {history}", "Save my edit", "hand_save",
+                      title="Changed in your folder", other_label="Open note", other="open_hand_note", paths=paths,
+                      hashes=_hashes(paths, hashes))
+    return Notice("INFO", "hand_edited", f"You edited {len(items)} notes: {names}.{more} {history}", "Save my edits",
+                  "hand_save", title="Changed in your folder", paths=paths, hashes=_hashes(paths, hashes), accent=True)
+
+
+def hand_renamed_notice(items: Sequence[tuple[str, str, str]], hashes: Mapping[str, str] | None = None) -> Notice:
+    """Notes renamed outside the app: ``items`` are ``(old path, new path, title)``. A rename is kept as it is and is not a
+    deletion: the one button saves the new name."""
+    shown = items[:HAND_NAMED]
+    names, more = _five([f"{title} to {_file_name(new)}" for _, new, title in shown], len(items))
+    if len(items) == 1:
+        _, new, title = items[0]
+        text = f"{title} was renamed to {_file_name(new)}. It's kept as it is."
+    else:
+        text = f"{len(items)} notes were renamed: {names}.{more} They're kept as they are."
+    return Notice("INFO", "hand_renamed", text, "Save the new name" if len(items) == 1 else "Save the new names",
+                  "hand_save", title="Renamed in your folder", paths=(paths := tuple(new for _, new, _ in shown)),
+                  gone=tuple(old for old, _, _ in shown), hashes=_hashes(paths, hashes))
+
+
+def hand_added_notice(items: Sequence[tuple[str, str]], hashes: Mapping[str, str] | None = None) -> Notice:
+    """Notes added by hand: ``items`` are ``(path, file name)``."""
+    shown = items[:HAND_NAMED]
+    names, more = _five([name for _, name in shown], len(items))
+    if len(items) == 1:
+        text = f"{names} was added by hand. It's kept as it is, and isn't part of the backup until you save it."
+    else:
+        text = (f"{len(items)} notes were added by hand: {names}.{more} They're kept as they are, and aren't part of the "
+                "backup until you save them.")
+    return Notice("INFO", "hand_added", text, "Save it" if len(items) == 1 else "Save them", "hand_save",
+                  title="Added to your folder", paths=(paths := tuple(rel for rel, _ in shown)),
+                  hashes=_hashes(paths, hashes))
 
 
 def deleted_list_notice() -> Notice:
-    return Notice("INFO", "deleted_list", "deleted.json in the transcripts folder can't be read, so deleted videos are "
-                  "not being refused. Ask Claude to fix it.")
+    """The deleted list cannot be read: a warning, with Show in folder and the main action, Bring back the last saved copy."""
+    return Notice("WARN", "deleted_list", "deleted.json in your library can't be read, so deleted videos aren't being "
+                  "refused. Fix or delete that file, or bring back its last saved copy.", "Bring back the last saved copy",
+                  "restore_deleted_list", title="Deleted list can't be read", other_label="Show in folder",
+                  other="show_in_folder")
+
+
+def _file_name(rel: str) -> str:
+    return rel.rpartition("/")[2]
 
 
 def is_hand_key(key: str) -> bool:
     """Whether a notice key is one of these (the ones the next look may take away again)."""
-    return key in ("hand_deleted", "deleted_list") or key.startswith(_HAND_CHANGED)
-
-
-def hand_rel(notice: Notice) -> str:
-    """The note's path a ``hand_changed`` notice names (its key after the prefix)."""
-    return notice.key.removeprefix(_HAND_CHANGED)
+    return key in _HAND_KEYS
 
 
 # ---- the phone inbox and the keys' expiry (Task 14) ------------------------------------------------------------------------

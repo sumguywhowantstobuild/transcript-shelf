@@ -150,14 +150,16 @@ def test_ci_runs_the_installer_smoke_check_on_this_build_and_the_next():
     # CI's installer job calls the reusable build (the release calls it too), so the steps are read there.
     job = BUILD_WORKFLOW.read_text(encoding="utf-8")
     assert "-NextVersion" in job
-    smoke = [line for line in job.splitlines() if "installer_smoke.ps1" in line]
-    assert len(smoke) == 1
+    smoke = [line for line in job.splitlines() if "installer_smoke.ps1" in line and not line.lstrip().startswith("#")]
+    # Two runs of the one script: this build and the next, and (Task 10a) the last published release and the candidate.
+    assert len(smoke) == 2
     assert "-Installer" in smoke[0] and "-Upgrade" in smoke[0] and "installer-next" in smoke[0]
     assert "-SmokeRoot" in smoke[0]
     # The step back is on only when the caller asked for it (the input's text, read as an environment variable, is 'true').
     assert "-StepBack:($env:STEP_BACK -eq 'true')" in smoke[0]
+    assert "-StepBack" in smoke[1] and "STEP_BACK" not in smoke[1]  # the published release's run always steps back
     # Before the upload: an installer that fails install, upgrade or uninstall is never kept as the artifact.
-    assert job.index("installer_smoke.ps1") < job.index("upload-artifact")
+    assert job.rindex("installer_smoke.ps1 -Installer") < job.index("upload-artifact")
 
 
 def test_the_installer_job_can_be_started_by_hand():
@@ -218,6 +220,51 @@ def test_an_older_version_over_a_newer_one_keeps_everything():
     assert not re.search(r"Copy-Item|Move-Item|Restore", run)
 
 
+def test_settings_line_and_test_key_survive_the_upgrade_and_the_step_back():
+    """Task 10a. The run on the published release is the same script, from the same step back, so what it plants and checks is
+    what the routine run plants and checks: made-up settings (naming a made-up transcripts folder), a line and the ``MU-`` key
+    under the real target are planted on the published install, kept by name and as a whole after the upgrade to the
+    candidate, and kept again after the step back to the published release. The workflow step reaches all of it with
+    ``-StepBack`` always on and no switch that leaves the planting or a check out; ``-RunName`` only labels the log.
+
+    This reads the script's and the workflow's text: nothing in the ``tests`` job runs the survival itself. The real proof is
+    the installer job's second run on ``windows-2025`` (the published release, upgraded and stepped back, every
+    ``Test-StateKept`` line PASS)."""
+    script = SMOKE.read_text(encoding="utf-8")
+    run = live_run(script)
+    # Planted on the first install, before the upgrade; checked by the one function after the upgrade and after the step back.
+    assert run.index("New-MadeUpState $Transcripts") < run.index("Invoke-Setup $Upgrade $NextVersion")
+    assert run.count("Test-StateKept '") == 2 and "Test-StateKept 'the upgrade'" in run and "Test-StateKept 'the step back'" in run
+    planted = script[script.index("function New-MadeUpState"):script.index("function Test-Key ")]
+    for needle in ("settings.env", "TRANSCRIPTS_PATH=$Transcripts", "line.db", "/generic:$KeyTarget", "MU-not-a-real-key"):
+        assert needle in planted, needle
+    kept = script[script.index("function Test-StateKept"):script.index("function Test-ProgramChecksNote")]
+    assert "'settings.env', 'line.db'" in kept and "Test-Key" in kept and "$notesBefore" in kept
+    # The workflow's second run is that script with the step back on, never behind a condition on the caller's input.
+    job = BUILD_WORKFLOW.read_text(encoding="utf-8")
+    second = [line for line in job.splitlines() if "installer_smoke.ps1 -Installer $env:PREVIOUS" in line]
+    assert len(second) == 1 and second[0].count("-StepBack") == 1 and "-StepBack:" not in second[0] and "-RunName '" in second[0]
+    # The label never changes what is planted or checked: its only uses are headings, the step names and the log file's name.
+    uses = [line.strip() for line in script.splitlines() if "$RunName" in line]
+    assert len(uses) == 2 and "Test-" not in " ".join(uses) and "Report" not in uses[0], uses
+    assert "[ValidatePattern(" in script and "[string]$RunName" in script  # one plain, short shape of words; anything else is refused
+
+
+@needs_powershell
+def test_the_run_name_is_one_short_plain_label_and_is_refused_otherwise(tmp_path):
+    never_run = tmp_path / "MU-not-an-installer.exe"
+    never_run.write_text("if this ran, the guard failed")
+    base = ["-Installer", str(never_run), "-Upgrade", str(never_run), "-SmokeRoot", str(tmp_path)]
+    env = without_runner(os.environ)
+    # A plain label gets as far as the runner refusal (exit 3, nothing installed); each odd one is refused before that.
+    ran = run_smoke(*base, "-RunName", "upgrading from the published release", env=env)
+    assert ran.returncode == 3 and "GitHub-hosted" in ran.stdout + ran.stderr and "Installing" not in ran.stdout
+    for odd in ("a; b", "x" * 61, "$(MU-x)", "a\nb", "a'b", 'a"b'):
+        ran = run_smoke(*base, "-RunName", odd, env=env)
+        assert ran.returncode not in (0, 3), (odd, ran.returncode, ran.stdout, ran.stderr)
+        assert "Installing" not in ran.stdout, odd
+
+
 def test_the_script_refuses_two_installers_that_are_not_an_older_and_a_newer():
     """A step back needs the first installer to be the lower version, compared as numbers; the refusal comes before anything
     is installed (``-SelfTest`` proves the comparison, including 0.2.10 against 0.2.9)."""
@@ -242,8 +289,9 @@ def test_upkeep_describes_the_way_back_that_passed():
     (the script does not check one). A plain copy of the working folder is a safety step, so it is allowed, and pinned: it is
     its own step after Quit (a copy taken while the app writes its line can be broken) and before the download. Putting the
     copy back is named only for the case the step back did not work, after the newer installer is run again. The release to
-    pick is the newest full release (not a pre-release) older than the one you have, not marked withdrawn, with its SHA-256
-    checked before it is run."""
+    pick is the newest release older than the one you have (a pre-release counts), not withdrawn (its notes carry a line
+    starting with the word Withdrawn), with its SHA-256 checked before it is run. The last paragraph names the check's two runs:
+    the same code one patch up, and the newest published release with its step back."""
     section = upkeep_going_back().lower()
     script = SMOKE.read_text(encoding="utf-8")
     assert "-StepBack" in script and "the step back" in script  # the way the guide describes is the mode the script has
@@ -273,11 +321,16 @@ def test_upkeep_describes_the_way_back_that_passed():
     copy_at = section.index("copy the folder", quit_at)
     download_at = section.index("releases page", quit_at)
     assert quit_at < copy_at < download_at and re.search(r"2\. copy the folder", section)
-    # The release step: the newest full release older than yours, not marked withdrawn, its SHA-256 checked before it is run.
+    # The release step: the newest release older than yours (a pre-release counts, as in scripts/previous_release.py's
+    # pick_previous), not withdrawn, its SHA-256 checked before it is run.
     step = re.search(r"3\. (.*?) 4\. ", section).group(1)
-    assert "newest full release (not a pre-release) older than the one you have" in step
-    assert "withdrawn line" in step  # a withdrawn release is a pre-release with a withdrawn line, so it is never the pick
+    assert "newest release older than the one you have (a pre-release counts)" in step
+    assert "not a pre-release" not in step and "full release" not in step  # the old rule left no release to go back to
+    assert "notes carry a line starting with the word withdrawn" in step  # is_withdrawn's mark, so it is never the pick
     assert "sha-256" in step and "release page" in step and step.index("sha-256") < step.index("run its installer")
+    # The last paragraph names both runs (the old text said the check used only two builds of the same code).
+    assert "two runs" in section and "same code" in section and "newest published release" in section
+    assert "stepped back to" in section and "that check uses two builds" not in section
     # The guide's claim of what stays is the script's list (the settings, the line and the key are each checked by name).
     for name in ("settings.env", "line.db"):
         assert f"'{name}'" in script

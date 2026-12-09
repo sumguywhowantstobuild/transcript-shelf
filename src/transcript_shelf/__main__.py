@@ -1,6 +1,9 @@
 import sys
 
 if __name__ == "__main__":
+    from transcript_shelf import proc
+
+    proc.harden_environment()  # first of all: no program is looked for in the current folder from here on, by us or a child
     if len(sys.argv) > 1 and sys.argv[1] == "--cleanup":
         # The uninstaller's own call (``TranscriptShelf.exe --cleanup``, run in view by installer.iss): handled before any window
         # is made or Qt loaded. It is here and not in the command because this program has no console to hide, and the

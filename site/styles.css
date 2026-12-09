@@ -741,24 +741,34 @@ strong { font-weight: 500; }
   .minimap { padding-top: 0; }
   .minimap ol { grid-template-columns: minmax(0, 1fr); gap: 18px; padding-left: 4px; }
   .minimap ol::before { left: 15px; right: auto; top: 14px; bottom: 14px; width: 6px; height: auto; }
-  .minimap li { flex-direction: row; text-align: left; gap: 14px; }
+  /* Each stop: the circle, then its name with its note under it (side by side they squeezed each other, and the circle too). */
+  .minimap li { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: center; gap: 2px 14px; text-align: left; }
+  .minimap li::before { grid-row: 1 / span 2; }
+  .minimap li b, .minimap li span { grid-column: 2; }
   .minimap li span { display: block; }
-  .off-route { position: relative; left: auto; top: auto; transform: none; white-space: normal; margin: 22px 0 0 34px; }
+  .off-route { position: relative; left: auto; top: auto; transform: none; white-space: normal; margin: 22px 0 22px 34px; }
   .off-route::after { left: -30px; top: 50%; width: 22px; height: 0; border-left: 0; border-top: 2px dashed var(--off-route); }
 
   .places thead { display: none; }
-  .places, .places tbody, .places tr, .places td, .places th { display: block; width: auto !important; }
+  .places, .places caption, .places tbody, .places tr, .places td, .places th { display: block; width: auto !important; }
   .places tbody th[scope="row"] { border-bottom: 0; padding-bottom: 2px; }
   .places td { padding-top: 0; }
+  .places caption { line-height: 1.25; }
+  .places caption span { line-height: 1.6; margin-top: 8px; }
+  .places code { overflow-wrap: anywhere; }
 
-  .film { border-radius: 12px; }
+  /* The label goes under the cover picture instead of over its bottom edge, where the play button reaches it. */
+  .film { border-radius: 12px; aspect-ratio: auto; }
+  .film-cover { position: relative; inset: auto; aspect-ratio: 16 / 9; }
   .film-word { display: none; }
   .play-btn::after { border-left-width: 20px; border-top-width: 12px; border-bottom-width: 12px; }
-  .film-label { left: 12px; right: 12px; bottom: 10px; font-size: 0.75rem; }
+  .film-label { position: static; padding: 10px 12px 12px; font-size: 0.75rem; }
 
   .cases { grid-template-columns: minmax(0, 1fr); }
   .smartscreen { grid-template-columns: minmax(0, 1fr); justify-items: stretch; }
   .ss-arrow { width: 6px; height: 20px; justify-self: center; }
+  /* The boxes no longer stretch to one height, so the controls' "auto" gap above them was 0: keep a clear one. */
+  .ss-box .ss-link, .ss-box .ss-btns { margin-top: 16px; }
   .dl-card { padding: 22px; }
   .needs li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .code-block pre { padding: 18px 16px; }
@@ -780,6 +790,8 @@ strong { font-weight: 500; }
   .site-nav ul { justify-content: space-between; }
   .site-nav a { padding: 0 10px; }
   .site-nav li:first-child a { padding-left: 0; }
+  /* "You are here" goes under its circle: beside "Download" the two ran together as one line. */
+  .lost-map .lbl.c { top: 72px; }
 }
 
 /* ---------- Quiet motion only ---------- */

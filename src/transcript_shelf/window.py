@@ -13,22 +13,25 @@ import re
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import (
     QDir, QEvent, QModelIndex, QPoint, QPointF, QRect, QRectF, QSize, QStringListModel, Qt, QTimer, Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QTextLayout, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QCompleter, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout, QLineEdit, QMainWindow, QPushButton,
     QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from transcript_shelf import notices as notice_words
-from transcript_shelf import focusring, proc, progress, theme, ui
+from transcript_shelf import background, focusring, proc, progress, theme, ui
+from transcript_shelf import commit as library_commit
 from transcript_shelf.commit import BackupState, is_note_path
+from transcript_shelf.deleted import read_deleted
 from transcript_shelf.inbox import InboxChecks, Outcome
-from transcript_shelf.line import ENGINE_FAILURE, Line, folder_key
+from transcript_shelf.line import ENGINE_FAILURE, FiledNote, Line, folder_key
 from transcript_shelf.linkline import Entry, parse_line
 from transcript_shelf.notices import LastOpen, Notice, Recheck
 from transcript_shelf.repo import app_program_path, note_path
@@ -40,6 +43,7 @@ from transcript_shelf.tray import (
 )
 
 NARROW_BELOW = 880  # narrower than this, the window takes the narrow layout (the design draws it at 400 to 480)
+_WIDGET_MAX = 16777215  # Qt's own largest widget size
 _BAR_BLOCKS = 48
 _BAR_BLOCKS_NARROW = 24
 _BAR_GAP = 3
@@ -61,6 +65,15 @@ OTHER_FOLDER_TIP = "Filed in another transcripts folder"  # the tool's own words
 NOT_IN_FOLDER = "That note is not inside the transcripts folder, so it was not opened."
 _NO_BACKUP = BackupState("unknown")  # what a folder shows of the backup: nothing
 _ITEM_NOTICES = ("phone:nolink", "phone:outsider")  # the phone inbox's combined notices for items of the inbox itself
+# The buttons of the hand-change notices that commit or restore: what the reply line says while it runs, and the words a
+# failure opens with (design Rules: these run as background jobs, the git lock can be held by a push for a minute or more).
+_HAND_KINDS = {"hand_edited": "edit", "hand_added": "new", "hand_renamed": "rename"}  # a notice's key says what Save saves
+_HAND_JOBS = {
+    "hand_finish": ("Finishing…", "Not finished"),
+    "hand_bring_back": ("Bringing it back…", "Not brought back"),
+    "hand_save": ("Saving…", "Not saved"),
+    "restore_deleted_list": ("Bringing it back…", "Not brought back"),
+}
 
 
 def _draw_tick(painter: QPainter, rect: QRectF, colour: str, stroke: float) -> None:
@@ -97,6 +110,91 @@ class _ElidedLabel(QLabel):
         painter.setPen(self.palette().color(self.foregroundRole()))
         shown = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, area.width())
         painter.drawText(area, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), shown)
+
+
+class _WrappedLabel(QLabel):
+    """A label that runs onto a second line (then a third and a fourth) where its text does not fit on one: broken between
+    words, and inside a word only when the word alone is wider than the line (a long link). Text that needs more than
+    ``max_lines`` ends in "…" on the last one. Like ``_ElidedLabel`` it never asks for more width than it has, so a long
+    reply cannot widen the window, and ``text()`` is always the whole text."""
+
+    def __init__(self, name: str, font: QFont, max_lines: int = 4) -> None:
+        super().__init__()
+        self.setObjectName(name)
+        self.setFont(font)
+        self._max_lines = max_lines
+        self._laid: tuple[str, int, list[str]] | None = None  # the text and width last laid out, and their lines
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+
+    def _lines(self, width: int) -> list[str]:
+        text, width = self.text(), max(1, width)
+        if self._laid is not None and self._laid[0] == text and self._laid[1] == width:
+            return self._laid[2]
+        layout = QTextLayout(text, self.font())
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        spans: list[tuple[int, int]] = []
+        while len(spans) <= self._max_lines:  # one line more than is shown says whether the last one must end in "…"
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(width)
+            spans.append((line.textStart(), line.textLength()))
+        layout.endLayout()
+        units = text.encode("utf-16-le")  # Qt counts in UTF-16 units; an emoji is two of them and one Python character
+
+        def piece(start: int, length: int | None = None) -> str:
+            end = len(units) if length is None else 2 * (start + length)
+            return units[2 * start:end].decode("utf-16-le", "replace")
+
+        lines = [piece(start, length).rstrip() for start, length in spans[:self._max_lines]]
+        if len(spans) > self._max_lines:
+            rest = piece(spans[self._max_lines - 1][0])
+            lines[-1] = self.fontMetrics().elidedText(rest, Qt.TextElideMode.ElideRight, width)
+        lines = lines or [""]
+        self._laid = (text, width, lines)
+        return lines
+
+    def shown_lines(self) -> list[str]:
+        """The lines as drawn at the label's width now."""
+        return list(self._lines(self.contentsRect().width()))
+
+    def _height(self, count: int) -> int:
+        metrics = self.fontMetrics()
+        margins = self.contentsMargins()
+        return metrics.height() + (count - 1) * metrics.lineSpacing() + margins.top() + margins.bottom()
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 (Qt's name)
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 (Qt's name)
+        margins = self.contentsMargins()
+        return self._height(len(self._lines(width - margins.left() - margins.right())))
+
+    def sizeHint(self) -> QSize:  # noqa: N802 (Qt's name)
+        margins = self.contentsMargins()
+        natural = self.fontMetrics().horizontalAdvance(self.text()) + 2 + margins.left() + margins.right()
+        return QSize(min(natural, _WIDGET_MAX), self._height(1))  # one line where there is room for it
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 (Qt's name)
+        return QSize(0, self._height(1))
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        area = self.contentsRect()
+        painter.setFont(self.font())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        metrics = self.fontMetrics()
+        lines = self._lines(area.width())
+        height = metrics.height() + (len(lines) - 1) * metrics.lineSpacing()
+        top = area.y() + max(0, (area.height() - height) // 2)
+        for index, line in enumerate(lines):
+            place = QRect(area.x(), top + index * metrics.lineSpacing(), area.width(), metrics.height())
+            painter.drawText(place, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), line)
 
 
 class _Chip(QLabel):
@@ -542,7 +640,8 @@ class _NoticeStack(QWidget):
         text.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)  # level with the title's first line
         ui.plain(text, notice.text)
         words.addWidget(text, 1)
-        fix = self._button(notice, "noticeFix", notice.fix_label, notice.fix, tone="accent" if notice.stacked else "")
+        accent = notice.stacked or notice.accent  # the main action of a box, or of a row that says so (Save my edits)
+        fix = self._button(notice, "noticeFix", notice.fix_label, notice.fix, tone="accent" if accent else "")
         if not notice.stacked:
             row.addWidget(tag, 0, Qt.AlignmentFlag.AlignVCenter)
             block = QWidget()  # the words as one block, centred on the row like the tag and the button
@@ -551,7 +650,8 @@ class _NoticeStack(QWidget):
             block.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
             row.addWidget(block, 1, Qt.AlignmentFlag.AlignVCenter)
             if fix is not None:
-                fix.setProperty("level", notice.level)  # the row's button takes the level's colours
+                if not notice.accent:
+                    fix.setProperty("level", notice.level)  # the row's button takes the level's colours
                 row.addWidget(fix, 0, Qt.AlignmentFlag.AlignVCenter)
             return frame
         row.addWidget(tag, 0, Qt.AlignmentFlag.AlignTop)
@@ -811,6 +911,18 @@ class MainWindow(QMainWindow):
         self._reply_again: tuple[str, str] | None = None
         self._reply_again_file: str | None = None  # a refused dropped file: File it anyway adds the file again
         self._reply_copy: str | None = None  # the text the reply's Copy folder button puts on the clipboard
+        # Bringing a deleted note back: the note's name (the line that says it was deleted) or the video (a link pasted again) the
+        # reply's button acts on, and whether the reply is kept against the worker's later plain replies (design D4).
+        self._reply_restore_rel: str | None = None
+        self._reply_restore_video: tuple[str, str] | None = None
+        self._reply_kept = False
+        # The jobs of a delete and a bring back run on a thread of their own, made when first needed: the library's git lock can be
+        # held by a push for a minute or more, and the shared background thread must not wait behind that. Their tickets are read
+        # by the timer; each is kept with the name of the method that takes its answer (never a bound method: no cycle).
+        self._removed_rows: dict[str, FiledNote] = {}  # a deleted note's filed row, to put back if it is brought back
+        self._deletes: background.Background | None = None
+        self._jobs_out: list[tuple[background.Ticket, str, tuple]] = []
+        self._hand_busy = False  # a hand-change notice's button is working: one at a time
         self._now_tip = ""
         self._filed_key: list | None = None
 
@@ -926,7 +1038,8 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout(self.replyRow)
         row.setContentsMargins(16, 5, 16, 5)
         row.setSpacing(10)
-        self.replyLine = _ElidedLabel("replyLine", theme.mono(12))
+        # A long reply runs onto a second line; it is never cut with "…" while there is room to show it (plan 4 design).
+        self.replyLine = _WrappedLabel("replyLine", theme.mono(12))
         self.replyLine.setProperty("kind", "plain")
         # The line's buttons: Open note, or File it anyway on a deleted video's refusal (``show_reply``), and Read beside Open
         # note (the main one, first, in a plain folder; ``_order_reply_buttons``).
@@ -936,8 +1049,14 @@ class MainWindow(QMainWindow):
         self.readButton = _outlined_button("replyReadButton", "Read", height=24)
         self.readButton.clicked.connect(self._read_reply)
         self.readButton.hide()
+        # Bring it back (the line that says a note was deleted) or Bring back my note (a deleted link pasted again): first
+        # on the line, in the accent colour, before File it anyway.
+        self.bringButton = _outlined_button("replyBringButton", "Bring it back", height=24, accent=True)
+        self.bringButton.clicked.connect(self._bring_back)
+        self.bringButton.hide()
         self._reply_layout = row
         row.addWidget(self.replyLine)
+        row.addWidget(self.bringButton)
         row.addWidget(self.replyButton)
         row.addWidget(self.readButton)
         row.addStretch(1)
@@ -974,10 +1093,13 @@ class MainWindow(QMainWindow):
             else:
                 QApplication.clipboard().setText(str(program))
                 self.show_reply(Reply("plain", "Copied. In Browse all apps, paste it into the File name box."))
-        elif action == "hand_deleted_help":
-            self.show_reply(Reply("plain", notice_words.HAND_DELETED_HELP))
+        elif action in _HAND_JOBS:
+            self._hand_action(notice, action)
+        elif action == "show_in_folder":
+            if self._repo is not None:
+                self._open(self._repo, "The folder could not be opened.")
         elif action == "open_hand_note":
-            self._open_hand_note(notice_words.hand_rel(notice))
+            self._open_hand_note(notice.paths[0] if notice.paths else "")
         elif action == "check_inbox":
             self.check_inbox_now()
             self.show_reply(Reply("plain", "Checking the phone inbox now."))
@@ -1466,6 +1588,9 @@ class MainWindow(QMainWindow):
         self._reply_filing_id = reply.filing_id
         self._reply_captions = reply.captions
         self._reply_copy = reply.copy
+        self._reply_restore_rel = reply.restore_rel
+        self._reply_restore_video = reply.restore_video
+        self._reply_kept = reply.restore_rel is not None  # a person's next action (any reply shown directly) ends it
         ui.plain(self.replyLine, "› " + reply.text)
         ui.tip(self.replyLine, reply.text)
         _set_property(self.replyLine, "kind", reply.kind)
@@ -1473,12 +1598,17 @@ class MainWindow(QMainWindow):
         if self.replyButton.text() != label:
             ui.plain(self.replyButton, label)
         self.replyButton.setVisible(reply.note is not None or reply.again is not None or reply.copy is not None)
+        has_bring = reply.restore_rel is not None or reply.restore_video is not None
+        bring = "Bring it back" if reply.restore_rel is not None else "Bring back my note"
+        if self.bringButton.text() != bring:
+            ui.plain(self.bringButton, bring)
+        self.bringButton.setVisible(has_bring)
         # Read sits beside Open note, and is the line's main button in a plain folder (first, in the accent colour).
         has_read = reply.note is not None and reply.again is None and self._repo is not None
         read_main = self._folder_mode and has_read
         self._order_reply_buttons(self._folder_mode)
         _tone_button(self.readButton, read_main)
-        _tone_button(self.replyButton, not read_main)
+        _tone_button(self.replyButton, not read_main and not has_bring)  # beside Bring back my note, File it anyway is plain
         self.readButton.setVisible(has_read)
         self.replyRow.show()
 
@@ -1489,8 +1619,8 @@ class MainWindow(QMainWindow):
         first, second = (self.readButton, self.replyButton) if read_first else (self.replyButton, self.readButton)
         self._reply_layout.removeWidget(first)
         self._reply_layout.removeWidget(second)
-        self._reply_layout.insertWidget(1, first)
-        self._reply_layout.insertWidget(2, second)
+        self._reply_layout.insertWidget(2, first)  # (the bring button is at 1, before both)
+        self._reply_layout.insertWidget(3, second)
 
     def _typing_changed(self, text: str) -> None:
         if not text:
@@ -1635,8 +1765,10 @@ class MainWindow(QMainWindow):
 
         lookup = {} if self._caption_file is None else {"caption_file": self._caption_file}
         page = ReadScreen(self._repo, rel, home=self._home, filing_id=filing_id, captions=captions,
-                          open_outside=self._open_outside, narrow=self._narrow, **lookup)
+                          open_outside=self._open_outside, narrow=self._narrow,
+                          delete=self._delete_hooks(), **lookup)
         page.leave.connect(self._close_read)
+        page.deleted.connect(self._deleted_from_read)
         self._read_page = page
         self._stack.addWidget(page)
         self._stack.setCurrentWidget(page)
@@ -1646,10 +1778,143 @@ class MainWindow(QMainWindow):
         page, self._read_page = self._read_page, None
         if page is None:
             return
+        handed = page.hand_over()  # a delete still running: the window takes its answer, the panel's timer goes with the panel
+        if handed is not None:
+            self._jobs_out.append((handed[0], "_delete_ended", (handed[1], handed[2])))
         self._stack.setCurrentIndex(0)
         self._stack.removeWidget(page)
         page.close()
         page.deleteLater()
+
+    # ---- delete and bring back (a study library): jobs on a thread of their own --------------------------------------
+
+    def _delete_thread(self) -> background.Background:
+        if self._deletes is None:
+            self._deletes = background.Background()
+        return self._deletes
+
+    def _delete_hooks(self):
+        """What the Read panel deletes with, for the folder as it is now. The jobs hold the folder, the working folder and the
+        line (never the window), and reach ``commit`` (a study library) or ``recycle`` (a plain folder, which makes no git call
+        and sends the note to the Recycle Bin) through the module as they run."""
+        from transcript_shelf import read_screen  # the panel uses this module's widgets, so it is imported when needed
+
+        repo, home, line = self._repo, self._home, self._line
+        if self._folder_mode:
+            from transcript_shelf import recycle
+
+            return read_screen.DeleteHooks(lambda rel: recycle.folder_facts(repo, rel),
+                                           lambda rel: recycle.delete_folder_note(repo, rel), self._delete_thread().submit,
+                                           lambda parent, prompt: read_screen.ask_delete(parent, prompt))
+        store = line if hasattr(line, "outbox_remove") else None  # (the line on disk holds the outbox)
+
+        def facts(rel: str):
+            return library_commit.delete_facts(repo, rel, home=home)
+
+        def delete(rel: str):
+            return library_commit.delete_note(repo, rel, store=store, home=home)
+
+        return read_screen.DeleteHooks(facts, delete, self._delete_thread().submit,
+                                       lambda parent, prompt: read_screen.ask_delete(parent, prompt))
+
+    def _deleted_from_read(self, done) -> None:
+        """A delete the Read panel asked for has ended. Deleted: the note leaves the board, and the reply line says so with
+        Bring it back, kept until the person's next action; the worker is asked to send the commit, saying nothing. Not
+        deleted: the panel stays, and the reason is on the reply line as well as the panel's footer."""
+        if not done.result.ok:
+            self.show_reply(Reply("bad", done.result.message))
+            return
+        self._close_read()
+        self._note_deleted(done)
+
+    def _delete_ended(self, ticket: background.Ticket, rel: str, title: str) -> None:
+        """The answer of a delete that was still running when its Read panel was closed (``_close_read`` handed it over)."""
+        from transcript_shelf.read_screen import DeleteDone
+
+        if ticket.error is not None:
+            self.show_reply(Reply("bad", "Not deleted: something went wrong, so nothing was changed. Try again in a moment."))
+        elif ticket.result.ok:
+            self._note_deleted(DeleteDone(rel, title, ticket.result))
+        else:
+            self.show_reply(Reply("bad", ticket.result.message))
+
+    def _note_deleted(self, done) -> None:
+        """A note was deleted: its filed row leaves the board (kept here, so that bringing the note back puts it on the board
+        as it was), the reply line says so with Bring it back, and the worker is asked to send the commit. In a plain folder
+        the note is in the Recycle Bin, which is the way back: no button, no row kept, no commit to send."""
+        try:
+            for row in self._line.filed_remove(done.rel, self._repo_key):
+                if not self._folder_mode:
+                    self._removed_rows[done.rel] = row
+        except Exception:  # the row is only a list entry: the note is deleted whatever the line says
+            pass
+        if self._folder_mode:
+            self.show_reply(Reply("plain", done.result.message))
+        else:
+            self.show_reply(Reply("plain", done.result.message, restore_rel=done.rel))
+            self._box.request_push()
+        self._draw_lists()
+
+    def _run_job(self, work: Callable[[], object], done: str, *args: object) -> None:
+        """Run ``work`` on the delete thread; when it has finished, ``self.<done>(ticket, *args)`` takes the answer on the
+        window's thread (read by the timer)."""
+        self._jobs_out.append((self._delete_thread().submit(work), done, args))
+
+    def _poll_jobs(self) -> None:
+        out, self._jobs_out = self._jobs_out, []  # (an answer may start another job: it goes on the new list)
+        for item in out:
+            ticket, done, args = item
+            if ticket.done:
+                getattr(self, done)(ticket, *args)
+            else:
+                self._jobs_out.append(item)
+
+    def _bring_back(self) -> None:
+        """The reply line's Bring it back (the note's name is known) or Bring back my note (the video is: its note is found in
+        the history by what it says). The commit is made on the delete thread; the answer replaces the reply."""
+        repo, home = self._repo, self._home
+        rel, video = self._reply_restore_rel, self._reply_restore_video
+        again, again_file = self._reply_again, self._reply_again_file  # File it anyway, when the reply offered it too
+        if repo is None or (rel is None and video is None):
+            return
+        self.show_reply(Reply("plain", "Bringing it back…"))
+
+        def work() -> tuple[str | None, library_commit.DeleteResult]:
+            found = rel if rel is not None else library_commit.find_deletion(repo, video[0], video[1])
+            if found is None:
+                return None, library_commit.DeleteResult(False, library_commit.NO_SAVED_COPY)
+            return found, library_commit.bring_back(repo, found, home=home)
+
+        self._run_job(work, "_brought_back", rel, video, again, again_file)
+
+    def _brought_back(self, ticket: background.Ticket, asked_rel: str | None, asked_video: tuple[str, str] | None,
+                      asked_again: tuple[str, str] | None = None, asked_again_file: str | None = None) -> None:
+        # A bring back that did not work leaves its buttons on the reply, so there is something to try again with (and File
+        # it anyway, where the reply offered it beside Bring back my note).
+        again = {"restore_rel": asked_rel, "restore_video": asked_video, "again": asked_again,
+                 "again_file": asked_again_file}
+        if ticket.error is not None:
+            self.show_reply(Reply("bad", "Not brought back: something went wrong, so nothing was changed. Try again in a "
+                                  "moment.", **again))
+            return
+        rel, result = ticket.result
+        if rel is None and asked_again is not None:
+            # A link pasted again whose note is not in the history: Bring back my note could only fail again, so the reply
+            # offers what its words name, File it anyway, alone and as the main button (drawing 22).
+            self.show_reply(Reply("ok", result.message, again=asked_again, again_file=asked_again_file))
+            return
+        if not result.ok or rel is None or self._repo is None:
+            self.show_reply(Reply("bad", result.message, **again))
+            return
+        row = self._removed_rows.pop(rel, None)
+        if row is not None:  # filed from here and deleted from here: back on the board with the time it was filed
+            try:
+                self._line.filed_add(row)
+            except Exception:
+                pass
+        self.show_reply(Reply("ok", result.message, note=self._repo / rel))
+        self._box.request_push()
+        self._draw_lists()
 
     def _reply_action(self) -> None:
         """The reply line's button: File it anyway on a deleted video's refusal, Copy folder on Obsidian's not knowing the
@@ -1659,8 +1924,7 @@ class MainWindow(QMainWindow):
         elif self._reply_copy is not None:
             folder = self._reply_copy
             QApplication.clipboard().setText(folder)
-            self.show_reply(Reply("plain", "Copied the folder. In Obsidian, use Open folder as vault, paste it, then press "
-                                  "Open in Obsidian again.", copy=folder))
+            self.show_reply(Reply("plain", progress.OBSIDIAN_COPIED, copy=folder))
         else:
             self._open_note()
 
@@ -1757,11 +2021,14 @@ class MainWindow(QMainWindow):
         if path is None:
             self.show_reply(Reply("bad", NOT_IN_FOLDER))
             return
-        self._open(path, "That note could not be opened.")
+        # Plan 4 design D2: in Obsidian when Obsidian knows the folder (as a vault or inside one); in every other case
+        # (no Obsidian, an unreadable list, a list without it) in Windows' own app for .md files, exactly as before.
+        self._open(progress.note_target(path, progress.obsidian_knows(self._repo)), "That note could not be opened.")
 
     def _open_obsidian(self) -> None:
-        """Open the transcripts folder in Obsidian, which resolves ``obsidian://open?path=`` only for a folder it already has as
-        a vault. When its own vault list is readable and does not hold the folder, nothing is opened and the reply says what to
+        """Open the transcripts folder in Obsidian, which resolves ``obsidian://open?path=`` only inside a vault it already has
+        (the folder itself or a vault holding it). When its own vault list is readable and does not hold the folder, nothing is
+        opened and the reply says what to
         do in Obsidian; when the list cannot be read the button opens as it always did. (The list is one small local file, read
         here on the window's thread as the button is pressed: no wait worth a background job.)"""
         if self._repo is None:
@@ -1783,11 +2050,14 @@ class MainWindow(QMainWindow):
         wanted: dict[str, Notice] = {}
         found = None if self._folder_mode else self._box.hand_changes()  # a folder has neither: nothing looks at git
         if found is not None:
-            if found.deleted:
-                wanted["hand_deleted"] = notice_words.hand_deleted_notice(len(found.deleted))
-            for rel, title in found.changed:
-                notice = notice_words.hand_changed_notice(rel, title)
-                wanted[notice.key] = notice
+            hashes = dict(found.hashes)  # each notice carries the bytes' hash of the notes it names
+            for items, make in ((found.deleted, notice_words.hand_deleted_notice),
+                                (found.edited, partial(notice_words.hand_edited_notice, hashes=hashes)),
+                                (found.renamed, partial(notice_words.hand_renamed_notice, hashes=hashes)),
+                                (found.added, partial(notice_words.hand_added_notice, hashes=hashes))):
+                if items:
+                    notice = make(items)
+                    wanted[notice.key] = notice
         if not self._folder_mode and self._box.deleted_list_problem():
             wanted["deleted_list"] = notice_words.deleted_list_notice()
         for key in self.notices.keys():
@@ -1795,6 +2065,73 @@ class MainWindow(QMainWindow):
                 self.notices.clear(key)
         for key, notice in wanted.items():
             self.notices.set(key, notice)
+
+    def _hand_action(self, notice: Notice, action: str) -> None:
+        """A button of a hand-change notice (Finish deleting, Bring it back, Save my edit, Bring back the last saved copy). It
+        acts on exactly the paths the notice carries, as a background job (the library's git lock can be held by a push for a
+        minute or more); one at a time. A plain folder makes no git call, so nothing here starts there."""
+        if self._folder_mode or self._repo is None or self._hand_busy:
+            return
+        working, _refused = _HAND_JOBS[action]
+        repo, home, line, key = self._repo, self._home, self._line, self._repo_key
+        paths, gone, hashes = notice.paths, notice.gone, notice.hashes
+        kind = _HAND_KINDS.get(notice.key, "")  # what the notice says it is: the commit and the reply say the same
+        store = line if hasattr(line, "outbox_remove") else None  # (the line on disk holds the outbox)
+        self._hand_busy = True
+        self.show_reply(Reply("plain", working))
+
+        def filed_paths():
+            return line.filed_rels(key) if hasattr(line, "filed_rels") else ()
+
+        def work():
+            try:
+                filed = filed_paths()  # what the notice's own scan was given (the click looks the same way)
+            except Exception:
+                filed = ()
+            if action == "hand_finish":
+                result = library_commit.finish_hand_delete(repo, paths, home=home, store=store, filed=filed)
+            elif action == "hand_bring_back":
+                result = library_commit.restore_hand_deleted(repo, paths, home=home, store=store, filed=filed)
+            elif action == "hand_save":
+                result = library_commit.save_hand_edit(repo, paths, home=home, store=store, gone=gone, hashes=hashes,
+                                                       kind=kind)
+            else:
+                result = library_commit.restore_deleted_list(repo, home=home, store=store)
+            # What the worker's next look would find, read now, so the notice that was acted on goes (or the rest come next).
+            # The action is done by now: a look that fails (the line's file busy) is only the next look's to make, and must
+            # never turn into "nothing was changed".
+            try:
+                pending = store.outbox_pending() if store is not None else ()
+                scan = (library_commit.hand_changes(repo, pending=pending, filed=filed_paths()), read_deleted(repo).problem)
+            except Exception:
+                scan = None
+            return result, scan
+
+        self._run_job(work, "_hand_done", action, paths)
+
+    def _hand_done(self, ticket: background.Ticket, action: str, paths: tuple[str, ...]) -> None:
+        self._hand_busy = False
+        if ticket.error is not None:
+            self.show_reply(Reply("bad", f"{_HAND_JOBS[action][1]}: something went wrong, so nothing was changed. Try again "
+                                  "in a moment."))
+            return
+        result, scan = ticket.result
+        if scan is not None:
+            changes, list_problem = scan
+            if changes.problem is None:
+                self._box.set_hand_changes(changes)
+            self._box.set_deleted_list_problem(list_problem)
+        if result.ok and action == "hand_finish":
+            for rel in paths:  # the note is deleted: it leaves the board's list too
+                try:
+                    self._line.filed_remove(rel, self._repo_key)
+                except Exception:  # the row is only a list entry
+                    pass
+        if result.ok and action in ("hand_finish", "hand_save"):
+            self._box.request_push()  # a commit was made: the worker sends it, saying nothing
+        self.show_reply(Reply("ok" if result.ok else "bad", result.message))
+        self._hand_poll()
+        self._draw_lists()
 
     # ---- the phone inbox and the key reminder ----------------------------------------------------------------------
 
@@ -1909,7 +2246,10 @@ class MainWindow(QMainWindow):
     def _poll(self) -> None:
         replies = self._box.take_replies()
         if replies:  # the last one, but a refusal with its File it anyway is not lost to plain replies after it
-            self.show_reply(next((r for r in reversed(replies) if r.again is not None), replies[-1]))
+            chosen = next((r for r in reversed(replies) if r.again is not None), replies[-1])
+            if not (self._reply_kept and chosen.again is None):  # the line that says a note was deleted is kept (D4)
+                self.show_reply(chosen)
+        self._poll_jobs()
         self._poll_switch()
         self._poll_conversion()
         stuck = self._box.take_stuck()  # taken once: the board's notice and the tray both get it

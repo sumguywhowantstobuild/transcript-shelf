@@ -398,7 +398,7 @@ def test_the_worker_hands_the_hand_changes_and_the_deleted_lists_state_to_the_bo
     assert run(qapp) == 0 and start.worker_started.wait(2) is True
     box, ctx = start.window.box, start.ctx
     assert box.hand_changes() is None and box.deleted_list_problem() is False
-    found = HandChanges(("youtube/a.md",), (("tiktok/b.md", "B"),), None)
+    found = HandChanges(deleted=(("youtube/a.md", "A"),), edited=(("tiktok/b.md", "B"),))
     ctx.on_hand_changes(found)
     ctx.on_deleted_list("not a list")
     assert box.hand_changes() == found and box.deleted_list_problem() is True

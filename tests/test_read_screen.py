@@ -6,12 +6,13 @@ nothing outside the test is touched. ``captions_store`` (the other half of this 
 lookup is a fake."""
 
 import re
+import threading
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QBoxLayout, QLabel, QPushButton, QScrollArea, QTextBrowser, QTextEdit
+from PySide6.QtWidgets import QBoxLayout, QFrame, QLabel, QPushButton, QScrollArea, QTextBrowser, QTextEdit
 
 from transcript_shelf import savefile, theme
 from transcript_shelf.download import VideoInfo
@@ -101,7 +102,8 @@ def make(qtbot, tmp_path, repo, outside):
         screen = ReadScreen(repo, rel, home=tmp_path / "home", filing_id=filing_id, captions=captions,
                             open_outside=fakes.get("open_outside", outside.open_outside),
                             caption_file=fakes.get("caption_file", outside.caption_file),
-                            save=fakes.get("save", outside.save), copy=fakes.get("copy", outside.copy), narrow=narrow)
+                            save=fakes.get("save", outside.save), copy=fakes.get("copy", outside.copy), narrow=narrow,
+                            delete=fakes.get("delete"))
         qtbot.addWidget(screen)
         screen.resize(1040, 700)
         screen.show()
@@ -266,11 +268,50 @@ def test_failing_note_shows_message_with_open_file(make, repo, outside):
     assert outside.caption_asked == []  # no captions are looked up for a note that is not shown
 
 
-def test_a_note_that_vanished_is_not_shown(make, repo):
+def test_a_note_that_is_gone_says_so_and_offers_only_show_in_folder(make, repo, outside):
+    """Plan 4 design D8: a GONE box ("This note isn't in the folder any more." / "It may have been deleted or moved."), and
+    THE FILE offers only Show in folder (no Open file, Open in Obsidian or Delete… for a file that isn't there)."""
     rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
     (repo / rel).unlink()
-    screen = make(rel=rel)
+    screen = make(rel=rel, delete=object())
+    assert child(screen, QLabel, "readWarnTag").text() == "GONE"
+    assert child(screen, QLabel, "readWarnText").text() == "This note isn't in the folder any more."
+    assert child(screen, QLabel, "readWarnNote").text() == "It may have been deleted or moved."
+    assert child(screen, QLabel, "readWarnText").isVisibleTo(screen)
+    assert shown(screen, QPushButton, "showFolder")
+    for name in ("openFile", "openObsidian", "deleteNote", "copyAll"):
+        assert not child(screen, QPushButton, name).isVisibleTo(screen), name  # built, and hidden
+    child(screen, QPushButton, "showFolder").click()
+    assert outside.opened == [repo / "tiktok"]
+
+
+def test_a_refused_note_keeps_its_warn_words_and_open_file(make, repo):
+    bad = render_note(info(), [], PARAGRAPHS, TODAY, "").replace("type: transcript", "type: note")
+    screen = make(rel=put(repo, bad))
+    assert child(screen, QLabel, "readWarnTag").text() == "WARN"
     assert child(screen, QLabel, "readWarnText").text() == NOT_SHOWN
+    assert shown(screen, QPushButton, "openFile") and shown(screen, QPushButton, "showFolder")
+
+
+@pytest.mark.parametrize("size", [(1040, 700), (720, 520)])
+@pytest.mark.parametrize("gone", [True, False])
+def test_the_warn_box_is_wide_enough_for_its_words(make, repo, qtbot, size, gone):
+    """The 0.2.0 box was squeezed one word wide (its wrapped labels in a left-aligned box with no width of its own): every
+    label now shows all its lines at the box's width, and the box is the design's width where the panel has the room."""
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, "").replace(
+        "type: transcript", "type: transcript" if gone else "type: note"))
+    if gone:
+        (repo / rel).unlink()
+    screen = make(rel=rel)
+    screen.resize(*size)
+    qtbot.wait(50)
+    box = child(screen, QFrame, "readWarn")
+    room = box.parentWidget().width() - 56  # the holder's 28 px margins
+    assert box.width() == min(480, room)  # the drawing's 480 px, or all the room a narrow panel has
+    labels = [child(screen, QLabel, name) for name in ("readWarnTag", "readWarnText", "readWarnNote")]
+    assert all(label.width() > 200 for label in labels)
+    for label in labels[1:]:
+        assert label.heightForWidth(label.width()) <= label.height(), label.objectName()
 
 
 # ---- Copy all and Save as text ----------------------------------------------------------------------------------------
@@ -561,6 +602,121 @@ def test_open_file_and_show_in_folder_go_through_note_path(make, repo, outside):
     assert footer.property("kind") == "bad"
 
 
+def _vault_list(tmp_path, monkeypatch, *paths) -> None:
+    import json
+
+    appdata = tmp_path / "appdata"
+    (appdata / "obsidian").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("APPDATA", str(appdata))
+    vaults = {f"v{n}": {"path": str(path), "ts": 1} for n, path in enumerate(paths)}
+    (appdata / "obsidian" / "obsidian.json").write_text(json.dumps({"vaults": vaults}), encoding="utf-8")
+
+
+def test_open_in_obsidian_builds_the_address_from_the_checked_path(make, repo, outside, tmp_path, monkeypatch):
+    """Plan 4 design D2: Open in Obsidian is the first action under THE FILE, the accent button; it opens the note's own
+    checked path as an ``obsidian://`` address the opener allows (spaces, non-ASCII and ``#`` percent-encoded)."""
+    from transcript_shelf import progress
+    from transcript_shelf.opener import allowed
+
+    _vault_list(tmp_path, monkeypatch, repo)
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
+    screen = make(rel=rel)
+    button = child(screen, QPushButton, "openObsidian")
+    assert button.text() == "Open in Obsidian" and button.property("tone") == "accent"
+    file_buttons = [b.objectName() for b in screen.findChildren(QPushButton) if b.objectName() in
+                    ("openObsidian", "openFile", "showFolder")]
+    assert file_buttons[0] == "openObsidian"  # first under THE FILE
+    button.click()
+    assert outside.opened == [progress.obsidian_url(repo / rel)]
+    assert allowed(outside.opened[0])
+    odd = PureWindowsPath(r"C:\Users\Some One\Notes #1\tiktok\ç note.md")
+    address = progress.obsidian_url(odd)
+    assert allowed(address) and all(c not in address.removeprefix("obsidian://open?path=") for c in " #ç\\:")
+
+
+def test_when_obsidian_does_not_know_the_folder_the_existing_reply_shows(make, repo, outside, tmp_path, monkeypatch):
+    from transcript_shelf import progress
+
+    _vault_list(tmp_path, monkeypatch, repo.parent / "somewhere-else")
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
+    screen = make(rel=rel)
+    child(screen, QPushButton, "openObsidian").click()
+    assert outside.opened == []
+    footer = child(screen, QLabel, "readFooterText")
+    assert footer.text() == progress.obsidian_unknown_reply(repo).text and footer.property("kind") == "plain"
+
+
+def test_open_in_obsidian_with_no_obsidian_opens_the_note_in_windows_own_app(make, repo, outside, tmp_path, monkeypatch):
+    """Plan 4 Global Constraints: when Obsidian's vault list can't be read (``None``: no Obsidian, a list too odd to trust) the
+    note opens in Windows' app for .md files, as the board's Open note does, never as an ``obsidian://`` address that Windows
+    answers with "You'll need a new app to open this obsidian link"."""
+    from transcript_shelf import progress
+
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "no-obsidian-here"))  # no obsidian.json at all
+    assert progress.obsidian_knows(repo) is None
+    screen = make(rel=rel)
+    child(screen, QPushButton, "openObsidian").click()
+    assert outside.opened == [repo / rel]  # the note's own checked path, the one Open file opens
+    footer = child(screen, QLabel, "readFooterText")
+    assert footer.property("kind") != "bad" and not shown(screen, QPushButton, "readCopyFolder")
+    outside.opened.clear()
+    (tmp_path / "no-obsidian-here" / "obsidian").mkdir(parents=True)
+    (tmp_path / "no-obsidian-here" / "obsidian" / "obsidian.json").write_text("{ not json", encoding="utf-8")
+    assert progress.obsidian_knows(repo) is None  # a list that can't be read is the same answer
+    child(screen, QPushButton, "openObsidian").click()
+    assert outside.opened == [repo / rel]
+
+
+def test_the_obsidian_reply_is_shown_whole_with_the_boards_copy_folder(make, repo, outside, tmp_path, monkeypatch):
+    """The footer runs the words onto a second line instead of cutting them, and offers Copy folder as the board's reply
+    does: the folder goes to the clipboard, the words say what to do next, and it can be copied again."""
+    from PySide6.QtWidgets import QApplication
+
+    from transcript_shelf import progress
+
+    _vault_list(tmp_path, monkeypatch, repo.parent / "somewhere-else")
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
+    screen = make(rel=rel)
+    footer = child(screen, QLabel, "readFooterText")
+    assert not shown(screen, QPushButton, "readCopyFolder")
+    child(screen, QPushButton, "openObsidian").click()
+    QApplication.processEvents()
+    words = progress.obsidian_unknown_reply(repo).text
+    lines = footer.shown_lines()
+    # the folder's path is long: two lines or more, and nothing cut (a line may break inside the path, at a hyphen)
+    assert len(lines) >= 2 and "".join(lines).replace(" ", "") == words.replace(" ", "")
+    button = child(screen, QPushButton, "readCopyFolder")
+    assert shown(screen, QPushButton, "readCopyFolder") and button.text() == "Copy folder"
+    assert button.property("tone") == "accent"
+    assert button.geometry().right() <= screen.width() - 16 and button.geometry().left() >= footer.geometry().right()
+    button.click()
+    assert outside.copied == [str(repo)] and outside.opened == []
+    assert footer.text() == progress.OBSIDIAN_COPIED and shown(screen, QPushButton, "readCopyFolder")
+    button.click()
+    assert outside.copied == [str(repo), str(repo)]
+    child(screen, QPushButton, "copyAll").click()  # any other words in the footer: the button goes with its reply
+    assert not shown(screen, QPushButton, "readCopyFolder")
+
+
+def test_a_note_outside_the_folder_is_never_opened_in_obsidian(make, repo, outside, tmp_path, monkeypatch):
+    from test_repo import make_dir_link
+
+    _vault_list(tmp_path, monkeypatch, repo)
+    rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
+    screen = make(rel=rel)
+    other = repo.parent / "elsewhere-obsidian"
+    other.mkdir()
+    (other / rel.rpartition("/")[2]).write_text("secret", encoding="utf-8")
+    (repo / rel).unlink()
+    (repo / "tiktok").rmdir()
+    make_dir_link(repo / "tiktok", other)
+    child(screen, QPushButton, "openObsidian").click()
+    assert outside.opened == []
+    assert child(screen, QLabel, "readFooterText").text() == (
+        "That note is not inside the transcripts folder, so it was not opened.")
+
+
 def test_an_app_that_cannot_open_is_told(make, outside):
     def refuses(target):
         raise OSError("nope")
@@ -635,3 +791,283 @@ def _luminance(hex_colour: str) -> float:
 def _contrast(a: str, b: str) -> float:
     high, low = sorted((_luminance(a), _luminance(b)), reverse=True)
     return (high + 0.05) / (low + 0.05)
+
+
+# ---- Delete…: the question, the job off the window's thread, and the answer ---------------------------------------------
+
+LINK_WORDS = ("It leaves your folder and is added to the deleted list, so the same video isn't filed again. It stays in the "
+              "library's history: while the video is still online, paste its link again and choose Bring back my note to "
+              "get it back, with your edits. Or use Bring it back on the line that says it was deleted.")
+FILE_WORDS = ("It leaves your folder. It came from a video file, not a link, so it can be brought back only from the line "
+              "that says it was deleted, until your next add, drop or delete.")
+EDIT_WORDS = " Your edits are saved first, so they come back with it."
+NO_ID_WORDS = ("It leaves your folder. The video won't be refused if it's shared again. It can be brought back only from "
+               "the line that says it was deleted, until your next add, drop or delete.")
+
+
+@pytest.fixture
+def bg():
+    from transcript_shelf.background import Background
+
+    thread = Background()
+    yield thread
+    thread.stop()
+
+
+class Deleter:
+    """What the screen is given to delete with: the facts, the delete, where they run and the question, each recording
+    what it was asked and on which thread."""
+
+    def __init__(self, bg, facts=None, result=None, answer=True):
+        from transcript_shelf.commit import DeleteFacts, DeleteResult
+
+        self.bg = bg
+        self.facts = facts if facts is not None else DeleteFacts("Three n8n tricks I use on every client build", "tiktok",
+                                                                 "link", False)
+        self.result = result if result is not None else DeleteResult(True, "Deleted: Three n8n tricks I use on every client build.")
+        self.answer = answer
+        self.facts_asked: list[str] = []
+        self.deleted: list[str] = []
+        self.prompts: list = []
+        self.threads: list = []
+        self.hold: threading.Event | None = None
+
+    def facts_of(self, rel):
+        self.facts_asked.append(rel)
+        self.threads.append(threading.current_thread())
+        return self.facts
+
+    def delete(self, rel):
+        self.deleted.append(rel)
+        self.threads.append(threading.current_thread())
+        if self.hold is not None:
+            assert self.hold.wait(30)
+        return self.result
+
+    def confirm(self, parent, prompt):
+        self.prompts.append(prompt)
+        return self.answer
+
+    def hooks(self):
+        from transcript_shelf.read_screen import DeleteHooks
+
+        return DeleteHooks(self.facts_of, self.delete, self.bg.submit, self.confirm)
+
+
+def rail_buttons(screen):
+    """Every button of the panel a job turns off (Save subtitles… is on or off by what was kept, so a test that needs it on
+    gives the panel a kept file and looks at it by itself)."""
+    return [child(screen, QPushButton, name) for name in ("copyAll", "saveText", "openObsidian", "openFile", "showFolder",
+                                                           "deleteNote", "readBack")]
+
+
+def test_delete_is_the_last_action_of_the_file_after_a_divider_and_only_when_it_is_offered(make, bg):
+    plain = make()
+    assert plain.findChild(QPushButton, "deleteNote") is None  # a folder (not offered here yet) has no Delete
+    screen = make(delete=Deleter(bg).hooks())
+    button = child(screen, QPushButton, "deleteNote")
+    assert button.text() == "Delete…" and button.isVisibleTo(screen) and button.property("tone") == "danger"
+    assert child(screen, QFrame, "readDivider").isVisibleTo(screen)
+    holder = child(screen, QPushButton, "showFolder").parentWidget()
+    items = [holder.layout().itemAt(i) for i in range(holder.layout().count())]
+    last, before = (item.widget() or item.layout() for item in items[-1:] + items[-2:-1])
+    assert last is button and before.objectName() == "readDivider"  # after the divider, the last thing in THE FILE
+
+
+def test_a_note_the_checker_refuses_still_offers_delete_with_the_warn_box(make, bg, repo, qtbot):
+    bad = render_note(info(), [], PARAGRAPHS, TODAY, "").replace("type: transcript", "type: note")
+    deleter = Deleter(bg, answer=False)
+    screen = make(rel=put(repo, bad), delete=deleter.hooks())
+    assert child(screen, QLabel, "readWarnText").text() == NOT_SHOWN  # design D7: today's WARN box, and Delete is there
+    button = child(screen, QPushButton, "deleteNote")
+    assert button.isVisibleTo(screen) and not shown(screen, QPushButton, "copyAll")
+    button.click()
+    qtbot.waitUntil(lambda: bool(deleter.prompts), timeout=5000)
+    assert deleter.prompts[0].title == deleter.facts.title  # the title the facts read, never the note's raw text
+
+
+def test_the_question_names_the_title_and_the_site_and_nothing_is_deleted_until_the_answer(make, bg, qtbot):
+    deleter = Deleter(bg, answer=False)
+    screen = make(delete=deleter.hooks())
+    child(screen, QPushButton, "deleteNote").click()
+    qtbot.waitUntil(lambda: bool(deleter.prompts), timeout=5000)
+    (prompt,) = deleter.prompts
+    assert prompt.title == "Three n8n tricks I use on every client build" and prompt.site == "TikTok"
+    assert prompt.filed == "20 Nov" and prompt.words == LINK_WORDS
+    assert deleter.facts_asked == [screen._rel] and deleter.deleted == []
+    assert all(button.isEnabled() for button in rail_buttons(screen) if button.isVisibleTo(screen))
+
+
+@pytest.mark.parametrize("kind, edited, words", [
+    ("link", False, LINK_WORDS), ("link", True, LINK_WORDS + EDIT_WORDS), ("file", False, FILE_WORDS),
+    ("file", True, FILE_WORDS + EDIT_WORDS), ("unknown", False, NO_ID_WORDS), ("unknown", True, NO_ID_WORDS + EDIT_WORDS)])
+def test_the_confirms_words_follow_the_note_in_a_library(kind, edited, words):
+    from transcript_shelf.commit import DeleteFacts
+    from transcript_shelf.read_screen import delete_words
+
+    assert delete_words(DeleteFacts("T", "tiktok", kind, edited)) == words
+
+
+def test_the_confirm_names_the_title_as_plain_text(qtbot, qapp):
+    from transcript_shelf.read_screen import DeletePrompt, DeleteQuestion
+
+    dialog = DeleteQuestion(DeletePrompt(HOSTILE, "TikTok", "20 Nov", LINK_WORDS))
+    qtbot.addWidget(dialog)
+    labels = dialog.findChildren(QLabel)
+    assert len(labels) >= 4  # the question, the title, the site line and the words
+    title = child(dialog, QLabel, "deleteNoteTitle")
+    assert title.text() == HOSTILE and "&lt;b&gt;" in title.toolTip()  # the characters, and an escaped tip
+    assert child(dialog, QLabel, "deleteNoteMeta").text() == "TikTok · filed 20 Nov"
+    assert child(dialog, QLabel, "deleteTitle").text() == "Delete this note?"
+    for label in labels:
+        assert label.textFormat() == Qt.TextFormat.PlainText, label.objectName()
+    assert dialog.cancelButton.isDefault()  # Cancel is the default, so Enter never deletes
+    assert dialog.deleteButton.text() == "Delete" and dialog.cancelButton.text() == "Cancel"
+    assert not dialog.deleteButton.isDefault()
+
+
+@pytest.mark.parametrize("title", ["How to read a balance sheet", "A title that goes on and on " * 8])
+@pytest.mark.parametrize("words", [LINK_WORDS, LINK_WORDS + EDIT_WORDS, FILE_WORDS + EDIT_WORDS, NO_ID_WORDS + EDIT_WORDS,
+                                   "It goes to the Recycle Bin. You can restore it from there."])
+def test_the_confirm_has_room_for_every_line_of_its_words(qtbot, qapp, words, title):
+    """The dialog is 400 px wide whatever it says, so its height follows the wrapped words: the longest ones (a note edited
+    by hand, drawing 3b) lost their last two lines, with "Your edits are saved first" among them."""
+    from PySide6.QtWidgets import QApplication
+
+    from transcript_shelf.read_screen import DeletePrompt, DeleteQuestion
+
+    dialog = DeleteQuestion(DeletePrompt(title, "YouTube", "8 Dec", words))
+    qtbot.addWidget(dialog)
+    dialog.show()
+    QApplication.processEvents()
+    assert dialog.width() == 400
+    for name in ("deleteNoteTitle", "deleteWords"):
+        label = child(dialog, QLabel, name)
+        assert label.height() >= label.heightForWidth(label.width()), name  # room for each wrapped line
+    assert dialog.cancelButton.geometry().bottom() <= dialog.height() - 16  # the buttons keep the dialog's own margin
+    assert dialog.deleteButton.geometry().top() > child(dialog, QLabel, "deleteWords").geometry().bottom()
+
+
+def test_cancel_and_closing_the_confirm_delete_nothing(make, bg, qtbot):
+    from transcript_shelf.read_screen import DeleteHooks, DeleteQuestion
+
+    deleter = Deleter(bg)
+    seen = []
+
+    def ask_real(parent, prompt):  # the real dialog, answered the three ways a person can say no (and then yes)
+        dialog = DeleteQuestion(prompt, parent)
+        qtbot.addWidget(dialog)
+        way = ("cancel", "close", "escape", "delete")[len(seen)]
+        seen.append(way)
+        dialog.show()  # a dialog that was never shown does not go through reject() when it is closed
+        if way != "delete":
+            dialog.choice = "delete"  # so only a real cancel (reject) can bring it back to "cancel": the default proves nothing
+        if way == "cancel":
+            dialog.cancelButton.click()
+        elif way == "close":
+            dialog.close()  # the window's own close button
+        elif way == "escape":
+            qtbot.keyClick(dialog, Qt.Key.Key_Escape)
+        else:
+            dialog.deleteButton.click()
+        assert (dialog.choice == "delete") == (way == "delete"), way
+        return dialog.choice == "delete"
+
+    screen = make(delete=DeleteHooks(deleter.facts_of, deleter.delete, bg.submit, ask_real))
+    for count, way in enumerate(("cancel", "close", "escape"), start=1):
+        child(screen, QPushButton, "deleteNote").click()
+        qtbot.waitUntil(lambda: len(seen) == count, timeout=5000)
+        qtbot.wait(50)
+        assert seen[-1] == way and deleter.deleted == []
+        assert all(b.isEnabled() for b in rail_buttons(screen) if b.isVisibleTo(screen)), way
+    assert child(screen, QLabel, "readFooterText").text().endswith("the line keeps running while you are here.")
+    with qtbot.waitSignal(screen.deleted, timeout=10000):
+        child(screen, QPushButton, "deleteNote").click()  # the fourth time it is Delete, and then it is deleted
+    assert deleter.deleted == [screen._rel] and seen[-1] == "delete"
+
+
+def test_delete_runs_off_the_window_thread_and_says_deleting(make, bg, qtbot, tmp_path):
+    from PySide6.QtCore import QTimer
+
+    deleter = Deleter(bg)
+    deleter.hold = threading.Event()  # the git lock held by a slow push: the delete waits inside its job
+    kept = tmp_path / "kept.srt"
+    kept.write_bytes(SRT)
+    screen = make(delete=deleter.hooks(), filing_id=3, captions="kept", caption_file=lambda home, id: kept)
+    footer = child(screen, QLabel, "readFooterText")
+    subtitles = child(screen, QPushButton, "saveSubs")
+    assert subtitles.isEnabled()  # kept, and its file is there
+    child(screen, QPushButton, "deleteNote").click()
+    qtbot.waitUntil(lambda: bool(deleter.deleted), timeout=5000)
+    assert footer.text() == "Deleting…"
+    assert not any(button.isEnabled() for button in rail_buttons(screen) + [subtitles])  # every button off
+    ticks = []
+    QTimer.singleShot(0, lambda: ticks.append(1))
+    qtbot.wait(300)  # the window keeps answering while the job waits
+    assert ticks == [1] and footer.text() == "Deleting…"
+    assert deleter.threads and all(thread is not threading.main_thread() for thread in deleter.threads)
+    with qtbot.waitSignal(screen.deleted, timeout=10000) as blocker:
+        deleter.hold.set()
+    done = blocker.args[0]
+    assert done.rel == screen._rel and done.result.ok and done.title == "Three n8n tricks I use on every client build"
+    assert all(button.isEnabled() for button in rail_buttons(screen) + [subtitles])  # and back as they were
+
+
+def test_a_refused_delete_says_why_in_the_footer_and_gives_the_buttons_back(make, bg, qtbot):
+    from transcript_shelf.commit import DeleteResult
+
+    words = ("Not deleted: the library is in the middle of a merge, or not on its main branch. Finish that first, then "
+             "try again.")
+    deleter = Deleter(bg, result=DeleteResult(False, words))
+    screen = make(delete=deleter.hooks())
+    with qtbot.waitSignal(screen.deleted, timeout=10000) as blocker:
+        child(screen, QPushButton, "deleteNote").click()
+    footer = child(screen, QLabel, "readFooterText")
+    assert not blocker.args[0].result.ok and footer.text() == words and footer.property("kind") == "bad"
+    assert all(button.isEnabled() for button in rail_buttons(screen) if button.isVisibleTo(screen))
+
+
+def test_facts_that_refuse_say_so_and_ask_nothing(make, bg, qtbot):
+    refusal = "Not deleted: the deleted list (deleted.json) can't be read. Fix that first (see the notice above)."
+    deleter = Deleter(bg, facts=refusal)
+    screen = make(delete=deleter.hooks())
+    child(screen, QPushButton, "deleteNote").click()
+    footer = child(screen, QLabel, "readFooterText")
+    qtbot.waitUntil(lambda: footer.text() == refusal, timeout=5000)
+    assert deleter.prompts == [] and deleter.deleted == [] and footer.property("kind") == "bad"
+
+
+def test_the_note_is_checked_again_at_the_click(make, bg):
+    deleter = Deleter(bg)
+    screen = make(delete=deleter.hooks())
+    screen_path(screen).unlink()  # gone while the panel was open
+    child(screen, QPushButton, "deleteNote").click()
+    footer = child(screen, QLabel, "readFooterText")
+    assert footer.text() == "Not deleted: the note changed while the question was open. Open it again from the board."
+    assert deleter.facts_asked == [] and deleter.prompts == [] and deleter.deleted == []
+    screen_path(screen).mkdir()  # a folder named like a note is no note either
+    child(screen, QPushButton, "deleteNote").click()
+    assert deleter.facts_asked == [] and deleter.deleted == []
+
+
+# ---- Delete… in a plain folder (design D3: the Recycle Bin; no deleted list, nothing edited is saved first) ----------------
+
+FOLDER_WORDS = "It goes to the Recycle Bin. You can restore it from there."
+
+
+def test_a_plain_folders_question_says_recycle_bin_and_the_delete_is_the_same_job(make, bg, qtbot):
+    from transcript_shelf.commit import DeleteFacts
+
+    deleter = Deleter(bg, facts=DeleteFacts("Three n8n tricks I use on every client build", "tiktok", "folder", False))
+    screen = make(delete=deleter.hooks())
+    with qtbot.waitSignal(screen.deleted, timeout=10000):
+        child(screen, QPushButton, "deleteNote").click()
+    (prompt,) = deleter.prompts
+    assert prompt.words == FOLDER_WORDS and prompt.title == deleter.facts.title and prompt.site == "TikTok"
+    assert deleter.deleted == [screen._rel]
+    from transcript_shelf.read_screen import DeleteQuestion
+
+    dialog = DeleteQuestion(prompt)
+    qtbot.addWidget(dialog)
+    assert child(dialog, QLabel, "deleteWords").text() == FOLDER_WORDS
+    assert child(dialog, QLabel, "deleteWords").textFormat() == Qt.TextFormat.PlainText

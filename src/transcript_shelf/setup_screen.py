@@ -78,6 +78,8 @@ _PASTE_WORDS = "Paste it into PowerShell (press the Windows key, type PowerShell
 _NOT_CHECKED = "Could not check just now. Try again."
 _NO_SETTINGS = "The settings file could not be read. Fix the problem in the notice first."
 _UNEXPECTED = "That could not be done because of an unexpected problem. Try again."
+FOLDER_PREPARING = "Preparing the folder…"
+FOLDER_WAITING = "Waiting for the yt-dlp download to finish, then preparing the folder…"  # plan 4 design D11
 _LINK_START = re.compile(r"https?://", re.IGNORECASE | re.ASCII)
 _ENGINE_STAGES = {"python": "Unpacking", "packages": "Installing", "libs": "Unpacking", "model": "Installing",
                   "self-check": "Checking with a test clip", "swap": "Installing", "done": "Checking with a test clip"}
@@ -523,6 +525,8 @@ class SetupScreen(QWidget):
         self._setting_device = False
         # the folder step
         self._folder_busy = False
+        self._folder_waiting = False  # its job is queued behind the yt-dlp download (design D11)
+        self._folder_started = threading.Event()
         self._folder_refused = False  # the last folder job did not pass: the field shows a folder that is not in use
         self._folder_submitted: str | None = None  # the folder (as ``folder_key``) the last job was asked to prepare
         self._folder_result = None
@@ -1845,11 +1849,26 @@ class SetupScreen(QWidget):
         if self.focusWidget() is self.folderUse:
             self._leave_focus("folder")  # (a button that goes off gives its focus away: it stays in this step)
         self.folderUse.setEnabled(False)
-        self._folder_say("Preparing the folder…", "")
+        # Design D11: background jobs run one at a time, so behind a running yt-dlp download this job waits; the step says
+        # so until the job itself starts (``started`` is set on the job's thread and read here on the timer).
+        started = threading.Event()
+        self._folder_started = started
+        self._folder_waiting = "ytdlp" in self._pending
+        self._folder_say(FOLDER_WAITING if self._folder_waiting else FOLDER_PREPARING, "")
         steps, home, folder, mode = self._steps, self._home, Path(text), settings.keep_as
-        self._start("folder", lambda: steps.prepare_folder(home, settings, folder, mode, identity=identity),
-                    "_folder_done", self._generation)
+
+        def job():
+            started.set()
+            return steps.prepare_folder(home, settings, folder, mode, identity=identity)
+
+        self._start("folder", job, "_folder_done", self._generation)
         self._refresh()
+
+    def _folder_now_preparing(self) -> None:
+        """On the timer: a folder job that waited behind the download has started."""
+        if self._folder_busy and self._folder_waiting and self._folder_started.is_set():
+            self._folder_waiting = False
+            self._folder_say(FOLDER_PREPARING, "")
 
     def _folder_say(self, text: str, kind: str) -> None:
         self._folder_result = None
@@ -2083,6 +2102,7 @@ class SetupScreen(QWidget):
                 getattr(self, done)(ticket, *args)
         self._poll_engine()
         self._poll_test()
+        self._folder_now_preparing()
         if self.isVisible():
             self._refresh()
 

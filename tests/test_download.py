@@ -9,6 +9,7 @@ import random
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -173,6 +174,52 @@ def test_update_failure_ignored(tools, calls, monkeypatch):
     info = fetch_info(tools, URL)
     assert info.video_id == "abc123"
     assert [c for c in calls() if "-U" in c] and len(calls()) == 2
+
+
+def recording_run(monkeypatch, out=""):
+    """Replace ``download.run`` with a recorder that answers ``out`` and never starts anything; returns its calls."""
+    seen: list[dict] = []
+
+    def fake(cmd, env=None, cwd=None, input_text=None, timeout=None):
+        seen.append({"cmd": cmd, "env": env, "cwd": cwd})
+        return proc.Result(0, out, "")
+
+    monkeypatch.setattr(download_module, "run", fake)
+    return seen
+
+
+def test_every_ytdlp_run_starts_in_the_apps_own_folder_not_the_shells(tools, tmp_path, monkeypatch):
+    """The update and the metadata call (the download itself is in the watched-runner test below) start in the folder the
+    app keeps (``Tools.home``), so yt-dlp's own look for FFmpeg and Deno never meets the shell's folder."""
+    tools = replace(tools, home=tmp_path / "home")
+    seen = recording_run(monkeypatch, json.dumps({"id": "abc123", "extractor_key": "Youtube", "title": "T"}))
+    update_ytdlp(tools)
+    fetch_info(tools, URL)
+    assert [call["cmd"][-1] for call in seen] == ["-U", URL]  # both calls were seen
+    assert [call["cwd"] for call in seen] == [tmp_path / "home"] * 2
+
+
+def test_a_retried_metadata_call_starts_in_the_same_folder(tools, tmp_path, monkeypatch):
+    tools = replace(tools, home=tmp_path / "home")
+    seen: list = []
+    answers = [proc.Result(1, "", "HTTP Error 503"), proc.Result(0, json.dumps({"id": "i", "extractor_key": "Youtube"}), "")]
+
+    def fake(cmd, env=None, cwd=None, input_text=None, timeout=None):
+        seen.append(cwd)
+        return answers.pop(0)
+
+    monkeypatch.setattr(download_module, "run", fake)
+    fetch_info(tools, URL, sleep=lambda seconds: None)
+    assert seen == [tmp_path / "home"] * 2
+
+
+def test_the_tools_made_from_the_settings_start_yt_dlp_in_the_settings_home(tmp_path):
+    from transcript_shelf.settings import Settings
+    from transcript_shelf.startup import tools_from
+
+    settings = Settings(transcripts=tmp_path / "t", transcripts_remote="", engine=tmp_path / "engine",
+                        ytdlp=tmp_path / "yt-dlp.exe", word_list="x.", home=tmp_path / "home")
+    assert tools_from(settings, which=lambda name: None).home == tmp_path / "home"
 
 
 def test_update_ignores_a_missing_program():
@@ -407,6 +454,8 @@ def scripted(monkeypatch, script=None, result=None, error=None):
 
 def test_download_runs_the_watched_runner_with_its_defaults_and_passes_the_watch_settings_on(
         tools, tmp_path, monkeypatch):
+    tools = replace(tools, home=tmp_path / "home")  # the app's own folder: where yt-dlp starts, not in the shell's folder
+
     def script(on_line, alive):
         on_line(str(tmp_path / "a.mp3"))
 
@@ -414,7 +463,7 @@ def test_download_runs_the_watched_runner_with_its_defaults_and_passes_the_watch
     called = scripted(monkeypatch, script)
     assert download(tools, URL, tmp_path, INFO) == tmp_path / "a.mp3"
     assert called["cmd"] == download_command(tools, URL, tmp_path, INFO)
-    assert called["env"] is None and called["cwd"] is None and called["stall_seconds"] == 300
+    assert called["env"] is None and called["cwd"] == tools.home == tmp_path / "home" and called["stall_seconds"] == 300
     assert called["stderr_path"] == tmp_path / "ytdlp-download.err"
     assert set(called["kwargs"]) == {"alive"}
     clock = lambda: 1.0  # noqa: E731

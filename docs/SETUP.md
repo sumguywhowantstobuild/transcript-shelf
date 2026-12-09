@@ -32,7 +32,9 @@ Where things live:
 - The program: `%LOCALAPPDATA%\Programs\Transcript Shelf` (installer) or the folder you cloned (source).
 - Its working folder: `%LOCALAPPDATA%\transcript-shelf\`. It holds `settings.env`, the line of links
   (`line.db`), yt-dlp, the speech engine, subtitle copies (`captions\`) and a folder for each run in progress.
-- Your transcripts: the folder you pick in first setup. Transcript Shelf never deletes it.
+- Your transcripts: the folder you pick in first setup. Transcript Shelf never deletes the folder itself. It deletes a
+  single note only when you click **Delete…** and confirm, into the library's history (a study library) or the Recycle
+  Bin (a plain folder), never for good.
 - The laptop key for the phone route: only in Windows Credential Manager, under `transcript-shelf/inbox-key`.
 
 ## Steps
@@ -85,8 +87,9 @@ Where things live:
      button.
    - Passed: 2026-11-27 on the earlier setup screen. The current screen: not yet (phase 7 live check).
 
-6. **Phone inbox (optional).** Needs a GitHub account. **Set up the phone inbox…** opens Settings' phone setup; the
-   whole route is in [PHONE.md](PHONE.md). **Not now** settles the step and you can come back from Settings later.
+6. **Phone inbox (optional).** Needs a GitHub account. **Set up the phone inbox…** opens Settings' phone setup. The
+   page asks for an inbox name and a laptop key first: [PHONE.md](PHONE.md#making-the-inbox) has numbered steps for
+   making both, and the rest of the route. **Not now** settles the step and you can come back from Settings later.
    - Check: the row reads "Set up", or "Later" if you pressed **Not now**.
    - Passed: 2026-11-26 for the phone route itself, on a real Android phone (four sites shared, the failure
      dialogs, a key renewal). The phone step inside the current setup screen: not yet (phase 7 live check).
@@ -178,12 +181,15 @@ Every `requirements*.txt` is hash-pinned; pip refuses a file whose hash differs.
 First setup asks, inside the **Transcripts folder** step.
 
 - **A folder** (the default). Notes are plain Markdown files, one subfolder per site, in the folder you chose. No
-  Git is needed, nothing is ever pushed, and there is no backup. If you delete a note from the folder, the same
-  video can be filed again the next time you paste or share its link.
+  Git is needed, nothing is ever pushed, and there is no backup. If you delete a note (the **Delete…**
+  button in its Read panel sends it to the Recycle Bin, or delete it yourself in File Explorer), the same video can be
+  filed again the next time you paste or share its link.
 - **A study library.** The same notes, in a folder that is a Git repository of its own: batch commits, an optional
   private backup on GitHub, a list of deleted videos so they are not filed again, notices for notes you changed by
-  hand, and an Obsidian table. It needs Git. Deleting a note here goes through a Claude session as described in
-  the folder's own `how-to.md`.
+  hand, and an Obsidian table. It needs Git. Deleting a note here is also the **Delete…** button in its Read panel:
+  the note stays in the library's history and can be brought back from the app, with your edits. A note you delete or
+  change outside the app (in Obsidian or File Explorer) shows a notice with buttons to finish the deletion, bring the
+  note back or save your edit.
 
 Both write the same note format. A folder can become a library later (Settings, **Make it a study library…**;
 see [UPKEEP.md](UPKEEP.md)); a library is not turned back into a folder. The mode cannot be changed in setup once a
@@ -208,10 +214,11 @@ the ones you want first).
 
 ## The phone route
 
-Sharing a post from your phone needs a GitHub account, an Android phone and the free app HTTP Shortcuts. The whole
-route is in [PHONE.md](PHONE.md): making the inbox and the two keys (fine-grained, the inbox only, Issues read and
-write, 366 days, made the same day), installing the app, importing the shortcut, and renewing the keys before they
-expire. Transcript Shelf's own guide buttons in Settings open that file.
+Sharing a post from your phone needs a GitHub account, an Android phone and a free app that Google Play lists as
+"HTTP Request Shortcuts" (once installed it shows as "HTTP Shortcuts"). The whole route is in [PHONE.md](PHONE.md),
+step by step: making the inbox and the two keys (fine-grained, the inbox only, Issues read and write, 366 days, made
+the same day), installing the app, importing the shortcut, where its lock and its share switch are, and renewing the
+keys before they expire. Transcript Shelf's own guide buttons in Settings open that file.
 
 ## Detours that cost time
 

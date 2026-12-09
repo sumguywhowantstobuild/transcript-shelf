@@ -1,8 +1,9 @@
 """The deleted list: ``deleted.json`` at the top of the transcripts repo.
 
-A session (Claude, on request) deletes a note and adds its video to this list; the tool then refuses to file that
-video again unless it is told ``again``, and takes the video off the list when it is filed anyway. The file is outside
-input written by someone else, so it is read defensively: only a regular file that really is in the repo (never a link
+A note is deleted from the app (the Read panel's Delete, or Finish deleting on the notice for a note deleted by hand, which
+add its video here with ``add_entry``) or by a session on request; the tool then refuses to file that video again unless
+it is told ``again``, and takes the video off the list when it is filed anyway (or when the note is brought back). The file
+is outside input written by someone else, so it is read defensively: only a regular file that really is in the repo (never a link
 or junction, and never through one), at most ``MAX_BYTES`` long, and only the one shape below. Anything else is a
 *problem*: no entries, and the tool says so instead of refusing videos from a list it cannot trust.
 
@@ -48,6 +49,15 @@ class ListNotUpdated(OSError):
     """The video is on the list but the file could not be rewritten (a lock, a permission); the file is as it was."""
 
 
+class ListUnreadable(Exception):
+    """The list cannot be read (``problem`` says why in the tool's words), so nothing is added to it: it is never rewritten
+    from what could not be understood."""
+
+    def __init__(self, problem: str) -> None:
+        super().__init__(problem)
+        self.problem = problem
+
+
 def read_deleted(repo: Path) -> DeletedList:
     """The list, or no entries and a problem. A missing file is an empty list with no problem."""
     entries, problem = _load(repo)
@@ -81,7 +91,29 @@ def take_off(repo: Path, platform: str, video_id: str) -> str | None:
     kept = [raw for entry, raw in entries if not (entry.platform == platform and clean_line(entry.video_id) == wanted)]
     if len(kept) == len(entries):
         return None
-    data = (json.dumps(kept, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    return _write(repo, kept)
+
+
+def add_entry(repo: Path, entry: dict) -> None:
+    """Add a video to the list (the whole file replaced in one step; the other entries, their fields and their order kept; an
+    entry for the same video is replaced, so a video is on the list once). ``entry`` holds the four text fields in the agreed
+    shape (a ``ValueError`` when it does not). A list that cannot be read raises ``ListUnreadable`` and is not touched; a
+    rewrite that fails raises ``ListNotUpdated`` (the file is then as it was and no temporary file is left). The caller holds
+    the git lock (``commit.git_lock``) while it commits the list."""
+    new = _entry(entry)
+    if new is None or clean_line(new.video_id) in _NO_ID:
+        raise ValueError("the entry is not in the shape of the deleted list")
+    entries, problem = _load(repo)
+    if problem is not None:
+        raise ListUnreadable(problem)
+    wanted = clean_line(new.video_id)
+    kept = [raw for each, raw in entries if not (each.platform == new.platform and clean_line(each.video_id) == wanted)]
+    _write(repo, [*kept, dict(entry)])
+
+
+def _write(repo: Path, entries: list[dict]) -> str:
+    """The list written with these entries (LF line ends, a final newline), in one step; the SHA-256 of the bytes."""
+    data = (json.dumps(entries, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     path = repo / FILE
     temp: str | None = None
     try:

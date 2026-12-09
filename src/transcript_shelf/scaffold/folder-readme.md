@@ -15,7 +15,9 @@ The notes then show in Obsidian, with their title, platform, tags and review mar
 
 ## Deleting a note
 
-You can delete a note any time. Once it is gone, the same video can be filed again by pasting its link again.
+You can delete a note any time. In Transcript Shelf, open it with Read and choose Delete…: it goes to the Recycle Bin, so
+you can restore it from there. Deleting it in File Explorer or Obsidian works too. Once it is gone, the same video can be
+filed again by pasting its link again.
 
 ## Subtitles
 

@@ -41,7 +41,13 @@ screenshots only a builder takes). The two expected failures are two parked case
 The tests alone: `.venv\Scripts\python.exe -m pytest -q -n auto`. CI (`.github/workflows/ci.yml`) runs the tests on
 Windows, a secret scan, `pip-audit` on every pinned file, that the engine's pinned packages install, and, on pull
 requests to `main` and on every push to `main`, builds the installer and installs, upgrades and uninstalls it on a clean
-runner (`.github/workflows/build-installer.yml`, the same build the release workflow runs). The release workflow
+runner (`.github/workflows/build-installer.yml`, the same build the release workflow runs). The same job then does it from
+the last published release: `scripts/previous_release.py` finds the newest published release (a pre-release counts; a
+draft never does, and neither does a withdrawn release, one with a line in its notes that starts with "withdrawn"), checks it the way the site's build does (GitHub's digest, the sidecar, the tag, both attestations; any
+refusal fails the job), and the runner installs it, upgrades it to the new installer (or, while the code is still that
+release's version, to the next-version build), steps back to it, and uninstalls, keeping the made-up settings, line and
+key each time. With no published release CI says so and skips that part; the release refuses to go on without one, or if
+its version is not higher. Tested in `tests/test_previous_release.py` and `tests/test_workflows.py`. The release workflow
 (`.github/workflows/release.yml`) is started by hand on `main`; its checks are `scripts/release_guard.py`, tested in
 `tests/test_release_guard.py` and `tests/test_workflows.py`, and its first live run is the first release.
 
@@ -141,7 +147,7 @@ tests that prove it. Every name is a real test; `grep "def test_<name>" tests` f
 | 20 A note fixed by hand is left alone and reported | `test_hand_changed_note_left_for_you`, `test_hand_changes_finds_the_deleted_and_the_changed_and_nothing_else` |
 | 21 Carry on after closing, a crash or power loss | `test_in_progress_retried_once`, `test_interrupted_item_keeps_its_place_in_the_line`, `test_a_link_stopped_twice_goes_to_needs_you_and_is_not_carried_on` |
 | 22 Remove a link before it runs | `test_remove_waiting_only`, `test_remove_reply_words` |
-| 23 Delete a transcript without it coming back (a folder can file it again) | `test_deleted_video_refused_with_date_and_title`, `test_a_video_that_ends_as_already_filed_comes_off_the_list_in_the_same_step`, `test_a_folder_that_lost_a_note_files_a_new_share_again` |
+| 23 Delete a transcript without it coming back (a folder can file it again) | `test_deleted_video_refused_with_date_and_title`, `test_a_video_that_ends_as_already_filed_comes_off_the_list_in_the_same_step`, `test_a_folder_that_lost_a_note_files_a_new_share_again`, `test_delete_removes_the_note_and_adds_its_entry_in_one_commit`, `test_bring_back_my_note_restores_it_with_its_edits_and_takes_the_entry_off` |
 | 24 Stop using it, keep transcripts | `test_cleanup_deletes_key_engine_and_tool_files`, `test_cleanup_keeps_transcripts_inside_home`, `test_cleanup_leaves_unknown_folders` |
 | 25 Browse in Obsidian (table, filters) | `test_base_has_exactly_the_four_views_by_name`, `test_base_filters_transcripts_and_each_mark_by_review`, `test_base_groups_by_platform_and_sorts_newest_transcribed_first` |
 | 26 Jump to the moment (YouTube) | `test_youtube_times_are_links_others_plain`, `test_youtube_time_link_cannot_be_bent_by_the_id` |
@@ -149,6 +155,9 @@ tests that prove it. Every name is a real test; `grep "def test_<name>" tests` f
 | 31 Updates and a new laptop | `test_version_check_newer_same_none`, `test_the_screen_says_how_each_part_stays_current`, `test_version_single_source` |
 | 32 Renew the keys | `test_reminder_from_14_days`, `test_renew_panel_replaces_key_after_check_only`, `test_a_renew_page_step_four_ticks_on_a_real_share_after_step_one` |
 | 33 Read, copy, save as text or subtitles | `test_read_panel_text_is_plain_and_links_inert`, `test_save_suggests_stem_forces_extension`, `test_save_cancel_writes_nothing` |
+| Delete a note from the app, and bring it back (plan 4: a study library keeps it in the history, a plain folder uses the Recycle Bin) | `test_delete_refuses_a_junction_platform_folder_and_a_linked_note`, `test_a_failed_delete_commit_puts_the_note_the_index_and_the_list_back`, `test_a_delete_and_a_batch_never_run_at_once`, `test_a_note_renamed_to_a_name_with_spaces_is_found_entered_and_brought_back_by_what_it_says`, `test_the_question_names_the_title_and_the_site_and_nothing_is_deleted_until_the_answer`, `test_cancel_and_closing_the_confirm_delete_nothing`, `test_bring_it_back_restores_the_note_and_says_so`, `test_a_plain_folders_delete_goes_to_the_recycle_bin_and_offers_no_bring_back`, `test_when_the_recycle_bin_would_not_take_it_nothing_is_deleted_and_the_reply_says_why`, `test_a_test_that_reaches_the_real_recycle_bin_fails` |
+| Notes changed outside the app: Finish deleting, Bring it back, Save my edit, Save the new name (plan 4) | `test_finish_deleting_commits_the_deletions_and_their_entries_in_one_commit`, `test_finish_deleting_acts_only_on_the_paths_the_notice_showed`, `test_bring_it_back_restores_the_note_from_the_last_commit_and_clears_the_notice`, `test_save_my_edit_commits_only_those_notes_and_never_by_itself`, `test_a_renamed_note_is_not_put_on_the_deleted_list`, `test_a_push_asked_for_after_a_delete_looks_at_the_hand_changes_again`, `test_a_hand_action_runs_off_the_window_thread_and_says_what_it_is_doing` |
+| Open in Obsidian, from the Read panel and the row's Open note (plan 4) | `test_open_in_obsidian_builds_the_address_from_the_checked_path`, `test_when_obsidian_does_not_know_the_folder_the_existing_reply_shows`, `test_open_in_obsidian_with_no_obsidian_opens_the_note_in_windows_own_app`, `test_a_note_outside_the_folder_is_never_opened_in_obsidian`, `test_the_rows_open_note_opens_in_obsidian_when_it_knows_the_folder_else_windows_app`, `test_no_text_the_app_shows_says_ask_claude` |
 | Folder mode and the processor (2026-11-20 amendment) | `test_run_in_a_folder_makes_no_git_call_at_all`, `test_run_uses_the_configured_device`, `test_a_folder_mode_save_of_the_backup_address_asks_the_worker_for_nothing` |
 | Captions kept per filing; making a folder a library | `test_a_kept_file_is_the_engines_bytes_under_the_filing_id_in_a_marked_folder`, `test_make_library_commits_only_listed_paths` |
 | Run folders cleaned up | `test_filed_run_removed`, `test_failed_run_kept`, `test_sweep_removes_old_unreferenced`, `test_sweep_keeps_old_referenced` |
@@ -265,9 +274,10 @@ account with no such entry (the copy then makes its own, to be deleted afterward
     process, Suspend Process). *See:* after 10 minutes with no new text the run is stopped with "No new text for 10
     minutes, so the run was stopped.", a "link needs you" notification, the audio kept, and the next link goes ahead;
     **Retry** works.
-14. **A deleted video re-shared** (study library). Ask a session to delete a note (see the folder's `how-to.md`), then
-    paste its link again. *See:* "You deleted this on <date>" with **File it anyway**; filing it again takes it off the
-    deleted list. In a plain folder, deleting the file lets the same link be filed again.
+14. **A deleted video re-shared** (study library). Open a note with **Read**, choose **Delete…** and confirm, then paste
+    its link again. *See:* "You deleted this on <date>" with **Bring back my note** beside **File it anyway**; filing it
+    again takes it off the deleted list. In a plain folder, **Delete…** sends the note to the Recycle Bin, and the same
+    link can be filed again.
 15. **Close mid-run.** Quit while a link runs. *See:* the question "keep going in the tray" or quit now; after
     **Quit now**, no `python.exe`, `ffmpeg.exe` or `yt-dlp.exe` is left running; reopening carries on the link once.
 

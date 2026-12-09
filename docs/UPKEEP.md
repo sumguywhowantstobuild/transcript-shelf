@@ -33,9 +33,9 @@ To go back to an older Transcript Shelf, run the older installer over the newer 
 2. Copy the folder `%LOCALAPPDATA%\transcript-shelf` somewhere safe, as a safety step, so that your files are still
    there if the older version cannot read what the newer one saved. Make the copy now, after Quit: a copy made while
    the app is still writing its line of waiting videos can be broken.
-3. From the project's releases page, pick the newest full release (not a pre-release) older than the one you have; a
-   withdrawn release is marked as a pre-release with a withdrawn line, so it is never that one. Check its SHA-256
-   against the release page, then run its installer. Do not uninstall first.
+3. From the project's releases page, pick the newest release older than the one you have (a pre-release counts) that
+   is not withdrawn; a withdrawn release's notes carry a line starting with the word Withdrawn, so it is never that
+   one. Check its SHA-256 against the release page, then run its installer. Do not uninstall first.
 4. Open Transcript Shelf again.
 
 If the older version does not open or cannot read your line, quit it, run the newer installer again (the one you had,
@@ -46,9 +46,11 @@ The older installer replaces the program and keeps your settings, line, key, eng
 over an older one. Uninstalling first is not a way back: the uninstall removes the working folder and the laptop key (see
 [Stopping use](#stopping-use)), so you would set up again from the start.
 
-Each release is checked this way before it is offered: its installer goes over the newer build of the same code, and the
-settings, the line, a made-up key and the transcripts folder must all be exactly as they were. That check uses two builds of
-the same code, so it cannot show whether an older release can read a file a newer one saved.
+Each release is checked this way before it is offered, in two runs on a clean machine. In one, its installer goes over
+the newer build of the same code (one patch up). In the other, the newest published release, the one step 3 would pick,
+is installed, upgraded to the new build, and stepped back to. After each, the settings, the line, a made-up key and the
+transcripts folder must all be exactly as they were. Those files are made up, so the check cannot show whether an older
+release can read a real file a newer one saved.
 
 ## Making a folder a study library
 
@@ -72,7 +74,7 @@ you stop wanting Git, you can stop using it by hand; the notes stay plain files.
 
 In Settings, **Backup**, enter the address of a **private** GitHub repository (`https://github.com/<owner>/<name>`) and
 press **Test**. Transcript Shelf shows "Private repository. Backups go here." only after GitHub shows it is private; it
-checks again before pushing, and a public repository or one it cannot reach is never pushed to. A new address applies
+checks again for each push, a few minutes before it at most, and a public repository or one it cannot reach is never pushed to. A new address applies
 at once when the saved folder is the one Transcript Shelf is working in, and Settings connects the library to it itself: once
 GitHub shows the address private, a library with no `origin` (one made from a folder with **Make it a study library…**)
 gets `origin` set to the address, and no terminal step is needed. Nothing is sent to the old address from the moment you
@@ -119,7 +121,7 @@ Keys are never copied between laptops. The phone needs nothing.
 ## Stopping use
 
 What stays: your transcripts folder, and its GitHub copy if you made one. They are plain files; Obsidian or any editor
-opens them. Transcript Shelf never deletes them.
+opens them. Uninstalling never deletes them.
 
 1. Let the line empty, or note what is waiting. A link waiting in the line is not kept.
 2. If you want to keep subtitle files, save them first (**Save subtitles…** in the reader). The tool's own copies
