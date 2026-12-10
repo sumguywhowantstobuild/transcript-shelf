@@ -693,17 +693,32 @@ strong { font-weight: 500; }
 
 /* ---------- Phone: the line runs vertically ---------- */
 @media (max-width: 760px) {
-  :root { --gutter: 20px; --rail-w: 6px; --rail-x: 18px; --indent: 54px; }
+  :root { --gutter: 20px; --rail-w: 6px; --rail-x: 18px; --indent: 54px; --rail-col: calc(var(--rail-x) * 2); --turn-r: calc(var(--rail-w) * 3); }
   body { font-size: 1rem; }
   .hero { --hero-pb: 56px; padding: 40px 0 56px; background-size: 32px 32px; }
   .hero-line { font-size: clamp(2rem, 9.4vw, 2.75rem); }
   .hero-sub { font-size: 1.0625rem; }
   .hero-actions .btn { width: 100%; }
 
-  .hero-map { grid-template-columns: 36px minmax(0, 1fr); margin-top: 40px; }
+  .hero-map { grid-template-columns: var(--rail-col) minmax(0, 1fr); margin-top: 40px; }
   .phone { width: 188px; height: 384px; }
-  .wire-phone::after { left: -21px; }
-  .dest::before { left: -21px; width: calc(21px + 6%); }
+  /* The hero's rail runs down the paste box and the phone's line, and stops where the laptop starts: the laptop's own ::before (below)
+     carries it on, turns it in one rounded corner and runs it into the laptop. No rail runs on under the caption, and no dot travels. */
+  .wire-paste { grid-row: 1 / 4; margin-bottom: 0; }
+  .wire-pulse { display: none; }
+  /* The phone's line turns into the rail in one rounded corner (as the loop's does): the box runs from the rail's left edge to the
+     line's right edge, draws only its right and bottom borders, and reaches down past the line's own height by the corner's radius,
+     so the line stays straight to its end and the curve starts there. */
+  .wire-phone::before {
+    left: calc(var(--rail-x) - var(--rail-w) / 2 - var(--rail-col)); right: calc(50% - var(--rail-w) / 2); bottom: calc(var(--turn-r) * -1);
+    width: auto; margin: 0; background: none;
+    border: 0 solid var(--route); border-right-width: var(--rail-w); border-bottom-width: var(--rail-w); border-radius: 0 0 var(--turn-r) 0;
+  }
+  .wire-phone::after { content: none; }
+  .dest::before { /* the rail's last stretch and its turn into the laptop: a box from the top of the laptop's cell down to the stub, with its left and bottom borders, one rounded corner between them */
+    left: -21px; width: calc(21px + 6%); top: 0; height: calc(28px + 30% + var(--rail-w)); background: none;
+    border: 0 solid var(--route); border-left-width: var(--rail-w); border-bottom-width: var(--rail-w); border-radius: 0 0 0 var(--turn-r);
+  }
   .wire-phone .wire-label { left: calc(50% + 30px); }
   .wire-station { width: 30px; height: 30px; border-width: 6px; }
   .wire-phone .wire-station { margin: -15px 0 0 -15px; }
@@ -712,9 +727,12 @@ strong { font-weight: 500; }
   .laptop-base { height: 12px; }
 
   .legend { padding-top: 52px; }
-  .legend ol { grid-template-columns: minmax(0, 1fr); border-top: 0; border-left: var(--rail-w) solid var(--route); }
-  .legend li, .legend li + li { padding: 0 0 28px 30px; border-left: 0; }
-  .legend .num { position: absolute; top: -2px; left: -20px; width: 34px; height: 34px; border-width: 5px; margin: 0; }
+  /* The legend draws no rail (it is not a part of the route, which has its own numbering below): its circles are centred on the route's
+     rail (--rail-x) and its text starts where the route's stop text does. */
+  .legend { --num-d: 34px; }
+  .legend ol { grid-template-columns: minmax(0, 1fr); border: 0; }
+  .legend li, .legend li + li { padding: 0 0 28px var(--indent); border-left: 0; }
+  .legend .num { position: absolute; top: -2px; left: calc(var(--rail-x) - var(--num-d) / 2); width: var(--num-d); height: var(--num-d); border-width: 5px; margin: 0; }
   .legend h3 { font-size: 1.25rem; padding-top: 4px; }
 
   .line { padding-top: 48px; }
@@ -725,7 +743,15 @@ strong { font-weight: 500; }
   .stop-lead { font-size: 1.0625rem; }
 
   .moves { padding: 20px; }
-  .branch-ring { width: 26px; height: 26px; border-width: 6px; top: calc(-13px - var(--rail-w) / 2); }
+  /* Each branch ties to the main rail with a short line that ends at its ring (the full-width line of the tablet look is hidden, its
+     space kept so the text stays where it was). */
+  .branch, .branch + .branch { --ring-d: 26px; border-top-color: transparent; }
+  .branch::before {
+    content: ""; position: absolute; top: calc(var(--rail-w) * -1); height: var(--rail-w); background: var(--route);
+    left: calc(var(--rail-x) + var(--rail-w) / 2 - var(--indent));
+    width: calc(var(--indent) - var(--rail-x) - var(--rail-w) / 2 + var(--ring-d) / 2);
+  }
+  .branch-ring { width: var(--ring-d); height: var(--ring-d); border-width: 6px; top: calc(var(--ring-d) / -2 - var(--rail-w) / 2); }
   .loop { --loop-off: 38px; padding-left: calc(var(--indent) + 26px); }
   .loop .marker { left: calc(var(--rail-x) + var(--loop-off) - 20px); }
   .chip { white-space: normal; }
