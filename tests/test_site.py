@@ -1965,10 +1965,10 @@ return out;
 """
 
 
-@pytest.mark.parametrize("width, height", [(1280, 800), (390, 844)])
+@pytest.mark.parametrize("width, height", [(1280, 800), (1024, 768)])
 def test_the_dot_still_travels_the_whole_line_at_its_start_middle_and_end(width, height, browser, served):
     """The dot moves by transform now. Its centre is where it was: at one end, half way (held there), and at the other end, on
-    the line across the page at desktop size and down it at phone size."""
+    the line across the page at desktop size and down it at tablet size (at phone width the dots are not shown: a route test checks that)."""
     load(browser, served["soon"], "index", width, height, "dark")
     wires = browser.execute(DOT_PROBE)
     assert len(wires) == 2 and all(w["length"] > 40 for w in wires), wires
@@ -2028,3 +2028,275 @@ def test_every_selector_in_the_stylesheet_matches_something_on_some_page(browser
     load(browser, server, "index", 1280, 800, "dark")
     planted = browser.execute(UNUSED_PROBE, [".no-such-class-anywhere", ".no-such-class-anywhere::after"])
     assert [s for s in planted["unmatched"] if "no-such-class-anywhere" in s] == [".no-such-class-anywhere", ".no-such-class-anywhere::after"]
+
+
+# =============================================================================================================================
+# The route lines at phone width (plan 4, Task 11 Step 3): one rail in one place, the phone's line joins it in one rounded
+# corner, each branch ends at its stop, and the hero's rail turns into the laptop (one rounded corner) and ends there, with no
+# travelling dot. Above 760 px nothing moves.
+# =============================================================================================================================
+
+# Run in the page (boxes in page coordinates): the three rails, the hero's rail and its turn into the laptop (the laptop's
+# ::before), the phone's turning box, the travelling dots, and every horizontal route-coloured line of each branch (its top border,
+# and its ::before when that is drawn), read from the boxes the browser lays out. Anything the page does not have on this page
+# comes back as null or an empty list.
+ROUTE_PROBE = """
+var sx = window.scrollX, sy = window.scrollY;
+var box = function (e) { var r = e.getBoundingClientRect(); return {left: r.left + sx, right: r.right + sx, top: r.top + sy, bottom: r.bottom + sy}; };
+var px = function (v) { return parseFloat(v) || 0; };
+var alpha = function (v) { return v === 'transparent' ? 0 : (v.indexOf('rgba') === 0 ? parseFloat(v.split(',')[3]) : 1); };
+var one = function (css) { return document.querySelector(css); };
+var out = {hero: null, heroRail: null, cap: null, lid: null, entry: null, pulses: [], legend: null, route: null, corner: null, branches: []};
+if (one('.laptop-lid')) out.lid = box(one('.laptop-lid'));
+if (one('.dest')) {
+  var db = box(one('.dest')), dp = getComputedStyle(one('.dest'), '::before');
+  if (dp.content !== 'none') {
+    out.entry = {left: db.left + px(dp.left), right: db.left + px(dp.left) + px(dp.width), top: db.top + px(dp.top), bottom: db.top + px(dp.top) + px(dp.height),
+                 border: px(dp.borderBottomWidth), side: px(dp.borderLeftWidth), radius: px(dp.borderBottomLeftRadius)};
+  }
+}
+Array.prototype.forEach.call(document.querySelectorAll('.wire-pulse'), function (p) { out.pulses.push(getComputedStyle(p).display); });
+if (one('.hero')) {  // the hero's drawing area: its bottom edge without its own 1 px divider line
+  out.hero = box(one('.hero'));
+  out.hero.bottom -= px(getComputedStyle(one('.hero')).borderBottomWidth);
+}
+if (one('.hero-map .wire-paste')) out.heroRail = box(one('.hero-map .wire-paste'));
+if (one('.dest-cap')) out.cap = box(one('.dest-cap'));
+if (one('.legend ol')) {
+  var ol = one('.legend ol'), ocs = getComputedStyle(ol), ob = box(ol);
+  out.legend = {left: ob.left, border: ocs.borderLeftStyle === 'none' ? 0 : px(ocs.borderLeftWidth)};
+}
+if (one('.line')) {
+  var lb = box(one('.line')), lp = getComputedStyle(one('.line'), '::before');
+  out.route = {left: lb.left + px(lp.left), right: lb.left + px(lp.left) + px(lp.width)};
+}
+if (one('.wire-phone')) {
+  var wp = getComputedStyle(one('.wire-phone'), '::before');
+  out.corner = {radius: px(wp.borderBottomRightRadius), right: px(wp.borderRightWidth), bottom: px(wp.borderBottomWidth)};
+}
+Array.prototype.forEach.call(document.querySelectorAll('.branch'), function (b) {
+  var cs = getComputedStyle(b), r = box(b), lines = [];
+  if (cs.borderTopStyle !== 'none' && px(cs.borderTopWidth) > 0 && alpha(cs.borderTopColor) > 0) {
+    lines.push({what: 'top border', left: r.left, right: r.right, top: r.top, bottom: r.top + px(cs.borderTopWidth)});
+  }
+  var pcs = getComputedStyle(b, '::before');
+  if (pcs.content !== 'none' && pcs.position === 'absolute' && alpha(pcs.backgroundColor) > 0) {
+    var left = r.left + px(cs.borderLeftWidth) + px(pcs.left), top = r.top + px(cs.borderTopWidth) + px(pcs.top);
+    lines.push({what: 'tie', left: left, right: left + px(pcs.width), top: top, bottom: top + px(pcs.height)});
+  }
+  var ring = b.querySelector('.branch-ring');
+  out.branches.push({ring: ring ? box(ring) : null, lines: lines});
+});
+return out;
+"""
+
+RAIL_TOLERANCE = 1  # px
+
+
+def route_probe(edge) -> dict:
+    return edge.execute(ROUTE_PROBE)
+
+
+def rail_problems(found: dict) -> list[str]:
+    """The hero's rail, the legend's rail and the route's rail must have one centre."""
+    if not (found["heroRail"] and found["legend"] and found["route"]):
+        return [f"a rail is missing from the page ({found['heroRail']}, {found['legend']}, {found['route']})"]
+    centres = {"the hero's rail": (found["heroRail"]["left"] + found["heroRail"]["right"]) / 2,
+               "the legend's rail": found["legend"]["left"] + found["legend"]["border"] / 2,
+               "the route's rail": (found["route"]["left"] + found["route"]["right"]) / 2}
+    if max(centres.values()) - min(centres.values()) > RAIL_TOLERANCE:
+        return [f"the rails are not on one line: {centres}"]
+    return []
+
+
+def hero_rail_problems(found: dict) -> list[str]:
+    """The hero's rail runs down to where its turn into the laptop starts and goes no further: the turn's lowest line (the centre of
+    its bottom border) is the laptop's entry, inside the laptop's height and reaching its left edge, and nothing runs on under the caption."""
+    rail, entry, lid, cap = found["heroRail"], found["entry"], found["lid"], found["cap"]
+    if not (rail and entry and lid and cap):
+        return [f"the hero's rail, its turn into the laptop, the laptop or the caption is missing ({rail}, {entry}, {lid}, {cap})"]
+    problems = []
+    if abs(rail["bottom"] - entry["top"]) > 1:
+        problems.append(f"the hero's rail ends at {rail['bottom']:.1f}, not where its turn into the laptop starts ({entry['top']:.1f})")
+    if rail["bottom"] > cap["top"]:
+        problems.append(f"the hero's rail runs on under the laptop's caption ({rail['bottom']:.1f} against {cap['top']:.1f})")
+    entry_line = entry["bottom"] - entry["border"] / 2
+    if not lid["top"] <= entry_line <= lid["bottom"]:
+        problems.append(f"the turn's lowest line, {entry_line:.1f}, is not at the laptop's height ({lid['top']:.1f} to {lid['bottom']:.1f})")
+    if entry["right"] < lid["left"]:
+        problems.append(f"the turn stops at {entry['right']:.1f}, short of the laptop at {lid['left']:.1f}")
+    return problems
+
+
+def dot_problems(found: dict) -> list[str]:
+    """No travelling dot is shown at phone width (and the page has two, so that none is not a look at an empty list)."""
+    if len(found["pulses"]) != 2:
+        return [f"expected the two travelling dots on the page, found {found['pulses']}"]
+    return [f"a travelling dot is displayed ({display})" for display in found["pulses"] if display != "none"]
+
+
+def branch_problems(found: dict, expected: int) -> list[str]:
+    """No route-coloured horizontal line reaches further right than its ring; each ring sits on a tie that starts at the main rail."""
+    branches = found["branches"]
+    if len(branches) != expected or not found["route"] and expected:
+        return [f"expected {expected} branches and the route's rail, found {len(branches)} ({found['route']})"]
+    problems = []
+    for number, branch in enumerate(branches, 1):
+        ring = branch["ring"]
+        for line in branch["lines"]:
+            if line["right"] > ring["right"] + 1:
+                problems.append(f"branch {number}: a {line['what']} runs to {line['right']:.1f}, past its ring's right edge {ring['right']:.1f}")
+        middle = (ring["top"] + ring["bottom"]) / 2
+        tied = [ln for ln in branch["lines"] if abs(ln["left"] - found["route"]["right"]) <= 1 and ln["right"] >= ring["left"] - 1
+                and ln["top"] - 1 <= middle <= ln["bottom"] + 1]
+        if not tied:
+            problems.append(f"branch {number}: its ring is not on a line from the main rail ({branch['lines']}, rail edge {found['route']['right']})")
+    return problems
+
+
+def corner_problems(found: dict) -> list[str]:
+    corner, entry = found["corner"], found["entry"]
+    if not corner or not entry:
+        return [f"the phone's line or the hero's turn into the laptop is missing from the page ({corner}, {entry})"]
+    problems = []
+    if not (corner["radius"] > 0 and corner["right"] > 0 and corner["bottom"] > 0):
+        problems.append(f"the phone's line turns at a square corner ({corner})")
+    if not (entry["radius"] > 0 and entry["side"] > 0 and entry["border"] > 0):
+        problems.append(f"the hero's rail turns into the laptop at a square corner ({entry})")
+    return problems
+
+
+def test_the_hero_the_legend_and_the_route_share_one_rail_at_phone_size(browser, served):
+    for width, height in PHONE_SIZES:
+        load(browser, served["soon"], "index", width, height, "light")
+        assert rail_problems(route_probe(browser)) == [], width
+
+
+def test_the_heros_rail_turns_into_the_laptop_and_ends_there_at_phone_size(browser, served):
+    for width, height in PHONE_SIZES:
+        load(browser, served["soon"], "index", width, height, "light")
+        assert hero_rail_problems(route_probe(browser)) == [], width
+
+
+def test_no_travelling_dot_is_shown_at_phone_size(browser, served):
+    for width, height in PHONE_SIZES:
+        load(browser, served["soon"], "index", width, height, "light")
+        assert dot_problems(route_probe(browser)) == [], width
+
+
+def test_no_branch_line_runs_past_its_stop_and_each_ring_sits_on_a_tie_from_the_rail(browser, served):
+    seen = 0
+    for key in URLS:
+        for width, height in PHONE_SIZES:
+            load(browser, served["soon"], key, width, height, "light")
+            found = route_probe(browser)
+            assert branch_problems(found, 2 if key == "index" else 0) == [], (key, width)
+            seen += len(found["branches"])
+    assert seen == 2 * len(PHONE_SIZES), seen  # the two branches of the home page, at each width, were looked at
+
+
+def test_the_phones_line_and_the_heros_rail_turn_in_rounded_corners(browser, served):
+    for width, height in PHONE_SIZES:
+        load(browser, served["soon"], "index", width, height, "light")
+        assert corner_problems(route_probe(browser)) == [], width
+
+
+def test_the_route_checks_fire_on_each_planted_fault_and_on_no_other(browser, soon_site, tmp_path):
+    """Copies of the built site with one fault each: the legend's rail 15 px left of the others, the phone's square corner, the hero's
+    square turn into the laptop, a branch line across its full width again, the hero's rail running on below the laptop, and a
+    travelling dot shown. Each is refused by its own check only, at every phone width; the unplanted site passes all of them (so each
+    check can tell the two apart)."""
+    faults = {
+        "moved rail": ".legend ol { margin-left: 0 !important; }",
+        "square corner": ".wire-phone::before { border-radius: 0 !important; }",
+        "square turn into the laptop": ".dest::before { border-radius: 0 !important; }",
+        "long branch line": ".branch, .branch + .branch { border-top-color: var(--route) !important; }",
+        "long hero rail": ".wire-paste { grid-row: 1 / 5 !important; margin-bottom: calc(-2 * var(--rail-w)) !important; }",
+        "dot shown": ".wire-pulse { display: block !important; }",
+    }
+    wanted = {"moved rail": "rail", "square corner": "corner", "square turn into the laptop": "corner", "long branch line": "branch",
+              "long hero rail": "hero", "dot shown": "dots"}
+    for name, rule in [("none", None)] + list(faults.items()):
+        site = tmp_path / name.replace(" ", "-")
+        shutil.copytree(soon_site, site)
+        if rule:
+            css = site / "styles.css"
+            css.write_text(css.read_text(encoding="utf-8") + f"\n@media (max-width: 760px) {{ {rule} }}\n", encoding="utf-8")
+        server = SiteServer(site, HEADERS)
+        try:
+            for width, height in PHONE_SIZES:
+                load(browser, server, "index", width, height, "light")
+                found = route_probe(browser)
+                got = {"rail": rail_problems(found), "hero": hero_rail_problems(found), "branch": branch_problems(found, 2), "corner": corner_problems(found),
+                       "dots": dot_problems(found)}
+                fired = sorted(key for key, problems in got.items() if problems)
+                assert fired == ([wanted[name]] if rule else []), (name, width, got)
+        finally:
+            server.close()
+
+
+# Run in the page: for each part of the route's drawing, its box and the style values that lay it out, as one text, so that a change
+# anywhere above 760 px shows as one changed line.
+LAPTOP_PROBE = """
+var round = function (n) { return Math.round(n * 100) / 100; };
+var pseudoProps = ['content', 'position', 'left', 'top', 'right', 'bottom', 'width', 'height', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
+                   'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderTopColor', 'borderBottomColor', 'borderBottomRightRadius', 'backgroundColor'];
+var out = {};
+// What follows the content is not read: a box sized by its content (its height follows the words and pictures in it) is read for where
+// it is and how wide, not how tall, and the top, bottom and height that a pseudo-element, a ring or such a box takes from the box around
+// it are left out (a ring is a circle: its width holds its size). A copy change must not read as the route moving.
+var contentSized = ['.line', '.wire-paste', '.branch', '.dest', '.legend ol'];
+var vertical = ['top', 'bottom', 'height'];
+var add = function (name, e, pseudo, sized, noVertical) {
+  var cs = getComputedStyle(e, pseudo || null), r = e.getBoundingClientRect();
+  var values = pseudo ? [] : (sized ? [round(r.left + scrollX), round(r.width)] : [round(r.left + scrollX), round(r.width), round(r.height)]);
+  pseudoProps.forEach(function (p) { if (!(noVertical && vertical.indexOf(p) >= 0)) values.push(cs[p]); });
+  out[name] = values.join(' | ');
+};
+[['.wire-paste', ['::before', '::after']], ['.wire-phone', ['::before', '::after']], ['.dest', ['::before', '::after']], ['.legend ol', []], ['.legend .num', []],
+ ['.branch', ['::before', '::after']], ['.branch-ring', []], ['.line', ['::before']]].forEach(function (pair) {
+  Array.prototype.forEach.call(document.querySelectorAll(pair[0]), function (e, i) {
+    var sized = contentSized.indexOf(pair[0]) >= 0;
+    add(pair[0] + ' #' + i, e, null, sized, sized || pair[0] === '.branch-ring');
+    pair[1].forEach(function (pseudo) { add(pair[0] + ' #' + i + pseudo, e, pseudo, false, true); });
+  });
+});
+return out;
+"""
+
+# What LAPTOP_PROBE read at each width (as text) on the page as it was before this change (main at 0a0e655), in the dark theme.
+LAPTOP_BASELINE = json.loads((ROOT / "tests" / "data" / "site_route_above_760px.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("width, height", [(1280, 800), (1024, 768), (800, 1000)])
+def test_nothing_above_760_px_has_moved(width, height, browser, served):
+    """The boxes and the laid-out styles of the route's drawing at laptop and tablet widths are what the page had before the
+    phone's fix (800 px is the 761 to 1000 px look, kept as it was)."""
+    load(browser, served["soon"], "index", width, height, "dark")
+    now = browser.execute(LAPTOP_PROBE)
+    recorded = LAPTOP_BASELINE.get(str(width))
+    assert len(now) > 20 and recorded and len(recorded) == len(now), (width, len(now))  # it read the page, and there is a record to hold it to
+    assert now == recorded
+
+
+def test_the_laptop_width_check_fires_on_a_change_above_760_px(browser, soon_site, tmp_path):
+    """A copy of the built site with the phone line's vertical 2 px wider at laptop width, and one with the legend's rail moved at
+    tablet width, each differ from the record at their width; the unchanged copy does not, and nor does one whose text is longer (the
+    route is taller, nothing in it has moved)."""
+    faults = {"none": "", "wider line": "@media (min-width: 761px) { .wire-phone::before { margin-left: -6px !important; } }",
+              "moved rail": "@media (min-width: 761px) { .legend ol { margin-left: 15px !important; } }",
+              "longer text": ".stop-lead, .branch > p, .legend p { padding-bottom: 40px; }"}
+    for name, rule in faults.items():
+        site = tmp_path / name.replace(" ", "-")
+        shutil.copytree(soon_site, site)
+        css = site / "styles.css"
+        css.write_text(css.read_text(encoding="utf-8") + "\n" + rule + "\n", encoding="utf-8")
+        server = SiteServer(site, HEADERS)
+        try:
+            differing = 0
+            for width, height in [(1280, 800), (1024, 768)]:
+                load(browser, server, "index", width, height, "dark")
+                differing += browser.execute(LAPTOP_PROBE) != LAPTOP_BASELINE[str(width)]
+        finally:
+            server.close()
+        assert (differing == 0) == (name in ("none", "longer text")), (name, differing)
