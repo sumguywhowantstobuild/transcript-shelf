@@ -66,7 +66,7 @@ in `tests/test_site.py`. Build it into `build\site` (ignored by git) with:
 ```
 
 With `site/release.json` at `{"tag": null}` it needs nothing and shows the download as "coming soon". With a release named
-there (the committed value since v0.2.0) it also needs a GitHub token in the environment, as below, and the `gh` program; it downloads that
+there (the committed value since v0.2.0, now v0.3.0) it also needs a GitHub token in the environment, as below, and the `gh` program; it downloads that
 release's installer once, and refuses to build unless the file matches the digest in `release.json`, its sidecar and both
 attestations. Any refusal leaves no output folder.
 
