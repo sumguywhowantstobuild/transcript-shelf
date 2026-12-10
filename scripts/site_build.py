@@ -33,6 +33,7 @@ import tempfile
 from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
+from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # release_guard.py is this folder's other script
 
@@ -60,6 +61,13 @@ ALLOWED_LINKS = [re.compile(pattern) for pattern in (
 
 # What the site folder may hold, by file type (and the two plain names). A script, or anything unknown, is refused.
 PUBLISHED_SUFFIXES = {".html", ".css", ".png", ".svg", ".ttf", ".txt"}
+# The one XML file, published by its name at the site's root only and read like a page (``sitemap_problems``). XML is an active kind
+# of file (a stylesheet instruction, an XHTML script element), so no other .xml is published and the suffix is not on the list.
+SITEMAP_NAME = "sitemap.xml"
+# The site's own address, and the only three canonical links a page may carry: its own pages, named in full. A canonical link
+# is read by a search engine and never loaded, so it is the one ``<link>`` (beside the stylesheet and the icon) a page may hold.
+SITE_URL = "https://transcript-shelf.arielmaningas.com"
+CANONICAL_LINKS = {f"{SITE_URL}/", f"{SITE_URL}/download/", f"{SITE_URL}/guide/"}
 PUBLISHED_NAMES = {"_headers"}
 # Never published: release.json is read by the build; the other two only pin the tool the upload job installs (Task 8).
 SOURCE_ONLY = {"release.json", "package.json", "package-lock.json"}
@@ -233,10 +241,15 @@ def html_problems(text: str) -> list[str]:
             problems.append(f"<{tag}> is not allowed")
         if tag == "meta" and "http-equiv" in attrs:
             problems.append("<meta http-equiv> is not allowed")
-        if tag == "link" and attrs.get("rel", "").lower() not in ("stylesheet", "icon"):
+        canonical = tag == "link" and attrs.get("rel", "").lower() == "canonical"
+        if canonical and attrs.get("href", "").strip() not in CANONICAL_LINKS:
+            problems.append(f"the canonical link {attrs.get('href', '').strip()[:80]!r} is not one of the site's own three pages")
+        if tag == "link" and attrs.get("rel", "").lower() not in ("stylesheet", "icon", "canonical"):
             problems.append(f"<link rel={attrs.get('rel', '')!r}> is not allowed")
         for name, value in attrs.items():
             shown = value.strip()[:80]
+            if canonical and name == "href":
+                continue  # judged above, against the three addresses
             if name.startswith("on"):
                 problems.append(f"the {name} handler on <{tag}> is not allowed")
             elif name == "style":
@@ -253,6 +266,46 @@ def html_problems(text: str) -> list[str]:
                     problems.append(f"href on <{tag}> names an address ({shown!r}), not a file of the site")
             elif name == "href" and _ADDRESS.match(value.strip()) and not allowed_link(value.strip()):
                 problems.append(f"the link {shown!r} is not one of the addresses a page may link to")
+    return problems
+
+
+SITEMAP_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9"
+
+
+def sitemap_problems(data: bytes) -> list[str]:
+    """What is wrong with the sitemap, read as XML (in its namespace, whatever prefix a writer chooses): it must be one ``urlset``
+    holding ``url`` elements that each hold one ``loc``, and each ``loc`` is one of the site's three pages, each once. No other
+    element, attribute, text, comment, processing instruction (a stylesheet instruction) or type declaration is allowed."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return ["it is not UTF-8 text"]
+    body = re.sub(r"^﻿?\s*<\?xml [^>]*\?>", "", text, count=1)  # the one XML declaration, if it has one
+    if "<?" in body or "<!" in body:
+        return ["it holds a processing instruction, a comment or a type declaration"]
+    try:
+        root = ElementTree.fromstring(text.encode("utf-8"))
+    except ElementTree.ParseError as error:
+        return [f"it is not XML ({error})"]
+    problems = []
+    if root.tag != f"{{{SITEMAP_NAMESPACE}}}urlset":
+        return [f"its root is {root.tag!r}, not a urlset in the sitemap namespace"]
+    if root.attrib or (root.text or "").strip():
+        problems.append("the urlset holds an attribute or text")
+    listed = []
+    for url in root:
+        if url.tag != f"{{{SITEMAP_NAMESPACE}}}url" or url.attrib or (url.text or "").strip() or (url.tail or "").strip():
+            problems.append(f"{url.tag!r} is not a plain url")
+            continue
+        children = list(url)
+        if len(children) != 1 or children[0].tag != f"{{{SITEMAP_NAMESPACE}}}loc" or children[0].attrib or len(children[0]):
+            problems.append("a url holds something other than one loc")
+            continue
+        listed.append((children[0].text or "").strip())
+        if (children[0].tail or "").strip():
+            problems.append("text after a loc")
+    if not listed or len(set(listed)) != len(listed) or not set(listed) <= CANONICAL_LINKS:
+        problems.append(f"the addresses listed are {listed}: each of the site's own three pages once, and nothing else")
     return problems
 
 
@@ -276,7 +329,7 @@ def css_problems(text: str) -> list[str]:
 def _site_files(site: Path) -> list[Path]:
     files = sorted(path for path in site.rglob("*") if path.is_file())
     for path in files:
-        if path.name in SOURCE_ONLY and path.parent == site:
+        if (path.name in SOURCE_ONLY or path.name == SITEMAP_NAME) and path.parent == site:
             continue
         if path.suffix.lower() not in PUBLISHED_SUFFIXES and path.name not in PUBLISHED_NAMES:
             raise Refused(f"the site holds a file the build does not publish: {path.relative_to(site).as_posix()}")
@@ -325,6 +378,8 @@ def build(site: str | Path, out: str | Path, *, token: str | None = None, transp
                 else:
                     if path.suffix.lower() in (".css", ".svg"):
                         problems = (css_problems if path.suffix.lower() == ".css" else html_problems)(path.read_text(encoding="utf-8"))
+                    elif path.name == SITEMAP_NAME:
+                        problems = sitemap_problems(path.read_bytes())
                     else:
                         problems = []
                     shutil.copyfile(path, target)

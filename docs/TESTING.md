@@ -49,7 +49,7 @@ release's version, to the next-version build), steps back to it, and uninstalls,
 key each time. With no published release CI says so and skips that part; the release refuses to go on without one, or if
 its version is not higher. Tested in `tests/test_previous_release.py` and `tests/test_workflows.py`. The release workflow
 (`.github/workflows/release.yml`) is started by hand on `main`; its checks are `scripts/release_guard.py`, tested in
-`tests/test_release_guard.py` and `tests/test_workflows.py`, and its first live run is the first release.
+`tests/test_release_guard.py` and `tests/test_workflows.py`, and its first live run was the release of v0.2.0.
 
 The tests run the window with Qt's offscreen platform. Motion is forced off in every test except the ones that test
 motion. Tests never touch your real laptop key: an automatic fixture gives every test its own Credential Manager
@@ -234,8 +234,8 @@ account with no such entry (the copy then makes its own, to be deleted afterward
 5. **Upgrade.** Build the next patch version (`packaging\build.ps1 -NextVersion` makes it in `build\installer-next`)
    and install it over the open app. *See:* the installer refuses and tells
    you to close it; after **Quit**, it installs; the settings, line and engine are kept; one entry in Installed apps.
-   Then, once the release is promoted to a full release (the check reads GitHub's newest release, which leaves out
-   pre-releases, and the first release has nothing newer to find from its own install): in a spare Windows account,
+   Then, once the release is promoted to a full release (the check reads GitHub's newest full release, which
+   leaves out pre-releases, so an install of a pre-release has nothing newer to find until a newer full release is out): in a spare Windows account,
    install a build with a lower version than the published one (made locally, never published: a throwaway checkout
    with `__version__` in `src/transcript_shelf/_version.py` set lower, for example `0.1.9`, built with
    `packaging\build.ps1`), then Settings, **Check for a new version**. *See:* "A newer version is out: vX.Y.Z." and,

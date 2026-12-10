@@ -40,7 +40,7 @@ To go back to an older Transcript Shelf, run the older installer over the newer 
 
 If the older version does not open or cannot read your line, quit it, run the newer installer again (the one you had,
 from its release page, with its SHA-256 checked), then put the copy back in place of `%LOCALAPPDATA%\transcript-shelf`
-before you open Transcript Shelf. The first public release, 0.2.0, has no older release to go back to.
+before you open Transcript Shelf. Only the first public release, 0.2.0, has no older release to go back to.
 
 The older installer replaces the program and keeps your settings, line, key, engine and transcripts, as a newer one does
 over an older one. Uninstalling first is not a way back: the uninstall removes the working folder and the laptop key (see
@@ -74,7 +74,8 @@ you stop wanting Git, you can stop using it by hand; the notes stay plain files.
 
 In Settings, **Backup**, enter the address of a **private** GitHub repository (`https://github.com/<owner>/<name>`) and
 press **Test**. Transcript Shelf shows "Private repository. Backups go here." only after GitHub shows it is private; it
-checks again for each push, a few minutes before it at most, and a public repository or one it cannot reach is never pushed to. A new address applies
+checks again for each push (an answer is used for one push, and only within a few minutes of the check), and a public
+repository or one it cannot reach is never pushed to. A new address applies
 at once when the saved folder is the one Transcript Shelf is working in, and Settings connects the library to it itself: once
 GitHub shows the address private, a library with no `origin` (one made from a folder with **Make it a study library…**)
 gets `origin` set to the address, and no terminal step is needed. Nothing is sent to the old address from the moment you

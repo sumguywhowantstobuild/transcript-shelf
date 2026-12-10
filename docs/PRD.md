@@ -44,9 +44,13 @@ One person; about 100 items a week, mostly 2 to 3 minute videos, some an hour or
 after a browsing session; a one-off catch-up of about 100 saved items. No growth planned. (Ariel, 2026-11-09)
 
 ## Releases
-- **0.2.0, the public preview (this release):** an unsigned per-user installer from the project's GitHub releases,
+- **0.3.0, the public preview (this release):** the same unsigned per-user installer from the project's GitHub releases,
   offered by the download page at https://transcript-shelf.arielmaningas.com/ with its fingerprint and what Windows
-  will show before it runs.
+  will show before it runs, now with deleting a note and opening it in Obsidian from the app. It is published as a
+  pre-release and is not promoted to a full release: no stranger has walked through its first install yet (Ariel,
+  2026-12-09), so a later release carries that walk.
+- **0.2.0, the earlier preview:** the first public release, an unsigned per-user installer offered the same way; it was
+  also a pre-release.
 - **Later:** a signed installer (to be applied for with the SignPath Foundation's free code signing for open-source
   projects), then a winget listing. The page and the guides claim neither until it is true.
 

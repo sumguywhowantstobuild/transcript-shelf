@@ -1140,14 +1140,20 @@ def test_no_promise_says_the_app_never_deletes_the_transcripts_now_that_it_delet
     never deleted in words a reader takes to cover the notes."""
     security = " ".join((ROOT / "SECURITY.md").read_text(encoding="utf-8").split())
     for needed in ("never deletes the folder itself", "only when you click **Delete…** and confirm", "library's history",
-                   "Recycle Bin", "never for good"):
+                   "Recycle Bin", "refuses rather than delete it for good", "for example after a Yes to Windows' own warning",
+                   "says the note was deleted for good"):
         assert needed in security, needed
+    assert "one exception" not in security  # recycle.py's last check catches any way past the refusals, not only that one
+    # recycle.py's one way a note goes for good is a Yes to Windows' own warning, so a bare "never for good" is not true
+    assert "Recycle Bin (a plain folder), never for good" not in security
     setup = " ".join((ROOT / "docs" / "SETUP.md").read_text(encoding="utf-8").split())
     upkeep = " ".join((ROOT / "docs" / "UPKEEP.md").read_text(encoding="utf-8").split())
     guide = " ".join((ROOT / "site" / "guide" / "index.html").read_text(encoding="utf-8").split())
     # each page says what its promise covers, and the old bare sentence is gone (the check fires on it: it is the old text)
     assert "The app never deletes it." not in security
     assert "never deletes the folder itself" in setup and "Transcript Shelf never deletes it." not in setup
+    assert "for example after a Yes to Windows' own warning" in setup and "one exception" not in setup
+    assert "Bin (a plain folder), never for good" not in setup
     assert "Uninstalling never deletes them" in upkeep and "Transcript Shelf never deletes them." not in upkeep
     assert "which uninstalling never deletes" in guide and "which is never deleted" not in guide
 
