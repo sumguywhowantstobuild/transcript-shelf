@@ -2036,8 +2036,8 @@ def test_every_selector_in_the_stylesheet_matches_something_on_some_page(browser
 # travelling dot. Above 760 px nothing moves.
 # =============================================================================================================================
 
-# Run in the page (boxes in page coordinates): the three rails, the hero's rail and its turn into the laptop (the laptop's
-# ::before), the phone's turning box, the travelling dots, and every horizontal route-coloured line of each branch (its top border,
+# Run in the page (boxes in page coordinates): the hero's and the route's rails, the legend's lines and circle centres, the hero's
+# rail and its turn into the laptop (the laptop's ::before), the phone's turning box, the travelling dots, and every horizontal route-coloured line of each branch (its top border,
 # and its ::before when that is drawn), read from the boxes the browser lays out. Anything the page does not have on this page
 # comes back as null or an empty list.
 ROUTE_PROBE = """
@@ -2062,9 +2062,19 @@ if (one('.hero')) {  // the hero's drawing area: its bottom edge without its own
 }
 if (one('.hero-map .wire-paste')) out.heroRail = box(one('.hero-map .wire-paste'));
 if (one('.dest-cap')) out.cap = box(one('.dest-cap'));
-if (one('.legend ol')) {
-  var ol = one('.legend ol'), ocs = getComputedStyle(ol), ob = box(ol);
-  out.legend = {left: ob.left, border: ocs.borderLeftStyle === 'none' ? 0 : px(ocs.borderLeftWidth)};
+if (one('.legend ol')) {  // every vertical route-coloured line the legend draws (a side border, or a drawn ::before or ::after), and its circles' centres
+  var parts = [one('.legend ol')].concat(Array.prototype.slice.call(document.querySelectorAll('.legend li'))), lines = [];
+  parts.forEach(function (part) {
+    var cs = getComputedStyle(part);
+    ['Left', 'Right'].forEach(function (side) {
+      if (cs['border' + side + 'Style'] !== 'none' && px(cs['border' + side + 'Width']) > 0 && alpha(cs['border' + side + 'Color']) > 0) lines.push(part.tagName + ' border-' + side.toLowerCase());
+    });
+    ['::before', '::after'].forEach(function (pseudo) {
+      var pcs = getComputedStyle(part, pseudo);
+      if (pcs.content !== 'none' && alpha(pcs.backgroundColor) > 0) lines.push(part.tagName + pseudo + ' fill');
+    });
+  });
+  out.legend = {looked: parts.length, lines: lines, circles: Array.prototype.map.call(document.querySelectorAll('.legend .num'), function (n) { var b = box(n); return (b.left + b.right) / 2; })};
 }
 if (one('.line')) {
   var lb = box(one('.line')), lp = getComputedStyle(one('.line'), '::before');
@@ -2098,15 +2108,27 @@ def route_probe(edge) -> dict:
 
 
 def rail_problems(found: dict) -> list[str]:
-    """The hero's rail, the legend's rail and the route's rail must have one centre."""
-    if not (found["heroRail"] and found["legend"] and found["route"]):
-        return [f"a rail is missing from the page ({found['heroRail']}, {found['legend']}, {found['route']})"]
+    """The hero's rail and the route's rail must have one centre."""
+    if not (found["heroRail"] and found["route"]):
+        return [f"a rail is missing from the page ({found['heroRail']}, {found['route']})"]
     centres = {"the hero's rail": (found["heroRail"]["left"] + found["heroRail"]["right"]) / 2,
-               "the legend's rail": found["legend"]["left"] + found["legend"]["border"] / 2,
                "the route's rail": (found["route"]["left"] + found["route"]["right"]) / 2}
     if max(centres.values()) - min(centres.values()) > RAIL_TOLERANCE:
         return [f"the rails are not on one line: {centres}"]
     return []
+
+
+def legend_problems(found: dict) -> list[str]:
+    """The legend draws no vertical route line (it is not a part of the route, which restarts its numbering), and its three circles
+    are centred on the route's rail."""
+    legend, route = found["legend"], found["route"]
+    if not (legend and route) or legend["looked"] != 4 or len(legend["circles"]) != 3:
+        return [f"the legend or the route's rail is missing or incomplete ({legend}, {route})"]
+    problems = [f"the legend draws a route-coloured vertical line: {line}" for line in legend["lines"]]
+    rail = (route["left"] + route["right"]) / 2
+    problems += [f"a legend circle is centred at {centre:.1f}, not on the route's rail at {rail:.1f}" for centre in legend["circles"]
+                 if abs(centre - rail) > RAIL_TOLERANCE]
+    return problems
 
 
 def hero_rail_problems(found: dict) -> list[str]:
@@ -2166,10 +2188,16 @@ def corner_problems(found: dict) -> list[str]:
     return problems
 
 
-def test_the_hero_the_legend_and_the_route_share_one_rail_at_phone_size(browser, served):
+def test_the_hero_and_the_route_share_one_rail_at_phone_size(browser, served):
     for width, height in PHONE_SIZES:
         load(browser, served["soon"], "index", width, height, "light")
         assert rail_problems(route_probe(browser)) == [], width
+
+
+def test_the_legend_draws_no_rail_and_its_circles_sit_on_the_routes_at_phone_size(browser, served):
+    for width, height in PHONE_SIZES:
+        load(browser, served["soon"], "index", width, height, "light")
+        assert legend_problems(route_probe(browser)) == [], width
 
 
 def test_the_heros_rail_turns_into_the_laptop_and_ends_there_at_phone_size(browser, served):
@@ -2202,19 +2230,25 @@ def test_the_phones_line_and_the_heros_rail_turn_in_rounded_corners(browser, ser
 
 
 def test_the_route_checks_fire_on_each_planted_fault_and_on_no_other(browser, soon_site, tmp_path):
-    """Copies of the built site with one fault each: the legend's rail 15 px left of the others, the phone's square corner, the hero's
-    square turn into the laptop, a branch line across its full width again, the hero's rail running on below the laptop, and a
-    travelling dot shown. Each is refused by its own check only, at every phone width; the unplanted site passes all of them (so each
-    check can tell the two apart)."""
+    """Copies of the built site with one fault each: the hero's rail 15 px off the route's, the legend's rail back (as a side border
+    with the circles kept where they are, and as a drawn ``::before`` on each item), a legend circle moved off the route's rail, the
+    phone's square corner, the hero's square turn into the laptop, a branch line across its full width again, the hero's rail running
+    on below the laptop, and a travelling dot shown. Each is refused by its own check only, at every phone width, and the legend's
+    faults by their own message (a rail back is "draws a route-coloured vertical line" and no circle message; a moved circle is the
+    circle message and no line message); the unplanted site passes all of them (so each check can tell the two apart)."""
     faults = {
-        "moved rail": ".legend ol { margin-left: 0 !important; }",
+        "moved rail": ".wire-paste { margin-left: 30px !important; }",
+        "legend rail back as a border": ".legend ol { border-left: var(--rail-w) solid var(--route) !important; margin-left: calc(var(--rail-w) * -1) !important; }",
+        "legend rail back as a drawn line": (".legend li::before { content: \"\"; position: absolute; top: 0; bottom: 0; width: var(--rail-w); background: var(--route);"
+                                             " left: calc(var(--rail-x) - var(--rail-w) / 2); }"),
+        "moved circle": ".legend .num { left: 15px !important; }",
         "square corner": ".wire-phone::before { border-radius: 0 !important; }",
         "square turn into the laptop": ".dest::before { border-radius: 0 !important; }",
         "long branch line": ".branch, .branch + .branch { border-top-color: var(--route) !important; }",
         "long hero rail": ".wire-paste { grid-row: 1 / 5 !important; margin-bottom: calc(-2 * var(--rail-w)) !important; }",
         "dot shown": ".wire-pulse { display: block !important; }",
     }
-    wanted = {"moved rail": "rail", "square corner": "corner", "square turn into the laptop": "corner", "long branch line": "branch",
+    wanted = {"moved rail": "rail", "legend rail back as a border": "legend", "legend rail back as a drawn line": "legend", "moved circle": "legend", "square corner": "corner", "square turn into the laptop": "corner", "long branch line": "branch",
               "long hero rail": "hero", "dot shown": "dots"}
     for name, rule in [("none", None)] + list(faults.items()):
         site = tmp_path / name.replace(" ", "-")
@@ -2227,10 +2261,16 @@ def test_the_route_checks_fire_on_each_planted_fault_and_on_no_other(browser, so
             for width, height in PHONE_SIZES:
                 load(browser, server, "index", width, height, "light")
                 found = route_probe(browser)
-                got = {"rail": rail_problems(found), "hero": hero_rail_problems(found), "branch": branch_problems(found, 2), "corner": corner_problems(found),
+                got = {"rail": rail_problems(found), "legend": legend_problems(found), "hero": hero_rail_problems(found), "branch": branch_problems(found, 2), "corner": corner_problems(found),
                        "dots": dot_problems(found)}
                 fired = sorted(key for key, problems in got.items() if problems)
                 assert fired == ([wanted[name]] if rule else []), (name, width, got)
+                said_line = any("draws a route-coloured vertical line" in problem for problem in got["legend"])
+                said_circle = any("legend circle is centred" in problem for problem in got["legend"])
+                if name.startswith("legend rail back"):
+                    assert said_line and not said_circle, (name, width, got["legend"])
+                if name == "moved circle":
+                    assert said_circle and not said_line, (name, width, got["legend"])
         finally:
             server.close()
 
@@ -2300,3 +2340,4 @@ def test_the_laptop_width_check_fires_on_a_change_above_760_px(browser, soon_sit
         finally:
             server.close()
         assert (differing == 0) == (name in ("none", "longer text")), (name, differing)
+

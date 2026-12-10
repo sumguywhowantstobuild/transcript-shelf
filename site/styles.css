@@ -727,11 +727,12 @@ strong { font-weight: 500; }
   .laptop-base { height: 12px; }
 
   .legend { padding-top: 52px; }
-  /* The legend's rail is on the hero's and the route's (centre at --rail-x), and its text starts where the route's stop text does. */
+  /* The legend draws no rail (it is not a part of the route, which has its own numbering below): its circles are centred on the route's
+     rail (--rail-x) and its text starts where the route's stop text does. */
   .legend { --num-d: 34px; }
-  .legend ol { grid-template-columns: minmax(0, 1fr); border-top: 0; border-left: var(--rail-w) solid var(--route); margin-left: calc(var(--rail-x) - var(--rail-w) / 2); }
-  .legend li, .legend li + li { padding: 0 0 28px calc(var(--indent) - var(--rail-x) - var(--rail-w) / 2); border-left: 0; }
-  .legend .num { position: absolute; top: -2px; left: calc((var(--rail-w) + var(--num-d)) / -2); width: var(--num-d); height: var(--num-d); border-width: 5px; margin: 0; }
+  .legend ol { grid-template-columns: minmax(0, 1fr); border: 0; }
+  .legend li, .legend li + li { padding: 0 0 28px var(--indent); border-left: 0; }
+  .legend .num { position: absolute; top: -2px; left: calc(var(--rail-x) - var(--num-d) / 2); width: var(--num-d); height: var(--num-d); border-width: 5px; margin: 0; }
   .legend h3 { font-size: 1.25rem; padding-top: 4px; }
 
   .line { padding-top: 48px; }
