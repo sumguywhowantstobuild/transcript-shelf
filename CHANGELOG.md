@@ -1,6 +1,69 @@
 # Changelog
 All notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [0.3.0] - Unreleased
+
+The second early preview, so it is a pre-release too. You can now delete a note and finish a hand change from the app
+itself, open a note in Obsidian from the Read panel, and the setup pages say more about what to do next. The installer
+is still not signed: Windows SmartScreen warns before it runs, as it did for 0.2.0, and
+[What Windows shows](docs/SETUP.md#what-windows-shows) gives the ways to let this one file through, after its
+fingerprint matches.
+
+### Added
+- **Delete…** in a note's Read panel. It asks first, naming the note. In a study library the note leaves your folder but
+  stays in the library's history: the line that says it was deleted has **Bring it back**, and pasting or sharing its
+  link again offers **Bring back my note** beside **File it anyway** (while the video is still online). A note you
+  had edited by hand is saved to the history first, so it comes back with your edits. When no saved copy can be found,
+  the reply says so and offers **File it anyway**, which transcribes the video again.
+- In a plain folder, **Delete…** sends the note to the Windows Recycle Bin. When the Recycle Bin cannot take it (it is
+  off for that drive, or too small), nothing is deleted and the app says why; the app never asks Windows to delete a note
+  for good, and if Windows does delete one for good anyway (for example after you answer Yes to Windows' own warning),
+  the reply says so.
+- Notes changed by hand are finished with buttons in the app. A note deleted in Obsidian or File Explorer shows
+  "Deleted in your folder" with **Finish deleting** and **Bring it back**; a note you edited shows **Save my edit**; a
+  renamed or added note shows **Save the new name** or **Save it**. Each notice names the notes it will act on (up to
+  five), and nothing is saved until you press its button.
+- **Open in Obsidian** in the Read panel. On the board, a row's **Open note** now opens in Obsidian when Obsidian knows
+  your folder, and in Windows' own app for `.md` files when it does not or when Obsidian is not installed. (The Filed
+  today header already had **Open in Obsidian**.)
+- **Copy folder** in the Read panel: when Obsidian does not have your folder as a vault yet, **Open in Obsidian** there
+  says what to do and **Copy folder** puts the folder on the clipboard, as the board's reply already did.
+- When `deleted.json` cannot be read, its notice offers **Show in folder** and **Bring back the last saved copy**, which
+  restores the file from the library's history.
+- Each release is now also checked on the clean test machine from the newest published release (a pre-release counts):
+  it is installed, upgraded to the new build, stepped back to, and uninstalled, keeping the made-up settings, line and
+  key.
+
+### Changed
+- The phone page tells you what to do first: until a laptop key is saved it says to make a private, empty inbox
+  repository on GitHub and then a key that can read it, with a **How to make these** link to the phone guide. Once a
+  key is saved its box shows "Saved. Paste a new key only to replace it." instead of asking for one. The page counts
+  five steps; seeing the first share arrive is an optional sixth. It says "Phone setup is done" once the inbox name and
+  laptop key are saved too, and says what is missing when the steps are ticked without them.
+- The phone guide spells out making the inbox and the laptop key, the HTTP Shortcuts lock, the share switch that puts
+  Send to Transcript Shelf in the Share menu, and the app's name on Google Play.
+- First setup's folder step says "Waiting for the yt-dlp download to finish, then preparing the folder…" while it waits
+  for that download, and a button that cannot be pressed now looks disabled.
+- A reply that is longer than one line wraps onto up to four lines instead of being cut off at the first.
+- The download page reads properly on a phone.
+- The guides say that deleting a note happens in the app, and that uninstalling never deletes your transcripts.
+- The way back in `docs/UPKEEP.md` counts a pre-release as an older release to go back to, and skips a withdrawn one (a
+  release whose notes have a line starting with the word Withdrawn).
+
+### Fixed
+- Read says a note is gone ("This note isn't in the folder any more.") when it was deleted or moved, instead of saying
+  it does not match the transcript rules, and its warning box is wide enough to read.
+- Rare symbols in titles (such as the Cham sign some X posts use as decoration) are drawn instead of an empty box, and
+  shortening a long title never cuts an emoji in half. This is for Windows 11; on Windows 10 (untested) such a symbol
+  may still show as a box.
+- A note renamed in Obsidian before it was deleted is still recognised by its own front matter, never by its file name,
+  so it can be brought back from the library's history.
+- Programs the app starts by name (such as `git`) are started only from their full path in a folder of your `PATH`,
+  never from the folder you happen to be in.
+- The backup's repository is checked to be private again for each push: a "private" answer is used for one push, and
+  only within a few minutes of its check, where before it was kept until the app was closed.
+- Programs the app starts no longer get `SSLKEYLOGFILE`, which would make them write their TLS session secrets to a file.
+
 ## [0.2.0] - Unreleased
 
 The first public release, an early preview. The installer is not signed yet: Windows SmartScreen warns before it runs,

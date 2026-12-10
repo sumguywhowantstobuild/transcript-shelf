@@ -591,16 +591,99 @@ def test_the_0_2_0_entry_stays_unreleased_and_says_what_is_unsigned():
 
 
 def test_the_prd_names_this_release_and_what_comes_later():
-    """The PRD's releases: 0.2.0 is the public preview (an unsigned installer from GitHub's releases and the download page);
-    a signed installer and a winget listing come later, and the page claims neither until they are true."""
+    """The PRD's releases: the public preview is an unsigned installer from GitHub's releases and the download page, and the
+    section names the first one (0.2.0); a signed installer and a winget listing come later, and the page claims neither until
+    they are true. (Which release is this one, and that it stays a pre-release, is ``test_the_prd_names_0_3_0_as_this_release_and_a_pre_release``.)"""
     text = (ROOT / "docs" / "PRD.md").read_text(encoding="utf-8")
     start = text.index("\n## Releases\n")
     following = re.search(r"\n## ", text[start + 1:])
     section = re.sub(r"\s+", " ", text[start:start + 1 + following.start()] if following else text[start:])
     now, _, later = section.partition("Later")
     assert later, "the section names what comes later"
-    assert "0.2.0" in now and "public preview" in now and "unsigned" in now and "download page" in now
+    bullets = [bullet for bullet in now.split(" - **") if "public preview" in bullet]
+    assert "0.2.0" in now and len(bullets) == 1, bullets  # one bullet is the public preview (not two bullets sharing the words)
+    assert "unsigned" in bullets[0] and "download page" in bullets[0] and "GitHub" in bullets[0]
     assert "signed" in later and "SignPath" in later and "winget" in later
+
+
+# ---- the 0.3.0 release documents --------------------------------------------------------------------------------------
+
+def test_the_newest_changelog_entry_is_the_apps_version_and_stays_unreleased():
+    """The changelog's first entry is the version ``_version.py`` holds (0.3.0), above 0.2.0 and 0.1.0, and stays "Unreleased"
+    until the release is promoted, when its date is written in the same place (so either is accepted, and nothing else). It
+    has entries, says what a person can now do in plain words (never "ask Claude"), and names the delete and the Obsidian
+    buttons as the app labels them."""
+    from transcript_shelf import _version
+
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    headings = re.findall(r"^## \[([^\]]+)\]", text, re.MULTILINE)
+    assert headings[:3] == ["0.3.0", "0.2.0", "0.1.0"] and headings[0] == _version.__version__
+    section = changelog_section("0.3.0")
+    flat = re.sub(r"\s+", " ", section)
+    heading = re.compile(r"\n## \[0\.3\.0\] - (?:Unreleased|20\d\d-[01]\d-[0-3]\d)\n")
+    assert heading.match(section)
+    assert heading.match("\n## [0.3.0] - 2026-12-20\n") and not heading.match("\n## [0.3.0] - soon\n")
+    entries = re.findall(r"^- ", section, re.MULTILINE)
+    assert len(entries) >= 8, f"{len(entries)} entries"
+    assert re.findall(r"^### (\w+)", section, re.MULTILINE) == ["Added", "Changed", "Fixed"]
+    for piece in ("Delete", "Finish deleting", "Save my edit", "Bring it back", "Recycle Bin", "Open in Obsidian",
+                  "SSLKEYLOGFILE", "download page"):
+        assert piece in flat, piece
+    assert "ask claude" not in flat.lower() and "claude session" not in flat.lower()
+    assert not re.search(r"\b(?:TODO|TBD|XXX)\b", section)
+
+
+def test_the_guides_say_nothing_that_was_only_true_while_0_2_0_was_the_only_release():
+    """TESTING and UPKEEP were written when 0.2.0 was the only release. Each sentence that leaned on that now says what holds for
+    any release: the release workflow's first live run was v0.2.0 (it has run since), a pre-release has nothing newer to find
+    until a newer full release is out, and only the first release has no older one to go back to."""
+    testing = re.sub(r"\s+", " ", (ROOT / "docs" / "TESTING.md").read_text(encoding="utf-8"))
+    upkeep = re.sub(r"\s+", " ", (ROOT / "docs" / "UPKEEP.md").read_text(encoding="utf-8"))
+    for stale in ("its first live run is the first release", "the first release has nothing newer to find from its own install"):
+        assert stale not in testing, stale
+    assert "The first public release, 0.2.0, has no older release to go back to." not in upkeep
+    assert "its first live run was the release of v0.2.0" in testing
+    assert "leaves out pre-releases, so an install of a pre-release has nothing newer to find until a newer full release is out" in testing
+    assert "Only the first public release, 0.2.0, has no older release to go back to." in upkeep
+    # The check can fail: on the sentences as they were.
+    assert "its first live run is the first release" in "and its first live run is the first release."
+
+
+def test_the_0_3_0_entry_says_what_the_code_does_about_obsidian_copy_folder_and_the_backup_check():
+    """Three lines of the 0.3.0 entry were wrong or missing when the review read them against the code: the Filed today header had
+    Open in Obsidian already (what is new on the board is the row's Open note, and in Read the button), Read's Copy folder was not
+    listed. The backup check's promise says "a few minutes", not the code's two: the two minutes run from the end of the check (after
+    GitHub's answer and up to a minute of ls-remote) to the gate's read, and the push can follow the read by up to a minute more, so
+    the review of 2026-12-09 measured about four at worst (SECURITY and UPKEEP say the same)."""
+    from transcript_shelf import commit
+
+    assert commit.PRIVATE_ANSWER_SECONDS == 120  # if this grows, "a few minutes" below needs looking at again
+    flat = re.sub(r"\s+", " ", changelog_section("0.3.0"))
+    assert "**Open in Obsidian** in the Read panel. On the board, a row's **Open note** now opens in Obsidian" in flat
+    assert "**Open in Obsidian** in the Read panel and on the board" not in flat
+    assert "**Copy folder** in the Read panel" in flat
+    for name, text in (("CHANGELOG", flat), ("SECURITY", (ROOT / "SECURITY.md").read_text(encoding="utf-8")),
+                       ("UPKEEP", (ROOT / "docs" / "UPKEEP.md").read_text(encoding="utf-8"))):
+        text = re.sub(r"\s+", " ", text)
+        assert "used for one push" in text and "few minutes" in text, name
+        assert "two minutes" not in text, name
+    # The check can fail on the words it replaced.
+    assert "two minutes" in "only if it is at most two minutes old"
+
+
+def test_the_prd_names_0_3_0_as_this_release_and_a_pre_release():
+    """The PRD's releases: 0.3.0 is this release and stays a pre-release (a public preview, not promoted); 0.2.0 is
+    the earlier preview, in the past tense and no longer "this release"."""
+    text = (ROOT / "docs" / "PRD.md").read_text(encoding="utf-8")
+    start = text.index("\n## Releases\n")
+    following = re.search(r"\n## ", text[start + 1:])
+    section = text[start:start + 1 + following.start()] if following else text[start:]
+    items = [re.sub(r"\s+", " ", item) for item in re.split(r"\n(?=- )", section) if item.startswith("- ")]
+    this = [item for item in items if "(this release)" in item]
+    assert len(this) == 1 and this[0].startswith("- **0.3.0") and "pre-release" in this[0] and "public preview" in this[0]
+    earlier = [item for item in items if item.startswith("- **0.2.0")]
+    assert len(earlier) == 1 and "this release" not in earlier[0] and "earlier" in earlier[0]
+    assert "preview" in earlier[0] and "unsigned" in earlier[0]
 
 
 def test_the_live_press_of_the_download_button_is_one_this_release_can_run():

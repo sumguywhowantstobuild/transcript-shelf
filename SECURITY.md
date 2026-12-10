@@ -19,7 +19,9 @@ then report again if the problem is still there.
   yt-dlp, the speech engine, subtitle copies and the folders of runs in progress.
 - **Your transcripts**, in the folder you pick in first setup. The app never deletes the folder itself. It deletes a
   single note only when you click **Delete…** and confirm, and then only into the library's history (a study library,
-  where **Bring it back** restores it) or the Windows Recycle Bin (a plain folder), never for good.
+  where **Bring it back** restores it) or the Windows Recycle Bin (a plain folder). When the Recycle Bin can't take a
+  note, the app refuses rather than delete it for good. If Windows deletes one for good anyway (for example after a Yes
+  to Windows' own warning that it will delete the file permanently), the app says the note was deleted for good.
 - **The phone key**, if you use the phone route: the laptop's key is kept only in Windows Credential Manager, under
   `transcript-shelf/inbox-key`, never in a file. The phone's key lives in the HTTP Shortcuts app on your phone.
 - **The speech engine**, in its own folder inside the working folder.
@@ -39,7 +41,8 @@ a study library, which pushes them to your own private repository.
   values.
 - **GitHub, for the phone route**: the laptop collects links from your own private inbox repository with your own key.
 - **GitHub, for a backup**: only if you keep a study library and choose a backup, the app pushes it to your own
-  repository, and asks GitHub again for each push whether that repository is private, a few minutes before it at most.
+  repository, and asks GitHub again for each push whether that repository is private (an answer is used for one push,
+  and only within a few minutes of the check).
 - **GitHub, for the update check**: only when you press **Check for a new version**, the app asks GitHub for the newest
   release. It sends no key and no personal data.
 

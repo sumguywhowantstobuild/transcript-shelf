@@ -20,7 +20,9 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 from functools import cache
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
@@ -38,6 +40,9 @@ AXE_SHA256 = "29348999450cdf2849a8e70b7912fc2da85a849da39c0d0d5394f51d4a9ed95c" 
 
 REPOSITORY = "sumguywhowantstobuild/transcript-shelf"
 REPO_URL = f"https://github.com/{REPOSITORY}"
+SITE_URL = "https://transcript-shelf.arielmaningas.com"  # the site's own address: what each page names as its canonical one
+SITEMAP_TEXT = ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                + "".join(f"  <url><loc>{SITE_URL}/{page}</loc></url>\n" for page in ("", "download/", "guide/")) + "</urlset>\n")
 TAG, VERSION = "v0.2.0", "0.2.0"
 NAME = f"TranscriptShelf-Setup-{VERSION}.exe"
 SOURCE = "a" * 40
@@ -373,9 +378,14 @@ def reaches_elsewhere(html: str) -> list[str]:
             found.append(f"<{tag}>")
         if tag == "meta" and "http-equiv" in attrs:
             found.append("<meta http-equiv>")
-        if tag == "link" and attrs.get("rel", "").lower() not in ("stylesheet", "icon"):
+        canonical = tag == "link" and attrs.get("rel", "").lower() == "canonical"
+        if canonical and attrs.get("href") not in (f"{SITE_URL}/", f"{SITE_URL}/download/", f"{SITE_URL}/guide/"):
+            found.append(f"<link rel=canonical href={attrs.get('href')!r}>")  # only the site's own three pages, named in full
+        if tag == "link" and attrs.get("rel", "").lower() not in ("stylesheet", "icon", "canonical"):
             found.append(f"<link rel={attrs.get('rel')!r}>")
         for name, value in attrs.items():
+            if canonical and name == "href":
+                continue  # checked above: a link a search engine reads, never a load
             if name.startswith("on"):
                 found.append(f"{name}= on <{tag}>")
             if name == "style":
@@ -578,6 +588,8 @@ def test_the_build_refuses_a_site_that_runs_or_loads_anything_from_elsewhere(wor
         "a protocol-relative image": ("index.html", "</main>", '<img src="//example.invalid/a.png" alt=""></main>'),
         "an outside srcset": ("index.html", "</main>", '<img src="/shots/read-dark.png" srcset="https://example.invalid/a.png 2x" alt=""></main>'),
         "an outside stylesheet": ("index.html", "</head>", '<link rel="stylesheet" href="https://example.invalid/a.css"></head>'),
+        "a canonical link to another site": ("index.html", "</head>", '<link rel="canonical" href="https://example.invalid/"></head>'),
+        "a canonical link to a page the site does not have": ("index.html", "</head>", f'<link rel="canonical" href="{SITE_URL}/nowhere/"></head>'),
         "a preload": ("index.html", "</head>", '<link rel="preload" href="/fonts/IBMPlexSans-Regular.ttf" as="font"></head>'),
         "a preconnect": ("index.html", "</head>", '<link rel="preconnect" href="https://example.invalid"></head>'),
         "an inline style element": ("index.html", "</head>", '<style>body{color:red}</style></head>'),
@@ -591,6 +603,20 @@ def test_the_build_refuses_a_site_that_runs_or_loads_anything_from_elsewhere(wor
         "a data: url()": ("styles.css", "/* ---------- Base", 'a { background: url("data:image/png;base64,AAAA"); }\n/* ---------- Base'),
         "a script file in the site": ("app.js", None, "alert(1)"),
         "a file of a kind the site does not hold": ("page.php", None, "<?php ?>"),
+        # XML is an active kind of file (a stylesheet instruction, an XHTML script element), so the build publishes one XML file
+        # only, the sitemap at the site's root, and reads it: nothing but urlset, url and loc, each loc one of the three pages.
+        "an XML file at the root": ("feed.xml", None, "<rss/>"),
+        "an XML file in a folder": ("guide/x.xml", None, "<a/>"),
+        "a sitemap in a folder": ("guide/sitemap.xml", None, SITEMAP_TEXT),
+        "a sitemap with a lastmod": ("sitemap.xml", "</url>", "<lastmod>2026-12-09</lastmod></url>"),
+        "a sitemap with a stylesheet instruction": ("sitemap.xml", "<urlset", '<?xml-stylesheet type="text/xsl" href="/x.xsl"?>\n<urlset'),
+        "a sitemap with an XHTML script element": ("sitemap.xml", "</urlset>", '<x:script xmlns:x="http://www.w3.org/1999/xhtml"/></urlset>'),
+        "a sitemap with a type declaration": ("sitemap.xml", "<urlset", '<!DOCTYPE urlset [<!ENTITY a "b">]>\n<urlset'),
+        "a sitemap with an attribute on a url": ("sitemap.xml", "<url>", '<url id="1">'),
+        "a sitemap that lists another site": ("sitemap.xml", f"{SITE_URL}/guide/", "https://example.invalid/guide/"),
+        "a sitemap that is not XML": ("sitemap.xml", "</urlset>", ""),
+        "a sitemap with a page listed twice": ("sitemap.xml", f"<url><loc>{SITE_URL}/</loc></url>", f"<url><loc>{SITE_URL}/</loc></url><url><loc>{SITE_URL}/</loc></url>"),
+        "a sitemap with nothing listed": ("sitemap.xml", None, '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"/>'),
     }
     for label, (name, marker, replacement) in planted.items():
         w = world()
@@ -602,7 +628,7 @@ def test_the_build_refuses_a_site_that_runs_or_loads_anything_from_elsewhere(wor
             assert marker in text, (label, marker)
             target.write_text(text.replace(marker, replacement, 1), encoding="utf-8", newline="\n")
         w.refused("site")
-    assert len(planted) == 21
+    assert len(planted) == 35
     # Unplanted, the same copy builds, so each refusal above is about its one fault.
     assert world().build()["tag"] == TAG
 
@@ -700,8 +726,8 @@ def test_the_site_holds_only_the_files_the_pages_need():
     assert names == sorted([
         "404.html", "_headers", "download/index.html", "favicon.svg", "fonts/IBMPlexMono-Medium.ttf", "fonts/IBMPlexMono-Regular.ttf",
         "fonts/IBMPlexSans-Medium.ttf", "fonts/IBMPlexSans-Regular.ttf", "fonts/OFL.txt", "guide/index.html", "index.html",
-        "package-lock.json", "package.json", "release.json", "shots/board-dark.png", "shots/board-light.png", "shots/read-dark.png", "shots/read-light.png",
-        "shots/setup-dark.png", "styles.css"]), names
+        "package-lock.json", "package.json", "release.json", "robots.txt", "shots/board-dark.png", "shots/board-light.png", "shots/read-dark.png",
+        "shots/read-light.png", "shots/setup-dark.png", "sitemap.xml", "styles.css"]), names
     fonts = ROOT / "src" / "transcript_shelf" / "fonts"
     for font in (SITE / "fonts").iterdir():
         assert font.read_bytes() == (fonts / font.name).read_bytes(), f"{font.name} is not the app's own file"
@@ -727,8 +753,11 @@ def test_site_loads_nothing_from_elsewhere_in_the_files(state, soon_site, releas
                             ('<img src="//example.invalid/a.png">', "src="), ('<img srcset="https://example.invalid/a.png 2x">', "srcset="),
                             ('<link rel="preload" href="/x">', "preload"), ('<a onclick="x()">', "onclick"),
                             ('<link rel="stylesheet" href="https://example.invalid/a.css">', "href="),
-                            ('<a href="javascript:x()">', "javascript:"), ('<p style="color:red">', "style=")]:
+                            ('<a href="javascript:x()">', "javascript:"), ('<p style="color:red">', "style="),
+                            ('<link rel="canonical" href="https://example.invalid/">', "canonical"),
+                            (f'<link rel="canonical" href="{SITE_URL}/other/">', "canonical")]:
         assert expect in " ".join(reaches_elsewhere(f"<html><body>{planted}</body></html>")), planted
+    assert reaches_elsewhere(f'<html><head><link rel="canonical" href="{SITE_URL}/guide/"></head></html>') == []  # the site's own page is not a fault
     for planted in ('@import "x.css";', "a{background:url(https://example.invalid/x.png)}", "a{background:url(//example.invalid/x)}"):
         assert css_reaches_elsewhere(planted), planted
     assert reaches_elsewhere('<html><body><a href="https://github.com/x">y</a><img src="/shots/a.png"></body></html>') == []
@@ -955,7 +984,7 @@ def test_every_link_resolves(state, soon_site, released_site):
     ids: dict[Path, set[str]] = {}
     for path in out.rglob("*.html"):
         ids[path] = {a["id"] for t, a in tags_of(path.read_text(encoding="utf-8")) if "id" in a}
-    internal = outside = fragments = repo_files = repo_fragments = 0
+    internal = outside = fragments = repo_files = repo_fragments = canonicals = 0
     for path in sorted(ids):
         rel = path.relative_to(out).as_posix()
         for tag, attrs in tags_of(path.read_text(encoding="utf-8")):
@@ -966,6 +995,11 @@ def test_every_link_resolves(state, soon_site, released_site):
                 for piece in [p.strip().split(" ")[0] for p in value.split(",")] if name == "srcset" else [value.strip()]:
                     assert piece and piece != "#", f"{rel}: an empty link in <{tag} {name}>"
                     if re.match(r"https://", piece):
+                        if tag == "link" and attrs.get("rel") == "canonical":
+                            # The page's own address, in full (never another page's, never another site's).
+                            assert piece == f"{SITE_URL}/{rel.removesuffix('index.html')}", f"{rel}: canonical is {piece}"
+                            canonicals += 1
+                            continue
                         assert tag == "a", f"{rel}: <{tag} {name}> reaches another site: {piece}"
                         assert any(re.fullmatch(pattern, piece) for pattern in ALLOWED_OUTSIDE), f"{rel}: {piece} is not an allowed address"
                         outside += 1
@@ -985,6 +1019,7 @@ def test_every_link_resolves(state, soon_site, released_site):
                         assert fragment in ids[target], f"{rel}: {piece} names no element #{fragment}"
                         fragments += 1
     assert internal >= 40 and outside >= 25 and fragments >= 5, (internal, outside, fragments)  # (50, 32 and 7 when written)
+    assert canonicals == 3, canonicals  # the home, download and guide pages each name their own address; the 404 page names none
     # Links into the repository's own files land on a file that exists and on a heading that exists in it (a renamed heading in
     # SETUP.md would otherwise drop a reader at the top of the guide).
     assert repo_files >= 8 and repo_fragments >= 1, (repo_files, repo_fragments)
@@ -1116,7 +1151,7 @@ def test_the_stylesheet_follows_the_system_theme_and_motion_setting_with_no_scri
 # =============================================================================================================================
 
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml",
-         ".ttf": "font/ttf", ".txt": "text/plain; charset=utf-8", "": "text/plain; charset=utf-8"}
+         ".ttf": "font/ttf", ".txt": "text/plain; charset=utf-8", ".xml": "application/xml", "": "text/plain; charset=utf-8"}
 
 
 class SiteServer:
@@ -1409,7 +1444,9 @@ def test_no_sideways_scroll_tap_targets_and_visible_focus(state, browser, served
 
 # ---- The page on a phone: nothing squeezed into a sliver, nothing drawn on top of a text ------------------------------------
 
-PHONE_SIZES = [(360, 740), (390, 844), (412, 915)]  # the three widths phones commonly have, with a usual height each
+# The three widths phones commonly have, with a usual height each, and 320 (a small phone, and what 400% zoom of a 1280 px
+# window leaves: WCAG's reflow rule is held to it).
+PHONE_SIZES = [(320, 568), (360, 740), (390, 844), (412, 915)]
 
 # Run in the page. For every visible element that holds text of its own: a text of 25 characters or more must not sit in a
 # box narrower than 120 px (a sentence squeezed into a column of one word per line), and the element the browser draws at
@@ -1482,7 +1519,7 @@ def test_nothing_is_squeezed_or_covered_at_phone_size(state, browser, served, ca
             problems += [f"{key} at {width}: {p}" for p in phone_problems(found)]
     with capsys.disabled():
         print("\n" + "\n".join(f"phone check {state:8} {key:10} {width}: measured {n} texts" for (key, width), n in counts.items()))
-    assert len(counts) == 12 and all(n > 5 for n in counts.values()), counts  # it looked at something on every page
+    assert len(counts) == len(URLS) * len(PHONE_SIZES) == 16 and all(n > 5 for n in counts.values()), counts  # it looked at something on every page
     assert problems == [], "\n".join(problems)
 
 
@@ -1565,7 +1602,7 @@ def test_no_text_touches_a_button_or_link_at_phone_size(state, browser, served):
             assert found["controls"] >= 2 and found["lines"] > 5, (key, width, found)  # it looked at something
             looked += 1
             problems += [f"{key} at {width}: {p}" for p in found["touching"]]
-    assert looked == 12
+    assert looked == len(URLS) * len(PHONE_SIZES) == 16
     assert problems == [], "\n".join(problems)
 
 
@@ -1645,7 +1682,7 @@ def test_the_download_pages_fingerprint_button_and_warning_are_uncovered_at_phon
         problems = browser.execute(VISIBLE_AND_UNCOVERED, DOWNLOAD_MUST_SEE)
         assert problems == [], (state, width, problems)
         looked += len(DOWNLOAD_MUST_SEE)
-    assert looked == 3 * len(DOWNLOAD_MUST_SEE)
+    assert looked == len(PHONE_SIZES) * len(DOWNLOAD_MUST_SEE)
     # The check can fail: a selector that is not on the page, and a box laid over the button, are both reported.
     load(browser, server, "download", 390, 844, "light")
     assert browser.execute(VISIBLE_AND_UNCOVERED, {"the nothing": ".no-such-part"}) == [["the nothing", "is not on the page"]]
@@ -1664,3 +1701,330 @@ def test_motion_stops_when_the_person_asks_for_less(browser, served):
     still = browser.execute("return Array.from(document.querySelectorAll('.wire-pulse, .tap')).map(function (e) { return [getComputedStyle(e).animationName, getComputedStyle(e).display]; })")
     assert still and all(name == "none" for name, display in still), still
     assert browser.execute("return getComputedStyle(document.documentElement).scrollBehavior") == "auto"
+
+
+# =============================================================================================================================
+# The launch check's fixes (plan 4, Task 11 Step 1a: launch-check-2026-12-09.md): what a search engine and a slow phone see.
+# =============================================================================================================================
+
+PUBLIC_PAGES = {"index.html": f"{SITE_URL}/", "download/index.html": f"{SITE_URL}/download/", "guide/index.html": f"{SITE_URL}/guide/"}
+SITEMAP_NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
+
+
+def canonical_links(page: str) -> list[str]:
+    """The addresses a page's canonical links name (``rel`` read as a list of words, in any case)."""
+    return [a.get("href") for t, a in tags_of(page) if t == "link" and "canonical" in a.get("rel", "").lower().split()]
+
+
+def test_each_public_page_names_its_own_address_as_canonical_and_the_404_page_none(soon_site, released_site):
+    """Cloudflare keeps ``transcript-shelf-site.pages.dev`` live with the same pages; a canonical link names the real address so
+    the second copy is not taken for the site. One link per page, in full, its own page's address; the source and both builds."""
+    found = 0
+    for root in (SITE, soon_site, released_site):
+        for rel, address in PUBLIC_PAGES.items():
+            assert canonical_links((root / rel).read_text(encoding="utf-8")) == [address], (root, rel)
+            found += 1
+        assert canonical_links((root / "404.html").read_text(encoding="utf-8")) == []  # served at any address: it cannot name one
+    assert found == 9
+    # The check can fail: a page with none, with a second one, with another page's address, and a differently spelled rel.
+    assert canonical_links("<head></head>") == []
+    assert canonical_links(f'<link rel="canonical" href="{SITE_URL}/"><link rel="canonical" href="{SITE_URL}/x/">') == [f"{SITE_URL}/", f"{SITE_URL}/x/"]
+    assert canonical_links(f'<LINK REL="Canonical" href="{SITE_URL}/">') == [f"{SITE_URL}/"]
+
+
+def robots_fields(text: str) -> list[tuple[str, str]]:
+    """The fields of a robots.txt in order, comments and blank lines left out, each field name in lower case."""
+    fields = []
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            name, _, value = line.partition(":")
+            fields.append((name.strip().lower(), value.strip()))
+    return fields
+
+
+def test_robots_txt_allows_everything_and_names_the_sitemap_in_full(soon_site, released_site):
+    """Cloudflare answers /robots.txt itself (comments only, no sitemap line) when the site has none. The site's own file allows
+    everything and names the sitemap by its full address, and nothing else: no ``Disallow``, no other agent."""
+    wanted = [("user-agent", "*"), ("allow", "/"), ("sitemap", f"{SITE_URL}/sitemap.xml")]
+    seen = 0
+    for root in (SITE, soon_site, released_site):
+        text = (root / "robots.txt").read_text(encoding="utf-8")  # (a checkout may end its lines either way: the fields are what count)
+        assert robots_fields(text) == wanted, root
+        seen += 1
+    assert seen == 3
+    # The check can fail: a file that blocks the site, one with no sitemap line and one with a relative sitemap line are each different.
+    assert robots_fields("User-agent: *\nDisallow: /\nSitemap: " + f"{SITE_URL}/sitemap.xml") != wanted
+    assert robots_fields("User-agent: *\nAllow: /\n") != wanted
+    assert robots_fields("User-agent: *\nAllow: /\nSitemap: /sitemap.xml\n") != wanted
+    assert robots_fields("# only comments\n") == []
+
+
+def sitemap_addresses(text: str) -> list[str]:
+    """The addresses a sitemap lists, read as XML in the sitemap namespace (any prefix). A ``lastmod`` or any other child of a
+    ``url`` is refused: the file names the pages and nothing else."""
+    root = ET.fromstring(text)
+    assert root.tag == f"{{{SITEMAP_NS}}}urlset", root.tag
+    addresses = []
+    for url in root:
+        assert url.tag == f"{{{SITEMAP_NS}}}url", url.tag
+        assert [child.tag for child in url] == [f"{{{SITEMAP_NS}}}loc"], [child.tag for child in url]
+        addresses.append(url[0].text.strip())
+    return addresses
+
+
+def test_the_sitemap_lists_the_three_pages_and_agrees_with_their_canonical_links(soon_site, released_site):
+    seen = 0
+    for root in (SITE, soon_site, released_site):
+        listed = sitemap_addresses((root / "sitemap.xml").read_text(encoding="utf-8"))
+        canonical = [canonical_links((root / rel).read_text(encoding="utf-8"))[0] for rel in PUBLIC_PAGES]
+        assert listed == canonical == list(PUBLIC_PAGES.values()), root  # the same three, none twice, in the pages' order
+        seen += 1
+    assert seen == 3
+    # The check can fail: a missing page, another site's address, a hand-written lastmod and a plain list are each refused or differ.
+    one = '<urlset xmlns="%s"><url><loc>%s/</loc></url></urlset>' % (SITEMAP_NS, SITE_URL)
+    assert sitemap_addresses(one) != list(PUBLIC_PAGES.values())
+    assert sitemap_addresses(one.replace(SITE_URL, "https://example.invalid")) != [f"{SITE_URL}/"]
+    with pytest.raises(AssertionError):
+        sitemap_addresses(one.replace("</url>", "<lastmod>2026-12-09</lastmod></url>"))
+    with pytest.raises(AssertionError):
+        sitemap_addresses(f"<urlset><url><loc>{SITE_URL}/</loc></url></urlset>")  # not in the sitemap namespace
+    prefixed = f'<s:urlset xmlns:s="{SITEMAP_NS}"><s:url><s:loc>{SITE_URL}/</s:loc></s:url></s:urlset>'
+    assert sitemap_addresses(prefixed) == [f"{SITE_URL}/"]  # read by meaning, not by one writer's prefix
+
+
+def page_title(page: str) -> str:
+    found = re.findall(r"<title>(.*?)</title>", page, re.DOTALL)
+    assert len(found) == 1
+    return unescape(found[0]).strip()
+
+
+def descriptions_of(page: str) -> list[str]:
+    return [a.get("content", "") for t, a in tags_of(page) if t == "meta" and a.get("name", "").lower() == "description"]
+
+
+def description_problems(text: str) -> list[str]:
+    """A description is 120 to 160 characters and ends as a whole sentence (a full stop, never a cut-off or an ellipsis)."""
+    problems = []
+    if not 120 <= len(text) <= 160:
+        problems.append(f"{len(text)} characters, not 120 to 160")
+    if not text.endswith(".") or text.endswith("...") or text.endswith("…"):
+        problems.append("does not end as a whole sentence")
+    return problems
+
+
+def test_titles_and_descriptions_keep_to_their_lengths_and_the_home_page_keeps_its_caveat(soon_site, released_site):
+    checked = 0
+    for root in (SITE, soon_site, released_site):
+        for rel in PUBLIC_PAGES:
+            page = (root / rel).read_text(encoding="utf-8")
+            assert 10 <= len(page_title(page)) <= 60, (rel, len(page_title(page)), page_title(page))
+            found = descriptions_of(page)
+            assert len(found) == 1 and description_problems(found[0]) == [], (root, rel, found, [description_problems(d) for d in found])
+            checked += 1
+        home = descriptions_of((root / "index.html").read_text(encoding="utf-8"))[0]
+        assert "early preview" in home.lower(), home  # a shortened description still says what this is
+    assert checked == 9
+    assert 10 <= len(page_title((SITE / "404.html").read_text(encoding="utf-8"))) <= 60
+    # The check can fail: the lengths the launch check found (183 and 85), a text cut off mid-sentence and one ending in an ellipsis.
+    assert description_problems("x" * 183 + ".") and description_problems("x" * 84 + ".")
+    assert description_problems("A" * 140 + " and then") and description_problems("A" * 140 + "...")
+    assert description_problems("A" * 120 + ".") == [] and description_problems("A" * 159 + ".") == []
+    assert description_problems("A" * 160 + ".") != []
+
+
+def test_the_404_page_asks_search_engines_not_to_index_it_and_no_other_page_does(soon_site, released_site):
+    """Cloudflare shows the 404 page at ``/404`` with status 200 too (``/404.html`` redirects there), so it must not be indexed."""
+    def robots_of(page: str) -> list[str]:
+        return [a.get("content", "").lower().replace(" ", "") for t, a in tags_of(page) if t == "meta" and a.get("name", "").lower() == "robots"]
+
+    seen = 0
+    for root in (SITE, soon_site, released_site):
+        assert robots_of((root / "404.html").read_text(encoding="utf-8")) == ["noindex"], root
+        for rel in PUBLIC_PAGES:
+            assert robots_of((root / rel).read_text(encoding="utf-8")) == [], (root, rel)  # the real pages stay indexable
+        seen += 1
+    assert seen == 3
+    assert robots_of("<head></head>") == [] and robots_of('<meta name="ROBOTS" content="NoIndex, nofollow">') == ["noindex,nofollow"]
+
+
+def loading_problems(page: str, hero: bool) -> list[str]:
+    """Every screenshot of a page: the top one (``hero``) loads at once with high priority; every other one waits until it is near
+    the screen. ``width`` and ``height`` stay on each."""
+    images = [a for t, a in tags_of(page) if t == "img"]
+    problems = []
+    for at, attrs in enumerate(images):
+        top = hero and at == 0
+        if attrs.get("loading", "").lower() != ("" if top else "lazy"):
+            problems.append(f"image {at + 1} has loading={attrs.get('loading')!r}")
+        if attrs.get("fetchpriority", "").lower() != ("high" if top else ""):
+            problems.append(f"image {at + 1} has fetchpriority={attrs.get('fetchpriority')!r}")
+        if not (attrs.get("width") and attrs.get("height")):
+            problems.append(f"image {at + 1} lost its width or height")
+    return problems
+
+
+def test_the_top_screenshot_loads_first_and_every_other_one_waits(soon_site, released_site):
+    counts = {}
+    for root in (SITE, soon_site, released_site):
+        for rel, hero in (("index.html", True), ("download/index.html", False), ("guide/index.html", False), ("404.html", False)):
+            page = (root / rel).read_text(encoding="utf-8")
+            assert loading_problems(page, hero) == [], (root, rel)
+            counts[rel] = len([1 for t, _ in tags_of(page) if t == "img"])
+    assert counts == {"index.html": 4, "download/index.html": 0, "guide/index.html": 3, "404.html": 0}, counts
+    # The check can fail: an image with no loading, a second one marked high, a lazy hero and a lost size are each found.
+    plain = '<img src="/a.png" width="1" height="1" alt="">'
+    assert loading_problems(plain, hero=False) and loading_problems(plain, hero=True)
+    assert loading_problems(plain.replace("<img", '<img fetchpriority="high" loading="lazy"'), hero=True)
+    assert loading_problems(plain.replace("<img", '<img loading="lazy" fetchpriority="high"'), hero=False)
+    assert loading_problems('<img loading="lazy" src="/a.png" alt="">', hero=False)
+    assert loading_problems('<img fetchpriority="high" src="/a.png" width="1" height="1" alt="">', hero=True) == []
+
+
+def test_every_inline_icon_names_its_own_size(soon_site):
+    """With no stylesheet an inline ``<svg>`` with no size fills the page (the launch check saw the logo draw 1249 px wide), so
+    each one carries the width and height the stylesheet gives it."""
+    sizes = {}
+    for rel in ("index.html", "download/index.html", "guide/index.html", "404.html"):
+        page = (soon_site / rel).read_text(encoding="utf-8")
+        sizes[rel] = [(a.get("width"), a.get("height")) for t, a in tags_of(page) if t == "svg"]
+    assert {rel: len(found) for rel, found in sizes.items()} == {"index.html": 6, "download/index.html": 1, "guide/index.html": 1, "404.html": 1}
+    for rel, found in sizes.items():
+        for width, height in found:
+            assert width and height and re.fullmatch(r"[1-9][0-9]*", width) and re.fullmatch(r"[1-9][0-9]*", height), (rel, width, height)
+    # The check can fail: an icon with no size, and one with a size that is not a plain number.
+    assert [(a.get("width"), a.get("height")) for t, a in tags_of('<svg viewBox="0 0 24 24"></svg>') if t == "svg"] == [(None, None)]
+    assert not re.fullmatch(r"[1-9][0-9]*", "2em")
+
+
+ICON_PROBE = """
+var size = function (s) { var cs = getComputedStyle(s); return [parseFloat(cs.width), parseFloat(cs.height)]; };   // the layout size (a drawing the page scales is still the size it was given)
+var icons = Array.from(document.querySelectorAll('svg')).map(function (s) {
+  return {attr: [s.getAttribute('width'), s.getAttribute('height')], shown: size(s)};
+});
+Array.from(document.styleSheets).forEach(function (sheet) { sheet.disabled = true; });
+var bare = Array.from(document.querySelectorAll('svg')).map(size);
+return {icons: icons, bare: bare};
+"""
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_the_icons_are_drawn_at_the_size_they_name_with_the_stylesheet_and_without_it(state, browser, served):
+    server = served[state]
+    looked = 0
+    for key in URLS:
+        for width, height in SIZES + [(320, 568)]:
+            load(browser, server, key, width, height, "light")
+            found = browser.execute(ICON_PROBE)
+            for icon, bare in zip(found["icons"], found["bare"]):
+                named = [float(icon["attr"][0]), float(icon["attr"][1])]
+                assert icon["shown"] == named, (key, width, icon)  # the stylesheet gives each icon the size it names
+                assert bare == named, (key, width, "without its stylesheet", icon, bare)  # and without it the icon is no larger
+                looked += 1
+    assert looked == 3 * 9  # nine icons on the four pages, at three sizes (the 404 page's one is in each)
+
+
+def keyframe_properties(css: str) -> dict[str, set[str]]:
+    """Each ``@keyframes`` block's names of properties it sets (read by counting braces, so a nested block is one)."""
+    found = {}
+    for start in re.finditer(r"@keyframes\s+([\w-]+)\s*\{", css):
+        depth, at = 1, start.end()
+        while depth:
+            depth += {"{": 1, "}": -1}.get(css[at], 0)
+            at += 1
+        body = css[start.end():at - 1]
+        found[start[1]] = set(re.findall(r"([a-z-]+)\s*:", body))
+    return found
+
+
+def test_the_animations_change_only_transform_and_opacity():
+    """``left`` and ``top`` lay the page out again every frame; ``transform`` and ``opacity`` do not."""
+    found = keyframe_properties((SITE / "styles.css").read_text(encoding="utf-8"))
+    assert sorted(found) == ["tap", "travel-x", "travel-y"], sorted(found)
+    for name, properties in found.items():
+        assert properties and properties <= {"transform", "opacity"}, (name, properties)
+    assert keyframe_properties("@keyframes a { 0% { left: 0; opacity: 0; } 100% { left: 100%; } }") == {"a": {"left", "opacity"}}
+
+
+DOT_PROBE = """
+var out = [];
+Array.prototype.forEach.call(document.querySelectorAll('.wire'), function (wire) {
+  var pulse = wire.querySelector('.wire-pulse'), animation = pulse.getAnimations()[0];
+  var vertical = getComputedStyle(pulse).animationName === 'travel-y';
+  animation.pause();
+  var duration = animation.effect.getComputedTiming().duration;
+  var wr = wire.getBoundingClientRect();
+  var at = function (fraction) {
+    animation.currentTime = duration * fraction;
+    var r = pulse.getBoundingClientRect();
+    return vertical ? r.top - wr.top : r.left - wr.left;   // where the dot's centre is: the carrier's own start edge
+  };
+  out.push({name: wire.className, vertical: vertical, length: vertical ? wr.height : wr.width, start: at(0), middle: at(0.5), end: at(0.9999)});
+});
+return out;
+"""
+
+
+@pytest.mark.parametrize("width, height", [(1280, 800), (390, 844)])
+def test_the_dot_still_travels_the_whole_line_at_its_start_middle_and_end(width, height, browser, served):
+    """The dot moves by transform now. Its centre is where it was: at one end, half way (held there), and at the other end, on
+    the line across the page at desktop size and down it at phone size."""
+    load(browser, served["soon"], "index", width, height, "dark")
+    wires = browser.execute(DOT_PROBE)
+    assert len(wires) == 2 and all(w["length"] > 40 for w in wires), wires
+    assert {w["vertical"] for w in wires} == {width < 1100}, wires
+    for wire in wires:
+        length = wire["length"]
+        assert abs(wire["middle"] - length / 2) <= 1.5, wire
+        ends = sorted([wire["start"], wire["end"]])
+        assert abs(ends[0]) <= 1.5 and abs(ends[1] - length) <= 3, wire  # one end each (the paste line runs the other way)
+
+
+UNUSED_PROBE = """
+var extra = arguments[0] || [];
+var all = [];
+var walk = function (rules) {
+  Array.prototype.forEach.call(rules, function (rule) {
+    if (typeof rule.selectorText === 'string') {
+      var depth = 0, current = '';
+      for (var i = 0; i < rule.selectorText.length; i++) {
+        var c = rule.selectorText[i];
+        if (c === '(' || c === '[') depth++; else if (c === ')' || c === ']') depth--;
+        if (c === ',' && depth === 0) { all.push(current.trim()); current = ''; } else { current += c; }
+      }
+      all.push(current.trim());
+    } else if (rule.cssRules && !(rule instanceof CSSKeyframesRule) && !(rule instanceof CSSFontFaceRule)) { walk(rule.cssRules); }
+  });
+};
+Array.prototype.forEach.call(document.styleSheets, function (sheet) { walk(sheet.cssRules); });
+all = all.concat(extra);
+var strip = function (s) { return s.replace(/::?(?:before|after|hover|active|focus-visible|focus-within|focus|visited|selection|placeholder|first-line|first-letter)(?![\\w-])/g, ''); };
+var unmatched = [];
+all.forEach(function (selector) {
+  var s = strip(selector).trim();
+  if (!s || /[>+~ ]$/.test(s)) s += '*';
+  try { if (!document.querySelector(s)) unmatched.push(selector); } catch (e) { unmatched.push(selector + '  (not readable: ' + e.message + ')'); }
+});
+return {total: all.length, unmatched: unmatched};
+"""
+
+
+def test_every_selector_in_the_stylesheet_matches_something_on_some_page(browser, served):
+    """A selector no page uses is dead weight on every phone (the launch check found five). Each selector, with its state and its
+    ``::before``/``::after`` taken off, is looked for on each of the four pages, built both ways (with a release and coming soon:
+    the fingerprint's selectors are only in the first); one found on none is reported."""
+    unused, total, looked = None, 0, 0
+    for state in ("soon", "released"):
+        for key in URLS:
+            load(browser, served[state], key, 1280, 800, "dark")
+            found = browser.execute(UNUSED_PROBE, [])
+            total = found["total"]
+            unused = set(found["unmatched"]) if unused is None else unused & set(found["unmatched"])
+            looked += 1
+    assert looked == 8 and total > 150, (looked, total)  # it read the whole sheet, its media queries included
+    assert unused == set(), sorted(unused)
+    # The check can fire: a selector no page has, and one that is only a pseudo-element of nothing.
+    server = served["soon"]
+    load(browser, server, "index", 1280, 800, "dark")
+    planted = browser.execute(UNUSED_PROBE, [".no-such-class-anywhere", ".no-such-class-anywhere::after"])
+    assert [s for s in planted["unmatched"] if "no-such-class-anywhere" in s] == [".no-such-class-anywhere", ".no-such-class-anywhere::after"]

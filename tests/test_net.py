@@ -806,7 +806,7 @@ def test_version_check_other_answers_are_errors_with_fixed_words():
 def test_the_version_is_one_number_in_one_place():
     from transcript_shelf import _version
 
-    assert re.fullmatch(r"\d+\.\d+\.\d+", _version.__version__) and _version.__version__ == "0.2.0"
+    assert re.fullmatch(r"\d+\.\d+\.\d+", _version.__version__) and _version.__version__ == "0.3.0"
     text = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
     assert 'dynamic = ["version"]' in text and "transcript_shelf._version.__version__" in text
     assert not re.search(r'^version\s*=\s*"', text, re.MULTILINE)  # no second, typed-in number

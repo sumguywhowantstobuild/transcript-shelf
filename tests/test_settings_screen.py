@@ -1171,8 +1171,8 @@ def release(tag):
 
 
 @pytest.mark.parametrize("routes, words", [
-    (release("v0.3.0"), "A newer version is out: v0.3.0."),
-    (release("v0.2.0"), "You have the newest version."),
+    (release("v0.4.0"), "A newer version is out: v0.4.0."),
+    (release("v0.3.0"), "You have the newest version."),
     (release("v0.1.0"), "This version is newer than the newest release."),
     ({("GET", net.RELEASES_PATH): response(404, NOT_FOUND)}, "No releases published yet."),
     (release("nightly"), "The newest release has a name this version cannot read."),
@@ -1191,23 +1191,23 @@ def test_version_check_says_what_it_found(make, qtbot, routes, words):
 
 
 def test_the_download_page_button_shows_only_when_a_newer_version_is_out(make, qtbot):
-    github = FakeGitHub(release("v0.3.0"))
+    github = FakeGitHub(release("v0.4.0"))
     screen = make("", github=github)
     button = screen.versionDownload
     assert button.text() == "Open the download page" and not button.isVisible()  # nothing checked yet
     shown = []
     for routes, expected in [
-        (release("v0.3.0"), True),
-        (release("v0.2.0"), False),
-        (release("v0.3.0"), True),
+        (release("v0.4.0"), True),
+        (release("v0.3.0"), False),
+        (release("v0.4.0"), True),
         (release("v0.1.0"), False),
-        (release("v0.3.0"), True),
+        (release("v0.4.0"), True),
         ({("GET", net.RELEASES_PATH): response(404, NOT_FOUND)}, False),
-        (release("v0.3.0"), True),
+        (release("v0.4.0"), True),
         (release("nightly"), False),
-        (release("v0.3.0"), True),
+        (release("v0.4.0"), True),
         ({("GET", net.RELEASES_PATH): net.NetError("The connection to the server failed.")}, False),
-        (release("v0.3.0"), True),
+        (release("v0.4.0"), True),
         ({("GET", net.RELEASES_PATH): response(500)}, False),
     ]:
         github.routes = dict(routes)

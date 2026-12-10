@@ -34,7 +34,9 @@ Where things live:
   (`line.db`), yt-dlp, the speech engine, subtitle copies (`captions\`) and a folder for each run in progress.
 - Your transcripts: the folder you pick in first setup. Transcript Shelf never deletes the folder itself. It deletes a
   single note only when you click **Delete…** and confirm, into the library's history (a study library) or the Recycle
-  Bin (a plain folder), never for good.
+  Bin (a plain folder). When the Recycle Bin can't take a note, nothing is deleted. If Windows deletes one for good
+  anyway (for example after a Yes to Windows' own warning that it will delete the file permanently), Transcript Shelf
+  says so.
 - The laptop key for the phone route: only in Windows Credential Manager, under `transcript-shelf/inbox-key`.
 
 ## Steps

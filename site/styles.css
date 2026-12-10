@@ -84,7 +84,7 @@ p { margin: 0 0 1em; }
 p:last-child { margin-bottom: 0; }
 a { color: var(--accent-text); text-underline-offset: 3px; text-decoration-thickness: 1px; }
 a:hover { text-decoration-thickness: 2px; }
-code, pre, kbd { font-family: var(--mono); font-size: 0.92em; }
+code, pre { font-family: var(--mono); font-size: 0.92em; }
 strong { font-weight: 500; }
 
 :focus-visible { outline: 3px solid var(--accent-text); outline-offset: 3px; border-radius: 4px; }
@@ -94,17 +94,7 @@ strong { font-weight: 500; }
 .skip { position: absolute; left: 12px; top: -60px; z-index: 10; background: var(--accent); color: var(--on-accent); padding: 10px 16px; border-radius: 8px; font-weight: 500; text-decoration: none; }
 .skip:focus { top: 12px; }
 
-.kicker {
-  font-family: var(--mono);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--accent-text);
-  margin: 0 0 14px;
-}
 .muted { color: var(--muted); }
-.mono { font-family: var(--mono); }
 
 /* ---------- Header ---------- */
 .site-head { border-bottom: 1px solid var(--line); background: var(--page); }
@@ -298,17 +288,24 @@ strong { font-weight: 500; }
 }
 .wire-label b { color: var(--text); font-weight: 500; display: block; }
 .wire-phone .wire-label { margin-left: -15px; color: var(--accent-text); }
+/* The travelling dot moves by transform, which does not lay the page out again each frame (left and top do). The carrier is
+   as long as the line it travels, so a percentage in translate is a share of the line; the dot is the carrier's ::after,
+   centred on the carrier's start edge. Along the page the carrier is the line's width and has no height; down the page
+   (below) it has no width and the line's height. */
 .wire-pulse {
-  position: absolute; top: 50%; left: 0; width: 14px; height: 14px; margin: -7px 0 0 -7px;
-  border-radius: 50%; background: var(--page); box-shadow: 0 0 0 4px var(--text); z-index: 2;
+  position: absolute; top: 50%; left: 0; width: 100%; height: 0; margin: 0; z-index: 2;
   animation: travel-x 4.2s cubic-bezier(.55, 0, .35, 1) infinite;
 }
+.wire-pulse::after {
+  content: ""; position: absolute; top: -7px; left: -7px; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--page); box-shadow: 0 0 0 4px var(--text);
+}
 @keyframes travel-x {
-  0% { left: 0; opacity: 0; }
+  0% { transform: translateX(0); opacity: 0; }
   8% { opacity: 1; }
-  44%, 56% { left: 50%; }
+  44%, 56% { transform: translateX(50%); }
   92% { opacity: 1; }
-  100% { left: 100%; opacity: 0; }
+  100% { transform: translateX(100%); opacity: 0; }
 }
 
 /* The laptop, drawn around the real screenshot */
@@ -363,7 +360,7 @@ strong { font-weight: 500; }
 }
 .stop h2 { font-size: clamp(2rem, 4.2vw, 3.25rem); letter-spacing: -0.025em; margin-bottom: 20px; }
 .stop-lead { font-size: 1.1875rem; color: var(--text); max-width: 34em; }
-.stop-text p:not(.kicker):not(.stop-lead) { color: var(--muted); max-width: 34em; }
+.stop-text p:not(.stop-lead) { color: var(--muted); max-width: 34em; }
 .stop-body { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 56px; align-items: start; }
 .stop-body.single { grid-template-columns: minmax(0, 1fr); }
 .stop figure { margin: 0; }
@@ -379,7 +376,6 @@ strong { font-weight: 500; }
   width: 30px; height: 30px; border-radius: 50%; border: 7px solid var(--route); background: var(--stop-fill);
 }
 .branch + .branch .branch-ring { left: 36px; }
-.branch-tag { font-family: var(--mono); font-size: 0.8125rem; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent-text); margin: 0 0 10px; }
 .branch h3 { font-size: clamp(1.375rem, 2.2vw, 1.75rem); letter-spacing: -0.015em; margin-bottom: 12px; }
 .branch > p { color: var(--muted); max-width: 32em; }
 .branch .moves, .branch figure { margin-top: 24px; }
@@ -566,7 +562,7 @@ strong { font-weight: 500; }
 
 /* Download: install, upgrade, uninstall on two tracks */
 .section { padding: 24px 0 96px; }
-.section > .wrap > h2, .section-h { font-size: clamp(1.75rem, 3.4vw, 2.5rem); letter-spacing: -0.02em; margin-bottom: 12px; }
+.section > .wrap > h2 { font-size: clamp(1.75rem, 3.4vw, 2.5rem); letter-spacing: -0.02em; margin-bottom: 12px; }
 .section-intro { color: var(--muted); max-width: 40em; margin-bottom: 36px; }
 .tracks { position: relative; height: 92px; margin-bottom: 8px; }
 .track { position: absolute; left: 0; height: 8px; border-radius: 4px; }
@@ -621,7 +617,6 @@ strong { font-weight: 500; }
 .lost-map .lbl.a { left: 0; }
 .lost-map .lbl.b { left: calc(58% - 28px); }
 .lost-map .lbl.c { left: 90%; transform: translateX(-30%); }
-.code404 { font-family: var(--mono); font-size: 0.875rem; color: var(--accent-text); letter-spacing: 0.1em; margin-bottom: 14px; }
 .lost h1 { font-size: clamp(2.5rem, 7vw, 5rem); letter-spacing: -0.03em; line-height: 1.02; margin-bottom: 20px; max-width: 12em; }
 .lost p { color: var(--muted); font-size: 1.1875rem; max-width: 32em; }
 .lost .hero-actions { margin-top: 32px; }
@@ -663,7 +658,7 @@ strong { font-weight: 500; }
   .wire-paste::before { left: 50%; top: -6px; width: 24px; height: 24px; margin: 0 0 0 -12px; background: var(--stop-fill); border: 7px solid var(--route); }
   .wire-paste::after { content: none; }
   .wire-paste .wire-label { display: none; }
-  .wire-paste .wire-pulse { left: 50%; top: 0; margin: -7px 0 0 -7px; animation-name: travel-y; animation-direction: normal; animation-duration: 6s; }
+  .wire-paste .wire-pulse { left: 50%; top: 0; width: 0; height: 100%; animation-name: travel-y; animation-direction: normal; animation-duration: 6s; }
 
   /* the phone's line: down through the inbox, then left into the rail */
   .wire-phone { height: 170px; margin: 0; background: none; align-self: stretch; }
@@ -671,7 +666,7 @@ strong { font-weight: 500; }
   .wire-phone::after { left: -25px; right: calc(50% - var(--rail-w) / 2); top: auto; bottom: 0; width: auto; height: var(--rail-w); margin: 0; border-radius: 0; }
   .wire-phone .wire-station { top: 42%; margin: -17px 0 0 -17px; }
   .wire-phone .wire-label { left: calc(50% + 34px); top: 42%; transform: translateY(-50%); margin: 0; text-align: left; }
-  .wire-phone .wire-pulse { left: 50%; top: 0; margin: -7px 0 0 -7px; animation-name: travel-y; }
+  .wire-phone .wire-pulse { left: 50%; top: 0; width: 0; height: 100%; animation-name: travel-y; }
 
   /* both meet: the rail turns into the laptop */
   .dest { padding-top: 28px; }
@@ -680,11 +675,11 @@ strong { font-weight: 500; }
   .dest-cap { position: static; margin-top: 16px; white-space: normal; width: auto; }
 
   @keyframes travel-y {
-    0% { top: 0; opacity: 0; }
+    0% { transform: translateY(0); opacity: 0; }
     8% { opacity: 1; }
-    44%, 56% { top: 50%; }
+    44%, 56% { transform: translateY(50%); }
     92% { opacity: 1; }
-    100% { top: 100%; opacity: 0; }
+    100% { transform: translateY(100%); opacity: 0; }
   }
 }
 
