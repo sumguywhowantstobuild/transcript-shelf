@@ -72,7 +72,8 @@ PHONE_STEPS = (
     ("Write down when the key expires", "HERE", "The date GitHub showed when you made the key."),
     ("Share one post", "PHONE",
      'In TikTok, Facebook, Instagram or X: Share, then "Send to Transcript Shelf". "Saved to inbox" should follow.'),
-    ("See it arrive here", "HERE", "The laptop checks the inbox every 5 minutes while it is open, and when it opens."),
+    ("See it arrive here", "HERE", "The laptop checks the inbox when the app opens and every 5 minutes while it runs, "
+                                   "in the tray too."),
 )
 KEY_PLACEHOLDER = "Paste the key you made for this laptop"
 KEY_SAVED_PLACEHOLDER = "•••••••••••• Saved. Paste a new key only to replace it."

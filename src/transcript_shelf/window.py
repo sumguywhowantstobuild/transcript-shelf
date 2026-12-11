@@ -39,7 +39,7 @@ from transcript_shelf.progress import ProgressBox, Reply
 from transcript_shelf.settings import Settings
 from transcript_shelf.switcher import DeviceSwitcher, SwitchRun
 from transcript_shelf.tray import (
-    CloseQuestion, Notifier, PhoneRefused, StillWorking, TrayIcon, Watcher, is_busy, status_line, tray_state,
+    CloseQuestion, InTray, Notifier, PhoneRefused, StillWorking, TrayIcon, Watcher, is_busy, status_line, tray_state,
 )
 
 NARROW_BELOW = 880  # narrower than this, the window takes the narrow layout (the design draws it at 400 to 480)
@@ -48,6 +48,7 @@ _BAR_BLOCKS = 48
 _BAR_BLOCKS_NARROW = 24
 _BAR_GAP = 3
 _NO_REPLY_CLEAR = progress.EMPTY_BOX  # the one reply that leaves the typed text in the box
+_TOLD_TRAY = "told_tray"  # the line's meta: "1" once the person was told the app keeps running in the tray when closed
 _PLACEHOLDER = "Paste a link, then tags · or drop a video file"
 _PLACEHOLDER_NARROW = "Paste a link or drop a file"
 _DROPPED = "A file was dropped on the window. Press Add, or type tags after it."
@@ -2233,9 +2234,9 @@ class MainWindow(QMainWindow):
             if choice == "cancel":
                 event.ignore()
                 return
-            if choice == "keep":
+            if choice in ("keep", "hide"):
                 event.ignore()
-                self._hide_to_tray()
+                self._hide_to_tray(closed=choice == "hide")
                 return
             if self._settings_page is not None and not self._settings_page.confirm_leave():
                 event.ignore()  # unsaved settings, and the person chose to go on editing
@@ -2575,6 +2576,7 @@ class MainWindow(QMainWindow):
     _quit_app: Callable[[], None] | None = None
     _closing = False  # the window has decided to quit: its closing is no longer asked about
     _asking = False  # the close question is on screen
+    _from_tray = False  # the close under way is the tray's Quit, not the window's own close
 
     def attach_tray(self, tray: TrayIcon | None, notifier: Notifier, quitting: threading.Event | None,
                     quit_app: Callable[[], None]) -> None:
@@ -2630,16 +2632,39 @@ class MainWindow(QMainWindow):
                 self._needs.scroll.verticalScrollBar().setValue(0)
 
     def request_quit(self) -> None:
-        """The tray's Quit: the same as closing the window (asks while links run or wait, else quits)."""
-        self.close()
+        """The tray's Quit: asks while links run or wait, else quits, whatever closing the window does (the tray is
+        where an app kept running is quit from)."""
+        self._from_tray = True
+        try:
+            self.close()
+        finally:
+            self._from_tray = False
+
+    @staticmethod
+    def _session_ending() -> bool:
+        """Windows is ending the session: Qt then closes every visible window, and one that ignores its close cancels the
+        shutdown or sign-out, so closing quits cleanly then, without hiding or asking."""
+        application = QApplication.instance()
+        return application is not None and application.isSavingSession()
+
+    def _close_to(self) -> str:
+        """What closing the window does as the settings say now (a save reaches it): ``"tray"``, the default also when the
+        settings cannot be read, or ``"quit"``."""
+        settings = self._settings_now()
+        return settings.close_to if settings is not None else "tray"
 
     def _close_choice(self) -> str:
-        """What closing does now: ``"quit"``, or what the person answers while links run or wait: ``"keep"``,
-        ``"quit"`` or ``"cancel"``. With no tray there is nowhere to keep working, so it quits."""
+        """What closing does now: ``"hide"`` (the window's own close with the tray setting: the app keeps running),
+        ``"quit"``, or what the person answers while links run or wait: ``"keep"``, ``"quit"`` or ``"cancel"``. With no
+        tray there is nowhere to keep running, so it quits."""
         if self._tray is None:
+            return "quit"
+        if self._session_ending():  # Windows is shutting down or signing out: a refused close would cancel it
             return "quit"
         if self._asking:  # a second close while the question is up (the tray's Quit): the first one is answered
             return "cancel"
+        if not self._from_tray and self._close_to() == "tray":
+            return "hide"
         try:
             snapshot = self._line.snapshot()
         except Exception:  # a line that cannot be read must never stop the window closing
@@ -2657,21 +2682,53 @@ class MainWindow(QMainWindow):
         question.exec()
         return question.choice
 
-    def _hide_to_tray(self) -> None:
-        """Keep working in the tray: the window goes, the app stays (and keeps watching the line). The person is told
-        once per hide: only when the window was showing and now is not (Keep working chosen again from the tray's
-        Quit, with the window already hidden, says nothing more)."""
+    def _hide_to_tray(self, closed: bool = False) -> None:
+        """Keep working in the tray: the window goes, the app stays (and keeps watching the line and the phone inbox).
+        The person is told at most once per hide, and only when the window was showing and now is not (Keep working
+        chosen again from the tray's Quit, with the window already hidden, says nothing more). ``closed``: the window's
+        own close with the tray setting, which tells where the app went the first time ever (the line's ``told_tray``),
+        and after that "Still working" only while links run or wait; Keep working from the question says "Still working"."""
         QApplication.setQuitOnLastWindowClosed(False)
         was_showing = self.isVisible()
         self.hide()
-        event = StillWorking()
-        if was_showing and self._notifier.should_notify(event, self._window_active()):
+        if not was_showing:
+            return
+        event: object = StillWorking()
+        if closed:
+            if not self._told_tray():
+                event = InTray()
+            elif not self._busy_now():
+                return
+        if self._notifier.should_notify(event, self._window_active()):
             self._tray.popup(*self._notifier.words(event))
+            if isinstance(event, InTray):
+                try:
+                    self._line.meta_set(_TOLD_TRAY, "1")
+                except Exception:  # a line that cannot be written tells it again next time: harmless
+                    pass
 
-    def _shut_down(self) -> None:
+    def _told_tray(self) -> bool:
+        try:
+            return self._line.meta_get(_TOLD_TRAY) == "1"
+        except Exception:  # a line that cannot be read: say nothing rather than tell it at every close
+            return True
+
+    def _busy_now(self) -> bool:
+        try:
+            return is_busy(self._line.snapshot(), self._blocked)
+        except Exception:
+            return False
+
+    def end_with_the_app(self) -> None:
+        """The app is ending without the window's own quit (Windows ending the session, often with the window hidden in
+        the tray): the same clean close as Quit, the app being on its way out already. Nothing more after a quit."""
+        if not self._closing:
+            self._shut_down(end_app=False)
+
+    def _shut_down(self, end_app: bool = True) -> None:
         """Quit now, or an idle close: the worker is told first (it then records nothing and takes nothing), the
         running link goes back to the front of the line, not counted as a stop, the close is marked clean, and the
-        app ends (which ends every program it started)."""
+        app ends (which ends every program it started) unless ``end_app`` is False (it is ending already)."""
         self._closing = True
         self._timer.stop()
         if self._quitting is not None:
@@ -2688,7 +2745,7 @@ class MainWindow(QMainWindow):
             pass
         if self._tray is not None:
             self._tray.hide()
-        if self._quit_app is not None:
+        if end_app and self._quit_app is not None:
             self._quit_app()
 
     def _draw_tag(self) -> None:

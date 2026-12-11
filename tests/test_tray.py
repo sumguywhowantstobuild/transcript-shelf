@@ -22,9 +22,10 @@ from transcript_shelf.download import StepFailed
 from transcript_shelf.line import FiledNote, MemoryLine
 from transcript_shelf.linestore import LineStore
 from transcript_shelf.progress import Progress, ProgressBox
+from transcript_shelf.settings import Settings
 from transcript_shelf.tray import (
-    CloseQuestion, Emptied, NewNeed, Notifier, PhoneRefused, StillWorking, Stuck, TrayIcon, Watcher, icon_pixmap,
-    status_line, tray_state,
+    CloseQuestion, Emptied, InTray, NewNeed, Notifier, PhoneRefused, StillWorking, Stuck, TrayIcon, Watcher,
+    icon_pixmap, status_line, tray_state,
 )
 from transcript_shelf.window import MainWindow
 
@@ -33,6 +34,8 @@ OTHER = "https://www.youtube.com/watch?v=abc123"
 THIRD = "https://www.facebook.com/watch/?v=33"
 IDLE_WORDS = "Idle. Nothing waiting."
 STILL_WORKING_BODY ="Transcript Shelf keeps going in the tray and tells you when all is done."
+IN_TRAY_BODY = ("It keeps checking your phone inbox and filing links. To quit, right-click its icon here and choose "
+                "Quit.")
 STALL = "No new text for 10 minutes, so the run was stopped. The audio is kept."
 SHOTS = os.environ.get("TRANSCRIPT_SHELF_SHOTS")  # set by the builder to take the screenshots; unset in the suite
 
@@ -117,6 +120,8 @@ def test_notification_words():
         "A link needs you",
         "Transcribe stopped: no new text for 10 minutes. The audio is kept; retry when you like.", "needs")
     assert n.words(StillWorking()) == ("Still working", STILL_WORKING_BODY, "board")
+    assert n.words(InTray()) == ("Still running in the tray", IN_TRAY_BODY, "board")
+    assert n.should_notify(InTray(), False) and not n.should_notify(InTray(), True)
 
 
 def test_a_long_title_and_reason_are_cut_for_the_notification():
@@ -483,16 +488,24 @@ class Clock:
         return self.now
 
 
-class Rig:
-    """A window with a tray attached, the close question and the pop-up replaced by recorders."""
+def settings_closing_to(tmp_path, close_to: str) -> Settings:
+    return Settings(transcripts=tmp_path / "transcripts", transcripts_remote="", engine=tmp_path / "engine",
+                    ytdlp=tmp_path / "yt-dlp.exe", word_list="", home=tmp_path / "home", close_to=close_to)
 
-    def __init__(self, qtbot, tmp_path, line, blocked=False):
+
+class Rig:
+    """A window with a tray attached, the close question and the pop-up replaced by recorders. ``close_to`` is the
+    setting in force: "quit" (the Task 9 behaviour most tests here are of: an idle close quits, a busy one asks),
+    "tray" (closing keeps the app running in the tray), or None (no settings could be read)."""
+
+    def __init__(self, qtbot, tmp_path, line, blocked=False, close_to: str | None = "quit"):
         self.line = line
         self.box = ProgressBox()
         self.clock = Clock(1000.0)
         self.wall = Clock(time.mktime((2026, 11, 19, 12, 0, 0, 0, 0, -1)))
+        settings = None if close_to is None else settings_closing_to(tmp_path, close_to)
         self.window = MainWindow(line, self.box, [], blocked, [].append, tmp_path / "home", tmp_path / "transcripts",
-                                 clock=self.clock, wall=self.wall, poll_ms=20)
+                                 clock=self.clock, wall=self.wall, poll_ms=20, settings_now=lambda: settings)
         qtbot.addWidget(self.window)
         self.window.show()
         self.asked: list[tuple[int, int]] = []
@@ -1310,3 +1323,145 @@ def test_take_screenshots(qtbot, tmp_path, qapp, mode):
 def tray_reply(entry):
     from transcript_shelf.progress import Reply
     return Reply("plain", tray.carrying_words(item(entry.id, title="How I automate client onboarding")))
+
+
+# ---- closing keeps the app running in the tray (2026-12-11, CLOSE_TO) -------------------------------------------------
+
+@pytest.fixture
+def tray_rig(qtbot, tmp_path):
+    return Rig(qtbot, tmp_path, MemoryLine(), close_to="tray")
+
+
+def assert_kept_running(rig):
+    assert not rig.window.isVisible()  # hidden, not closed
+    assert rig.asked == [] and rig.quits == [] and not rig.quitting.is_set()  # never asked, nothing ended
+    assert rig.window._timer.isActive()  # still polling the line and the phone inbox
+    assert QApplication.quitOnLastWindowClosed() is False
+    assert rig.line.meta_get("closed_cleanly") != "1"
+
+
+def test_closing_while_idle_keeps_the_app_running_in_the_tray(tray_rig):
+    tray_rig.window.close()
+    assert_kept_running(tray_rig)
+    assert tray_rig.popups == [("Still running in the tray", IN_TRAY_BODY)]
+    assert tray_rig.line.meta_get("told_tray") == "1"
+    tray_rig.window.bring_to_front()  # the tray's Open, or the second launch
+    assert tray_rig.window.isVisible() and QApplication.quitOnLastWindowClosed() is True
+
+
+def test_the_tray_notice_is_told_once_ever(qtbot, tmp_path, tray_rig):
+    tray_rig.window.close()
+    tray_rig.window.bring_to_front()
+    tray_rig.window.close()
+    assert tray_rig.popups == [("Still running in the tray", IN_TRAY_BODY)]  # the second hide says nothing
+    later = Rig(qtbot, tmp_path, tray_rig.line, close_to="tray")  # the next open, on the same line
+    later.window.close()
+    assert later.popups == [] and not later.window.isVisible()
+
+
+def test_closing_while_busy_hides_without_asking_and_says_still_working(tray_rig):
+    tray_rig.line.meta_set("told_tray", "1")  # told on an earlier day
+    run_one(tray_rig.line)
+    tray_rig.window.close()
+    assert_kept_running(tray_rig)
+    assert tray_rig.popups == [("Still working", STILL_WORKING_BODY)]
+
+
+def test_the_first_busy_close_tells_the_tray_notice_alone(tray_rig):
+    run_one(tray_rig.line)
+    tray_rig.window.close()
+    assert_kept_running(tray_rig)
+    assert tray_rig.popups == [("Still running in the tray", IN_TRAY_BODY)]  # one notification, not two
+
+
+def test_the_tray_notice_waits_for_a_hide_it_can_be_told_on(tray_rig):
+    tray_rig.window._window_active = lambda: True  # somehow still in front: nothing is told, so nothing is marked
+    tray_rig.window.close()
+    assert tray_rig.popups == [] and tray_rig.line.meta_get("told_tray") is None
+
+
+def test_the_tray_quit_still_asks_while_busy_with_the_tray_setting(tray_rig):
+    run_one(tray_rig.line)
+    tray_rig.answer = "cancel"
+    tray_rig.tray.quitAction.trigger()
+    assert tray_rig.asked == [(1, 0)] and tray_rig.quits == []
+    assert tray_rig.window.isVisible()  # Cancel: as it was
+    tray_rig.answer = "quit"
+    tray_rig.tray.quitAction.trigger()
+    assert tray_rig.quits == [1] and tray_rig.quitting.is_set()
+
+
+def test_the_tray_quit_while_idle_quits_with_the_tray_setting(tray_rig):
+    tray_rig.window.close()  # in the tray
+    tray_rig.tray.quitAction.trigger()
+    assert tray_rig.asked == [] and tray_rig.quits == [1] and tray_rig.quitting.is_set()
+    assert tray_rig.line.meta_get("closed_cleanly") == "1"
+
+
+def test_closing_after_the_tray_quit_was_cancelled_still_keeps_running(tray_rig):
+    run_one(tray_rig.line)
+    tray_rig.answer = "cancel"
+    tray_rig.tray.quitAction.trigger()  # the tray's Quit, cancelled: the window's own close is not the tray's after it
+    tray_rig.window.close()
+    assert tray_rig.asked == [(1, 0)] and not tray_rig.window.isVisible() and tray_rig.quits == []
+
+
+def test_no_readable_settings_means_the_tray_default(qtbot, tmp_path):
+    rig = Rig(qtbot, tmp_path, MemoryLine(), close_to=None)
+    rig.window.close()
+    assert_kept_running(rig)
+
+
+def test_the_quit_setting_keeps_the_task_9_behaviour(qtbot, tmp_path):
+    rig = Rig(qtbot, tmp_path, MemoryLine(), close_to="quit")
+    rig.window.close()
+    assert rig.quits == [1] and rig.popups == []
+
+
+def test_without_a_tray_closing_quits_whatever_the_setting(qtbot, tmp_path):
+    settings = settings_closing_to(tmp_path, "tray")
+    window = MainWindow(MemoryLine(), ProgressBox(), [], False, [].append, tmp_path / "home", tmp_path / "transcripts",
+                        poll_ms=20, settings_now=lambda: settings)
+    qtbot.addWidget(window)
+    window.show()
+    quits: list[int] = []
+    quitting = threading.Event()
+    window.attach_tray(None, Notifier(), quitting, lambda: quits.append(1))
+    window.close()
+    assert quits == [1] and quitting.is_set()  # nowhere to keep running
+
+
+def test_the_app_ending_with_the_window_in_the_tray_is_a_clean_close(qtbot, tmp_path):
+    store = LineStore(tmp_path / "line.db")
+    try:
+        rig = Rig(qtbot, tmp_path, store, close_to="tray")
+        running = run_one(store)
+        rig.window.close()  # in the tray, a link running
+        rig.window.end_with_the_app()  # Windows ends the session: Qt says the app is about to quit
+        assert rig.quitting.is_set() and rig.quits == []  # the worker is told; the app is ending already
+        assert store.meta_get("closed_cleanly") == "1"  # the next open does not say "closed unexpectedly"
+        snapshot = store.snapshot()
+        assert snapshot.current is None and [w.id for w in snapshot.waiting] == [running.id]  # put back, not a stop
+        assert not rig.tray.isVisible()
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_a_close_while_windows_ends_the_session_quits_cleanly_without_hiding_or_asking(tray_rig, monkeypatch, busy):
+    """Review finding F1: Qt closes each visible window when Windows shuts down or signs out, and a window that ignores
+    its close cancels it; so then the window quits (the running link put back, the close marked clean)."""
+    if busy:
+        run_one(tray_rig.line)
+    monkeypatch.setattr(QApplication, "isSavingSession", lambda self: True)
+    tray_rig.window.close()
+    assert tray_rig.asked == [] and tray_rig.popups == []
+    assert tray_rig.quits == [1] and tray_rig.quitting.is_set()
+    assert tray_rig.line.meta_get("closed_cleanly") == "1" and tray_rig.line.snapshot().current is None
+
+
+def test_the_app_ending_after_a_quit_does_nothing_more(tray_rig):
+    tray_rig.tray.quitAction.trigger()
+    assert tray_rig.quits == [1]
+    tray_rig.window.end_with_the_app()
+    assert tray_rig.quits == [1]  # the quit already did it all, once

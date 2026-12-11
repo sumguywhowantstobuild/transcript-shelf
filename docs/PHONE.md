@@ -139,7 +139,9 @@ refuses it ("No suitable shortcuts found") and nothing is sent. Share the post's
 
 1. In TikTok, Facebook, Instagram or X, tap **Share**, then **Send to Transcript Shelf**.
 2. "Saved to inbox" shows. Carry on scrolling.
-3. Transcript Shelf checks the inbox when it opens, every 5 minutes while it is open, and whenever the line empties. The
+3. Transcript Shelf checks the inbox when it opens, every 5 minutes while it runs, and whenever the line empties.
+   Closing its window keeps it running in the tray, so shares keep arriving (unless Settings, **When I close the
+   window**, says **Quit**). The
    board then says how many were picked up from your phone. The same post shared twice is filed once.
 
 If something goes wrong at the laptop, the board says so in plain words (for example "Phone inbox: the laptop key was

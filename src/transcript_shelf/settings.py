@@ -21,8 +21,11 @@ from datetime import date
 from pathlib import Path
 
 NAMES = ("TRANSCRIPTS_PATH", "TRANSCRIPTS_REMOTE", "ENGINE_PATH", "YTDLP_PATH", "WORD_LIST", "INBOX_REPO",
-         "KEYS_EXPIRE_ON", "THEME", "KEEP_AS", "ENGINE_DEVICE")
+         "KEYS_EXPIRE_ON", "THEME", "KEEP_AS", "ENGINE_DEVICE", "CLOSE_TO")
 THEMES = ("Dark", "Light", "System")
+# What closing the window does: keep the app running in the tray (the default: the phone inbox is only checked while the app
+# runs), or quit as before (an idle close quits, a busy one asks). Read exactly as written, in lower case.
+CLOSE_TO_VALUES = ("tray", "quit")
 # How the transcripts are kept (a plain folder, or a git library with its backup) and which part of the computer the speech
 # engine runs on. Read exactly as written, in lower case. A line that is missing or empty means ``library`` and ``gpu``,
 # because every install made before these names existed (the first one) is a library on the graphics card.
@@ -64,6 +67,7 @@ class Settings:
     keys_expire_on: date | None = None  # when the laptop key and the phone's key stop working
     keep_as: str = "library"  # "folder" (a plain folder, no git at all) or "library" (a git repository with a backup)
     engine_device: str = "gpu"  # "gpu" or "cpu": where the speech engine runs
+    close_to: str = "tray"  # "tray" (closing the window keeps the app running) or "quit"
 
 
 class LiveSettings:
@@ -171,6 +175,7 @@ def load_settings(home: Path, env: Mapping[str, str]) -> Settings:
         keys_expire_on=parse_date(values["KEYS_EXPIRE_ON"]) if "KEYS_EXPIRE_ON" in values else None,
         keep_as=values.get("KEEP_AS", "library"),
         engine_device=values.get("ENGINE_DEVICE", "gpu"),
+        close_to=values.get("CLOSE_TO", "tray"),
     )
 
 
@@ -233,6 +238,8 @@ def _checked(name: str, value: str, number: int) -> str:
         raise SettingsError(f"settings.env line {number} has a KEEP_AS that is not {' or '.join(KEEP_AS_VALUES)}")
     if name == "ENGINE_DEVICE" and value not in DEVICES:
         raise SettingsError(f"settings.env line {number} has an ENGINE_DEVICE that is not {' or '.join(DEVICES)}")
+    if name == "CLOSE_TO" and value not in CLOSE_TO_VALUES:
+        raise SettingsError(f"settings.env line {number} has a CLOSE_TO that is not {' or '.join(CLOSE_TO_VALUES)}")
     if name == "ENGINE_PATH" and Path(value).name in ("", ".", ".."):
         # The engine's ``.new`` and ``.old`` sit beside it, named from its last part: a drive, a root or a bare dot has none.
         raise SettingsError(f"settings.env line {number} has an ENGINE_PATH that is not a folder with a name of its own")

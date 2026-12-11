@@ -4,8 +4,8 @@ Everything that decides something is plain Python with no window in it: ``tray_s
 the tray icon shows, ``Watcher`` turns what the line does between two looks into the notifications that are due, and
 ``Notifier`` says whether one is told (never while the window is in front) and in which words. The Qt parts are small:
 ``TrayIcon`` (the icon drawn in code, its menu, its pop-up, which is one method a test replaces) and ``CloseQuestion``
-(the box asked when the window is closed while links run or wait). ``window.py`` owns what closing, hiding and quitting
-do; this module imports nothing from it.
+(the box asked when the tray's Quit, or a close with the Quit setting, comes while links run or wait). ``window.py`` owns
+what closing, hiding and quitting do; this module imports nothing from it.
 
 The words are the approved canvases' (``Notify`` and ``Carry``); the places they differ from the frozen connection are
 named in the builder's report.
@@ -128,6 +128,11 @@ class StillWorking:
 
 
 @dataclass(frozen=True)
+class InTray:
+    """The window was closed and the app kept running in the tray, told the first time ever (the line's ``told_tray``)."""
+
+
+@dataclass(frozen=True)
 class PhoneRefused:
     """The phone inbox's check has newly turned to "the laptop key was refused" (the one before it was not)."""
 
@@ -143,6 +148,7 @@ _STUCK_BODY = "Transcribe stopped: no new text for 10 minutes. The audio is kept
 UNSTOPPABLE_BODY = ("A run could not be stopped. Close Transcript Shelf and open it again; if links still fail, restart "
                     "the laptop.")
 _STILL_WORKING_BODY = "Transcript Shelf keeps going in the tray and tells you when all is done."
+_IN_TRAY_BODY = "It keeps checking your phone inbox and filing links. To quit, right-click its icon here and choose Quit."
 _PHONE_REFUSED_BODY = "The laptop key was refused, so shares are not being collected. They are safe on GitHub."
 _TITLE_LIMIT = 60  # Windows shows about 255 characters of a notification
 _REASON_LIMIT = 120
@@ -180,10 +186,10 @@ def _cut(text: str, limit: int) -> str:
 
 
 class Notifier:
-    """Whether a notification is told, and its words. Only these five events are ever told (nothing for a filed link
+    """Whether a notification is told, and its words. Only these six events are ever told (nothing for a filed link
     on its own), and none while the window is in front: the board already shows it."""
 
-    _EVENTS = (Emptied, NewNeed, Stuck, StillWorking, PhoneRefused)
+    _EVENTS = (Emptied, NewNeed, Stuck, StillWorking, InTray, PhoneRefused)
 
     def should_notify(self, event: object, window_active: bool) -> bool:
         return isinstance(event, self._EVENTS) and not window_active
@@ -198,6 +204,8 @@ class Notifier:
             return "A link needs you", UNSTOPPABLE_BODY if event.unstoppable else _STUCK_BODY, "needs"
         if isinstance(event, StillWorking):
             return "Still working", _STILL_WORKING_BODY, "board"
+        if isinstance(event, InTray):
+            return "Still running in the tray", _IN_TRAY_BODY, "board"
         if isinstance(event, PhoneRefused):
             return "Phone inbox", _PHONE_REFUSED_BODY, "needs"
         raise TypeError(f"no words for {event!r}")
@@ -463,8 +471,9 @@ def close_title(running: int, waiting: int) -> str:
 
 
 class CloseQuestion(QDialog):
-    """Asked when the window is closed (or the tray's Quit pressed) while a link runs or waits. ``choice`` is
-    ``"keep"`` (Keep working in the tray), ``"quit"`` (Quit now) or ``"cancel"`` (Cancel, Escape, the close button)."""
+    """Asked when the tray's Quit is pressed (or the window closed with the Quit setting) while a link runs or waits.
+    ``choice`` is ``"keep"`` (Keep working in the tray), ``"quit"`` (Quit now) or ``"cancel"`` (Cancel, Escape, the
+    close button)."""
 
     BODY = ("Keep going in the tray and you'll get a notification when all is done. Or quit now: the line is kept, "
             "and it carries on next time you open it.")
