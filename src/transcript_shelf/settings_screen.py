@@ -1,9 +1,10 @@
 """The Settings screen, shown in place of the board inside the main window (the line keeps running behind it).
 
 One group widget per section, in this order: the transcripts folder, the backup, the phone inbox (its name, the laptop key
-and the expiry date), the words that come out wrong, the programs found, the look, and updates. The screen holds what the
-person has typed until Save: the settings file is written only then, by ``settings.write_values`` (comments and order kept,
-the file replaced in one step), and a hand edit made while the screen was open is asked about, never overwritten silently.
+and the expiry date), the words that come out wrong, the programs found, the look, what closing the window does, and
+updates. The screen holds what the person has typed until Save: the settings file is written only then, by
+``settings.write_values`` (comments and order kept, the file replaced in one step), and a hand edit made while the screen
+was open is asked about, never overwritten silently.
 
 Every outside call (the backup's Test, the key check, the programs check, the version check) is a job on the one
 background thread (``background.py``): the screen's own timer reads the tickets, so a slow answer never freezes the window.
@@ -121,8 +122,11 @@ _DEVICE_NOTE = ("A new engine is set up and checked first, and takes the place o
                 "Transcribing on the processor is slower: a 10-minute video takes about 1 to 4 minutes on a recent laptop.")
 _TRANSCRIPTS_NOTES = {True: "Notes are written here, as plain files in a folder.",
                       False: "Notes are written here, in a folder that is a git repository of its own."}
+_CLOSE_ITEMS = {"Keep running in the tray": "tray", "Quit": "quit"}  # what the choice shows, and the CLOSE_TO each stands for
+_CLOSE_NOTE = ("Kept running, it still checks your phone inbox and files links. "
+               "To quit, right-click its icon in the tray and choose Quit.")
 _SECTIONS = (("transcripts", "TRANSCRIPTS"), ("backup", "BACKUP"), ("phone", "PHONE INBOX"), ("words", "WORDS"),
-             ("programs", "PROGRAMS"), ("look", "LOOK"), ("updates", "UPDATES"))
+             ("programs", "PROGRAMS"), ("look", "LOOK"), ("closing", "WHEN I CLOSE THE WINDOW"), ("updates", "UPDATES"))
 
 
 # ---- the backup address saves, in order ---------------------------------------------------------------------------------
@@ -616,7 +620,7 @@ class SettingsScreen(QWidget):
         sides.addStretch(1)
         self.sections: dict[str, _Group] = {}
         builders = (self._build_transcripts, self._build_backup, self._build_phone, self._build_words,
-                    self._build_programs, self._build_look, self._build_updates)
+                    self._build_programs, self._build_look, self._build_closing, self._build_updates)
         for (key, title), build in zip(_SECTIONS, builders):
             group = _Group(key, title)
             self.sections[key] = group
@@ -793,6 +797,16 @@ class SettingsScreen(QWidget):
         ui.plain(note, "System follows the Windows app theme. The look changes when you save.")
         body.addWidget(note)
 
+    def _build_closing(self, body: QVBoxLayout) -> None:
+        self.closeChoice = _Choice("closeChoice", tuple(_CLOSE_ITEMS))
+        chosen = next((item for item, value in _CLOSE_ITEMS.items() if value == self._settings.close_to),
+                      "Keep running in the tray")
+        self.closeChoice.setCurrentText(chosen)
+        body.addWidget(self.closeChoice)
+        note = _text("closeNote", muted=True)
+        ui.plain(note, _CLOSE_NOTE)
+        body.addWidget(note)
+
     def _build_updates(self, body: QVBoxLayout) -> None:
         self.versionLabel = _text("versionLabel", wrap=False)
         ui.plain(self.versionLabel, f"Transcript Shelf {_version.__version__}")
@@ -829,6 +843,7 @@ class SettingsScreen(QWidget):
             "INBOX_REPO": self.inboxEdit.text().strip(),
             "KEYS_EXPIRE_ON": self.expiryEdit.text().strip(),
             "THEME": self.themeChoice.currentText(),
+            "CLOSE_TO": _CLOSE_ITEMS[self.closeChoice.currentText()],
             "WORD_LIST": self._words(),
         }
 

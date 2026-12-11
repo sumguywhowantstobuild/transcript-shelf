@@ -278,8 +278,13 @@ account with no such entry (the copy then makes its own, to be deleted afterward
     its link again. *See:* "You deleted this on <date>" with **Bring back my note** beside **File it anyway**; filing it
     again takes it off the deleted list. In a plain folder, **Delete…** sends the note to the Recycle Bin, and the same
     link can be filed again.
-15. **Close mid-run.** Quit while a link runs. *See:* the question "keep going in the tray" or quit now; after
-    **Quit now**, no `python.exe`, `ffmpeg.exe` or `yt-dlp.exe` is left running; reopening carries on the link once.
+15. **Close mid-run.** Quit from the tray icon while a link runs. *See:* the question "keep going in the tray" or quit
+    now; after **Quit now**, no `python.exe`, `ffmpeg.exe` or `yt-dlp.exe` is left running; reopening carries on the
+    link once.
+15b. **Close the window.** Close it with nothing running, then again with a link running. *See:* the tray icon stays
+    each time and the link is filed with the window hidden; the first close ever shows "Still running in the tray"
+    (once), a busy close after that "Still working". With Settings, **When I close the window**, on **Quit**, an idle
+    close quits and a busy one asks, as in step 15.
 
 ### D. Using the transcripts with a Claude session (study library)
 

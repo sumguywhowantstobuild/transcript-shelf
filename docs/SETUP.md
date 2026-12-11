@@ -133,6 +133,10 @@ The installer refuses to run while Transcript Shelf is open or a `tshelf run` is
 not stop it): close the window from its tray icon first (**Quit**), or wait for the run to finish. An upgrade is the same
 installer for a newer version; it replaces the program and keeps your settings, line and engine.
 
+Closing the window keeps Transcript Shelf running in the system tray, so it goes on filing links and checking the phone
+inbox; the first time, a notification says so. Quit it from its tray icon (right-click, **Quit**). To make closing the
+window quit instead, choose **Quit** under **When I close the window** in Settings.
+
 ### What Windows shows
 
 The first two ways below let **this one file** through, and the third lets one Defender detection through, each only

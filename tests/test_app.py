@@ -64,6 +64,9 @@ class FakeWindow:
     def attach_tray(self, tray, notifier, quitting, quit_app):
         self.attached = (tray, notifier, quitting, quit_app)
 
+    def end_with_the_app(self):
+        self.ended = getattr(self, "ended", 0) + 1
+
 
 class Recorder:
     """What the replaced parts saw."""
@@ -630,6 +633,19 @@ def test_a_save_of_the_inbox_or_the_key_date_reaches_the_next_check(tmp_path):
     assert (checks.settings.inbox_repo, checks.settings.keys_expire_on) == ("", None)
 
 
+def test_a_save_of_what_closing_does_reaches_the_next_close(tmp_path):
+    from transcript_shelf.progress import ProgressBox
+
+    checks = app._Checks(tmp_path, None, ProgressBox(), [])
+    checks.apply_saved({"CLOSE_TO": "quit"})  # no settings read yet: nothing to change, no error
+    checks.settings = app.load_settings(tmp_path, {"USERPROFILE": str(tmp_path)})
+    assert checks.settings.close_to == "tray"
+    checks.apply_saved({"CLOSE_TO": "quit"})
+    assert checks.settings.close_to == "quit"  # the window reads it at its next close, with no restart
+    checks.apply_saved({"WORD_LIST": "B."})
+    assert checks.settings.close_to == "quit"
+
+
 def test_the_gear_gets_a_settings_screen_made_from_the_file_as_it_is_each_time(start, qapp, tmp_path):
     from transcript_shelf.settings_screen import SettingsScreen
 
@@ -999,6 +1015,20 @@ def test_the_tray_is_made_and_given_to_the_window_when_the_system_has_one(start,
     assert isinstance(notifier, Notifier) and callable(quit_app)
     assert isinstance(quitting, threading.Event) and not quitting.is_set()
     assert start.ctx.quitting is quitting  # the one event the window sets and the worker looks at
+
+
+def test_the_app_ending_tells_the_window_once_and_lets_go_after_the_run(start, qapp, monkeypatch):
+    """Windows ending the session (or any end of the event loop) reaches the window as ``end_with_the_app``, so a window
+    hidden in the tray still closes cleanly; the hook is let go when the run ends, so a later run's app is not tied to
+    this window."""
+    FakeTray.instances = []
+    monkeypatch.setattr(app, "_tray_available", lambda: True)
+    monkeypatch.setattr(app, "TrayIcon", FakeTray)
+    assert run(qapp) == 0 and start.worker_started.wait(2) is True
+    window = start.window
+    assert window.ended == 1
+    qapp.aboutToQuit.emit()  # after the run: no longer connected
+    assert window.ended == 1
 
 
 def test_without_a_system_tray_the_window_still_ends_the_worker_cleanly(start, qapp, monkeypatch):

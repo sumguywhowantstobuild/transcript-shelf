@@ -236,7 +236,7 @@ STEP_WORDS = {
     5: ("Share one post", "PHONE",
         'In TikTok, Facebook, Instagram or X: Share, then "Send to Transcript Shelf". "Saved to inbox" should follow.'),
     6: ("See it arrive here", "HERE",
-        "The laptop checks the inbox every 5 minutes while it is open, and when it opens."),
+        "The laptop checks the inbox when the app opens and every 5 minutes while it runs, in the tray too."),
 }
 
 

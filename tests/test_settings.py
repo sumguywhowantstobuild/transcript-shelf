@@ -601,3 +601,27 @@ def test_the_backup_address_has_a_change_counter_that_counts_every_transition():
     assert live.address_changes() == start + 2
     live.set(engine_device="cpu")
     assert live.address_changes() == start + 2
+
+
+# ---- CLOSE_TO: what closing the window does (2026-12-11, closing keeps it running) ------------------------------------
+
+def test_close_to_reads_tray_unless_the_file_says_quit(tmp_path):
+    from transcript_shelf.settings import CLOSE_TO_VALUES
+
+    assert CLOSE_TO_VALUES == ("tray", "quit") and "CLOSE_TO" in NAMES
+    assert load_settings(tmp_path, LAPTOP).close_to == "tray"  # no file: the default keeps the phone inbox going
+    for text in ("CLOSE_TO=\n", "# nothing\n"):
+        write_settings(tmp_path, text)
+        assert load_settings(tmp_path, LAPTOP).close_to == "tray"
+    write_settings(tmp_path, "CLOSE_TO=quit\n")
+    assert load_settings(tmp_path, LAPTOP).close_to == "quit"
+    write_settings(tmp_path, "CLOSE_TO=tray\n")
+    assert load_settings(tmp_path, LAPTOP).close_to == "tray"
+
+
+@pytest.mark.parametrize("value", ["Quit", "TRAY", "exit", "tray quit"])
+def test_a_bad_close_to_value_names_its_line(tmp_path, value):
+    write_settings(tmp_path, f"WORD_LIST=Python.\nCLOSE_TO={value}\n")
+    with pytest.raises(SettingsError) as raised:
+        load_settings(tmp_path, LAPTOP)
+    assert str(raised.value) == "settings.env line 2 has a CLOSE_TO that is not tray or quit"

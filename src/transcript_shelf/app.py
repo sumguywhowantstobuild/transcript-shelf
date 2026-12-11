@@ -189,7 +189,8 @@ class _Checks:
         words reach the worker for the next link it starts, and so does the device; a new or cleared backup address reaches it
         now: the worker checks a new one in the background before it sends anything, and a cleared one stops sending at once
         (the worker is asked to look, once the line is idle). A new inbox name or key expiry date is used by the next phone
-        inbox check and the key reminder. Anything else is used from the next start."""
+        inbox check and the key reminder, and what closing does by the next close. Anything else is used from the next
+        start."""
         if "ENGINE_DEVICE" in changes and self.settings is not None:
             self.settings = dataclasses.replace(self.settings, engine_device=changes["ENGINE_DEVICE"])
         # The mode: picked in the first setup or changed by Make it a study library…. Check again then reads it (the window's
@@ -198,6 +199,9 @@ class _Checks:
             self.settings = dataclasses.replace(self.settings, keep_as=changes["KEEP_AS"])
         if "TRANSCRIPTS_REMOTE" in changes and self.settings is not None:
             self.settings = dataclasses.replace(self.settings, transcripts_remote=changes["TRANSCRIPTS_REMOTE"])
+        # What closing the window does: the window reads it at each close, so a save is followed at the next one.
+        if "CLOSE_TO" in changes and self.settings is not None:
+            self.settings = dataclasses.replace(self.settings, close_to=changes["CLOSE_TO"])
         # The phone inbox and the keys' expiry date are read by the window's checks and reminder from these settings: each
         # check starts from the inbox as it is saved now, and the reminder from the date.
         if self.settings is not None and ("INBOX_REPO" in changes or "KEYS_EXPIRE_ON" in changes):
@@ -399,7 +403,13 @@ def main_window(argv: list[str] | None = None) -> int:
             window.show_reply(Reply("plain", _STARTED_WITH_PROBLEM))
         elif carrying:
             window.show_reply(Reply("plain", carrying))
-        application.exec()
+        # Any end of the event loop reaches the window: Windows ending the session (Qt says the app is about to quit) while
+        # the window is hidden in the tray closes it as cleanly as a Quit does. Let go after the run.
+        application.aboutToQuit.connect(window.end_with_the_app)
+        try:
+            application.exec()
+        finally:
+            application.aboutToQuit.disconnect(window.end_with_the_app)
         return 0
     finally:
         if tray is not None:

@@ -38,7 +38,7 @@ TODAY = date(2026, 11, 20)
 INBOX = "someone/inbox"
 INBOX_PATH = "/repos/someone/inbox"
 ISSUES_PATH = "/repos/someone/inbox/issues?per_page=1"
-SECTIONS = ("transcripts", "backup", "phone", "words", "programs", "look", "updates")
+SECTIONS = ("transcripts", "backup", "phone", "words", "programs", "look", "closing", "updates")
 PROGRAMS_OK = {"ffmpeg": r"C:\ff\ffmpeg.exe", "ffprobe": r"C:\ff\ffprobe.exe", "git": r"C:\git\git.exe",
                "deno": r"C:\deno\deno.exe"}
 
@@ -2305,3 +2305,37 @@ def test_a_retry_never_touches_a_folder_a_held_back_address_or_a_different_origi
     different.saveButton.click()
     assert bg.submit(lambda: None).wait(10)
     assert github.calls == [] and push_addresses(converted) == [OTHER]  # looked at, not asked about, not changed
+
+
+# ---- CLOSING: what closing the window does (2026-12-11, closing keeps it running) -------------------------------------
+
+def test_closing_shows_keep_running_by_default_and_what_the_file_holds(make):
+    screen = make("")
+    assert screen.closeChoice.currentText() == "Keep running in the tray"
+    assert [b.text() for b in screen.closeChoice.findChildren(QPushButton)] == ["Keep running in the tray", "Quit"]
+    assert text_of(screen, "closeNote") == ("Kept running, it still checks your phone inbox and files links. "
+                                            "To quit, right-click its icon in the tray and choose Quit.")
+    assert make("CLOSE_TO=quit\n").closeChoice.currentText() == "Quit"
+    assert make("CLOSE_TO=tray\n").closeChoice.currentText() == "Keep running in the tray"
+
+
+def test_closing_is_saved_as_close_to_and_counts_as_a_change(make, home):
+    screen = make("# mine\n")
+    assert screen.has_changes() is False
+    screen.closeChoice.setCurrentText("Quit")
+    assert screen.has_changes() is True
+    screen.saveButton.click()
+    assert read_file(home) == "# mine\nCLOSE_TO=quit\n"
+    assert load_settings(home, {}).close_to == "quit"
+    again = make(None)
+    again.closeChoice.setCurrentText("Keep running in the tray")
+    assert again.has_changes() is True
+    again.saveButton.click()
+    assert read_file(home) == "# mine\nCLOSE_TO=tray\n"
+
+
+def test_an_untouched_closing_choice_is_not_written(make, home):
+    screen = make("# mine\n")
+    screen.themeChoice.setCurrentText("Light")
+    screen.saveButton.click()
+    assert read_file(home) == "# mine\nTHEME=Light\n"  # the default stays out of the file
