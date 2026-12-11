@@ -608,16 +608,31 @@ def test_the_prd_names_this_release_and_what_comes_later():
 
 # ---- the 0.3.0 release documents --------------------------------------------------------------------------------------
 
-def test_the_newest_changelog_entry_is_the_apps_version_and_stays_unreleased():
-    """The changelog's first entry is the version ``_version.py`` holds (0.3.0), above 0.2.0 and 0.1.0, and stays "Unreleased"
-    until the release is promoted, when its date is written in the same place (so either is accepted, and nothing else). It
-    has entries, says what a person can now do in plain words (never "ask Claude"), and names the delete and the Obsidian
-    buttons as the app labels them."""
-    from transcript_shelf import _version
+def test_the_newest_changelog_entry_is_the_apps_version_and_says_what_closing_does():
+    """The changelog's first entry is the version ``_version.py`` holds (0.3.1), above 0.3.0, 0.2.0 and 0.1.0, and stays
+    "Unreleased" until the release is promoted, when its date is written in the same place. It says in plain words what
+    closing the window does now, with the tray menu's and the setting's words as the app shows them."""
+    from transcript_shelf import _version, settings_screen
 
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     headings = re.findall(r"^## \[([^\]]+)\]", text, re.MULTILINE)
-    assert headings[:3] == ["0.3.0", "0.2.0", "0.1.0"] and headings[0] == _version.__version__
+    assert headings[:4] == ["0.3.1", "0.3.0", "0.2.0", "0.1.0"] and headings[0] == _version.__version__
+    section = changelog_section("0.3.1")
+    assert re.match(r"\n## \[0\.3\.1\] - (?:Unreleased|20\d\d-[01]\d-[0-3]\d)\n", section)
+    assert re.findall(r"^### (\w+)", section, re.MULTILINE) == ["Changed", "Fixed"]
+    flat = re.sub(r"\s+", " ", section)
+    for piece in ("tray", "**Quit**", "**When I close the window**", "pre-release", "not signed"):
+        assert piece in flat, piece
+    for item in settings_screen._CLOSE_ITEMS:  # the setting's two choices, as Settings labels them
+        assert f"**{item}**" in flat, item
+    assert "ask claude" not in flat.lower()
+    assert not re.search(r"\b(?:TODO|TBD|XXX)\b", section)
+
+
+def test_the_0_3_0_changelog_entry_stays_unreleased_with_its_entries():
+    """The 0.3.0 entry stays "Unreleased" until a promotion writes its date in the same place (so either is accepted, and
+    nothing else). It has entries, says what a person can now do in plain words (never "ask Claude"), and names the delete
+    and the Obsidian buttons as the app labels them."""
     section = changelog_section("0.3.0")
     flat = re.sub(r"\s+", " ", section)
     heading = re.compile(r"\n## \[0\.3\.0\] - (?:Unreleased|20\d\d-[01]\d-[0-3]\d)\n")
@@ -671,19 +686,20 @@ def test_the_0_3_0_entry_says_what_the_code_does_about_obsidian_copy_folder_and_
     assert "two minutes" in "only if it is at most two minutes old"
 
 
-def test_the_prd_names_0_3_0_as_this_release_and_a_pre_release():
-    """The PRD's releases: 0.3.0 is this release and stays a pre-release (a public preview, not promoted); 0.2.0 is
-    the earlier preview, in the past tense and no longer "this release"."""
+def test_the_prd_names_0_3_1_as_this_release_and_a_pre_release():
+    """The PRD's releases: 0.3.1 is this release and stays a pre-release (a public preview, not promoted); 0.3.0 and
+    0.2.0 are earlier previews, no longer "this release"."""
     text = (ROOT / "docs" / "PRD.md").read_text(encoding="utf-8")
     start = text.index("\n## Releases\n")
     following = re.search(r"\n## ", text[start + 1:])
     section = text[start:start + 1 + following.start()] if following else text[start:]
     items = [re.sub(r"\s+", " ", item) for item in re.split(r"\n(?=- )", section) if item.startswith("- ")]
     this = [item for item in items if "(this release)" in item]
-    assert len(this) == 1 and this[0].startswith("- **0.3.0") and "pre-release" in this[0] and "public preview" in this[0]
-    earlier = [item for item in items if item.startswith("- **0.2.0")]
-    assert len(earlier) == 1 and "this release" not in earlier[0] and "earlier" in earlier[0]
-    assert "preview" in earlier[0] and "unsigned" in earlier[0]
+    assert len(this) == 1 and this[0].startswith("- **0.3.1") and "pre-release" in this[0] and "public preview" in this[0]
+    for version in ("0.3.0", "0.2.0"):
+        earlier = [item for item in items if item.startswith(f"- **{version}")]
+        assert len(earlier) == 1 and "this release" not in earlier[0] and "earlier" in earlier[0], version
+        assert "preview" in earlier[0] and "unsigned" in earlier[0] and "pre-release" in earlier[0], version
 
 
 def test_the_live_press_of_the_download_button_is_one_this_release_can_run():
