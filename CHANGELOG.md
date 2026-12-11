@@ -1,6 +1,25 @@
 # Changelog
 All notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [0.3.1] - Unreleased
+
+A small update to the early preview, so it is a pre-release too. By default, closing the window no longer stops
+Transcript Shelf: it keeps running in the tray, so links you share from your phone keep being filed. The installer is still not signed,
+as for 0.3.0.
+
+### Changed
+- Closing the window keeps Transcript Shelf running in the system tray. It goes on filing links and checking your phone
+  inbox; before, closing it while nothing was running quit it, and phone shares waited until you opened it again. The
+  first time, a notification says it is still running and how to quit. To quit, right-click its icon in the tray and
+  choose **Quit** (it still asks first while links run or wait).
+- Settings has **When I close the window**: **Keep running in the tray** (the new default) or **Quit**, which closes
+  the app as before.
+
+### Fixed
+- Shutting down or signing out of Windows with Transcript Shelf open closes it cleanly, without hiding it to the tray or
+  asking about running links first; when it was running in the tray, the next open no longer says it closed
+  unexpectedly.
+
 ## [0.3.0] - Unreleased
 
 The second early preview, so it is a pre-release too. You can now delete a note and finish a hand change from the app
