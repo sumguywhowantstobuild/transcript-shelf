@@ -11,13 +11,13 @@ laptop, ``build\\edgedriver\\msedgedriver.exe`` (docs/TESTING.md says how to get
 """
 
 import base64
+import http.client
 import json
 import os
 import socket
 import subprocess
 import time
 import urllib.error
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -83,6 +83,7 @@ class Edge:
         self._process: subprocess.Popen | None = None
         self._session: str | None = None
         self._base = ""
+        self._connection: http.client.HTTPConnection | None = None
 
     # ---- starting and stopping -----------------------------------------------------------------------------------------
 
@@ -149,6 +150,7 @@ class Edge:
             except (OSError, urllib.error.URLError, BrowserError):
                 pass
         self._session = None
+        self._drop_connection()
         if process is not None:
             if process.poll() is None:
                 subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, stdin=subprocess.DEVNULL,
@@ -160,16 +162,52 @@ class Edge:
 
     # ---- the protocol --------------------------------------------------------------------------------------------------
 
+    def _drop_connection(self) -> None:
+        connection, self._connection = self._connection, None
+        if connection is not None:
+            connection.close()
+
     def _request(self, method: str, path: str, body: dict | None = None, timeout: float = 120):
-        """The reply's ``value`` as the driver sent it (any JSON), or BrowserError for an error status."""
+        """The reply's ``value`` as the driver sent it (any JSON), or BrowserError for an error status.
+
+        Every command goes over one kept-open HTTP/1.1 connection to the driver: a new connection per command left thousands
+        of closed sockets waiting on a CI runner and ran it out of socket addresses (WinError 10048, 2026-12-11). A kept
+        connection the driver has closed (reset, or no reply at all) is opened again once, as HTTP clients do with a pooled
+        connection; a fresh connection that fails is an error at once. A failure is OSError, as before."""
         data = None if body is None else json.dumps(body).encode("utf-8")
-        request = urllib.request.Request(self._base + path, data=data, method=method,
-                                         headers={"Content-Type": "application/json; charset=utf-8"})
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as reply:
-                text = reply.read().decode("utf-8")
-        except urllib.error.HTTPError as error:
-            text = error.read().decode("utf-8", "replace")
+        headers = {"Content-Type": "application/json; charset=utf-8"}
+        for attempt in (1, 2):
+            reused = self._connection is not None
+            if self._connection is None:
+                address = self._base.removeprefix("http://")
+                host, _, port = address.rpartition(":")
+                self._connection = http.client.HTTPConnection(host, int(port), timeout=timeout)
+            connection = self._connection
+            connection.timeout = timeout
+            if connection.sock is not None:
+                connection.sock.settimeout(timeout)
+            try:
+                connection.request(method, path, body=data, headers=headers)
+                reply = connection.getresponse()
+                status, text = reply.status, reply.read().decode("utf-8", "replace")
+            except (http.client.RemoteDisconnected, ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+                # Accepted: a reset after the driver ran a command and before its reply would send that command once more.
+                # On Windows a stale kept connection shows as exactly such a reset, and a driver that resets mid-command has
+                # usually ended, so the second try fails at once with ConnectionRefusedError.
+                self._drop_connection()
+                if reused and attempt == 1:
+                    continue
+                raise
+            except http.client.HTTPException as error:
+                self._drop_connection()
+                raise OSError(f"{method} {path.split('/')[-1]}: {error!r}") from error
+            except BaseException:
+                self._drop_connection()
+                raise
+            if reply.will_close:
+                self._drop_connection()
+            break
+        if status >= 400:
             try:
                 value = json.loads(text).get("value", {})
             except ValueError:
