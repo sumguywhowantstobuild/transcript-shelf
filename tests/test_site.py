@@ -2229,6 +2229,85 @@ def test_the_phones_line_and_the_heros_rail_turn_in_rounded_corners(browser, ser
         assert corner_problems(route_probe(browser)) == [], width
 
 
+# Run in the page: the route's rail (the ``::before`` of the line that holds the stops) and the first stop's marker, as boxes in page
+# coordinates. Either is null when the page has none (a rail that is not drawn, or no marker, is a finding, never a pass).
+START_PROBE = """
+var sx = window.scrollX, sy = window.scrollY;
+var px = function (v) { return parseFloat(v) || 0; };
+var out = {rail: null, marker: null};
+var line = document.querySelector('.line'), marker = document.querySelector('.line .stop .marker');
+if (line) {
+  var lb = line.getBoundingClientRect(), ps = getComputedStyle(line, '::before');
+  if (ps.content !== 'none' && ps.position === 'absolute' && px(ps.width) > 0) {
+    out.rail = {top: lb.top + sy + px(ps.top), bottom: lb.top + sy + px(ps.top) + px(ps.height)};
+  }
+}
+if (marker) {
+  var mb = marker.getBoundingClientRect();
+  if (mb.width > 0 && mb.height > 0) out.marker = {top: mb.top + sy, bottom: mb.bottom + sy};  // a marker that takes no room is not drawn
+}
+return out;
+"""
+
+START_SIZES = PHONE_SIZES + [(1280, 800), (1024, 768), (800, 1000)]  # the phones, the laptop, and the tablet's two looks
+START_PAGES = ["index", "download", "guide"]
+
+
+def start_problems(found: dict) -> list[str]:
+    """The route's rail starts at the middle of the first stop's marker: none of it shows above circle 1."""
+    rail, marker = found["rail"], found["marker"]
+    if not (rail and marker):
+        return [f"the route's rail or its first marker is missing from the page ({rail}, {marker})"]
+    centre = (marker["top"] + marker["bottom"]) / 2
+    problems = []
+    if rail["top"] < marker["top"] - RAIL_TOLERANCE:
+        problems.append(f"the rail is drawn above the first marker: it starts at {rail['top']:.1f}, the marker's top edge is {marker['top']:.1f}")
+    if abs(rail["top"] - centre) > RAIL_TOLERANCE:
+        problems.append(f"the rail starts at {rail['top']:.1f}, not at the first marker's centre {centre:.1f}")
+    return problems
+
+
+def test_the_routes_rail_starts_at_the_first_stops_marker_on_every_page_and_width(browser, served):
+    seen = 0
+    for key in START_PAGES:
+        for width, height in START_SIZES:
+            load(browser, served["soon"], key, width, height, "light")
+            assert start_problems(browser.execute(START_PROBE)) == [], (key, width)
+            seen += 1
+    assert seen == len(START_PAGES) * len(START_SIZES) == 21, seen  # every page at every width was looked at
+
+
+def test_the_start_check_fires_on_a_rail_from_the_top_and_on_a_missing_rail_or_marker(browser, soon_site, tmp_path):
+    """Copies of the built site, each with one change: the rail drawn from ``top: 0`` again (the old stub), no rail at all, and no
+    marker. Each is refused by the start check, at every width and on every page, and the rail from the top by no other route check
+    (the phone-width ones are read on the home page); the unchanged copy passes."""
+    faults = {"none": "", "rail from the top": ".line::before { top: 0; }", "no rail": ".line::before { content: none; }",
+              "no marker": ".line .marker { display: none; }"}
+    for name, rule in faults.items():
+        site = tmp_path / name.replace(" ", "-")
+        shutil.copytree(soon_site, site)
+        css = site / "styles.css"
+        css.write_text(css.read_text(encoding="utf-8") + "\n" + rule + "\n", encoding="utf-8")
+        server = SiteServer(site, HEADERS)
+        try:
+            for key in START_PAGES:
+                for width, height in START_SIZES:
+                    load(browser, server, key, width, height, "light")
+                    problems = start_problems(browser.execute(START_PROBE))
+                    assert bool(problems) == bool(rule), (name, key, width, problems)
+                    if name == "rail from the top":
+                        assert len(problems) == 2 and all("rail" in p for p in problems), (key, width, problems)
+                    if name == "no marker":
+                        assert "missing" in problems[0], (key, width, problems)
+                    if key == "index" and width <= 760:
+                        found = route_probe(browser)
+                        others = {"rail": rail_problems(found), "legend": legend_problems(found), "hero": hero_rail_problems(found), "branch": branch_problems(found, 2),
+                                  "corner": corner_problems(found), "dots": dot_problems(found)}
+                        assert not any(others.values()) or name == "no rail", (name, width, others)  # no other route check fires
+        finally:
+            server.close()
+
+
 def test_the_route_checks_fire_on_each_planted_fault_and_on_no_other(browser, soon_site, tmp_path):
     """Copies of the built site with one fault each: the hero's rail 15 px off the route's, the legend's rail back (as a side border
     with the circles kept where they are, and as a drawn ``::before`` on each item), a legend circle moved off the route's rail, the
