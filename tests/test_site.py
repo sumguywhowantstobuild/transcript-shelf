@@ -14,6 +14,7 @@ import importlib
 import json
 import re
 import shutil
+import socket
 import socketserver
 import subprocess
 import sys
@@ -1161,10 +1162,22 @@ class SiteServer:
     browser would then do). Every request is recorded."""
 
     def __init__(self, root: Path, headers: dict | None = None) -> None:
-        self.root, self.headers, self.requests = Path(root), headers, []
+        self.root, self.headers, self.requests, self.connections = Path(root), headers, [], 0
+        self._open: list[socket.socket] = []
+        self._lock = threading.Lock()
         site = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            # HTTP/1.1 keeps a connection open for the next file (every answer carries its Content-Length): one connection
+            # per file ran a CI runner out of buffer space (net::ERR_NO_BUFFER_SPACE, 2026-12-10 and 2026-12-11).
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                super().setup()
+                with site._lock:
+                    site.connections += 1
+                    site._open.append(self.request)
+
             def log_message(self, *args):
                 pass
 
@@ -1177,8 +1190,18 @@ class SiteServer:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self) -> None:
+        """Stops the server and cuts every connection it kept open, so a later server on the same port can never be
+        answered by this one's threads over a connection Edge kept."""
         self.server.shutdown()
         self.server.server_close()
+        with self._lock:
+            kept, self._open = self._open, []
+        for connection in kept:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # already closed by the other end
+            connection.close()
 
     def _serve(self, request) -> None:
         path = unquote(urlsplit(request.path).path)
@@ -1404,6 +1427,26 @@ def test_the_profile_check_reads_the_accounts_a_profile_holds(tmp_path):
     preferences.write_text("not json", encoding="utf-8")
     with pytest.raises(edge_webdriver.BrowserError):
         edge_webdriver.signed_in_accounts(tmp_path)
+
+
+def test_the_page_server_keeps_a_connection_open_for_the_next_file(browser, released_site, tmp_path):
+    """The page server hung up after every file, so Edge opened a new connection for each file of each page, thousands a
+    run, and a CI runner ran out of buffer space (net::ERR_NO_BUFFER_SPACE loading styles.css, 2026-12-10 and 2026-12-11).
+    It now answers over HTTP/1.1 and keeps the connection open, as Cloudflare does: the three pages' files come over far
+    fewer connections than there are files."""
+    server = SiteServer(released_site, HEADERS)
+    files = 0
+    try:
+        for key in ("index", "download", "guide"):
+            page = load(browser, server, key, 1280, 800, "dark")  # load() empties server.requests first, so count per page
+            assert all(status == 200 for url, status in page["statuses"] if url.startswith(server.origin)), page["statuses"]
+            files += len(page["served"])
+        served = server.connections, files
+    finally:
+        server.close()
+    connections, files = served
+    assert files >= 8, served  # enough files that one connection each would show
+    assert 1 <= connections <= files // 2, served  # 0 would mean nothing was counted, not a good server
 
 
 def test_the_browser_is_private_and_holds_no_signed_in_account(browser, served):
