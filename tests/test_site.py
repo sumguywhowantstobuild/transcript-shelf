@@ -8,11 +8,13 @@ fails on zero, and each is shown to fire on a planted fault.
 """
 
 import hashlib
+import http.client
 import http.server
 import importlib
 import json
 import re
 import shutil
+import socket
 import socketserver
 import subprocess
 import sys
@@ -1160,10 +1162,22 @@ class SiteServer:
     browser would then do). Every request is recorded."""
 
     def __init__(self, root: Path, headers: dict | None = None) -> None:
-        self.root, self.headers, self.requests = Path(root), headers, []
+        self.root, self.headers, self.requests, self.connections = Path(root), headers, [], 0
+        self._open: list[socket.socket] = []
+        self._lock = threading.Lock()
         site = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
+            # HTTP/1.1 keeps a connection open for the next file (every answer carries its Content-Length): one connection
+            # per file ran a CI runner out of buffer space (net::ERR_NO_BUFFER_SPACE, 2026-12-10 and 2026-12-11).
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                super().setup()
+                with site._lock:
+                    site.connections += 1
+                    site._open.append(self.request)
+
             def log_message(self, *args):
                 pass
 
@@ -1176,8 +1190,18 @@ class SiteServer:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self) -> None:
+        """Stops the server and cuts every connection it kept open, so a later server on the same port can never be
+        answered by this one's threads over a connection Edge kept."""
         self.server.shutdown()
         self.server.server_close()
+        with self._lock:
+            kept, self._open = self._open, []
+        for connection in kept:
+            try:
+                connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # already closed by the other end
+            connection.close()
 
     def _serve(self, request) -> None:
         path = unquote(urlsplit(request.path).path)
@@ -1298,6 +1322,95 @@ def test_the_edge_helper_fails_with_a_plain_message_when_there_is_no_driver(tmp_
     assert edge_webdriver.find_driver(environ={"EDGEWEBDRIVER": str(here / "msedgedriver.exe")}, root=tmp_path) == here / "msedgedriver.exe"
 
 
+class _CountingDriver(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    """A stand-in for msedgedriver's HTTP end: answers every request with ``{"value": <the path>}`` over HTTP/1.1 keep-alive,
+    counts the connections it accepted, and with ``close_after`` set drops each connection after that many replies."""
+    daemon_threads = True
+
+    def __init__(self, close_after: int = 0) -> None:
+        self.connections = 0
+        self.close_after = close_after
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            replies = 0
+
+            def setup(self):
+                super().setup()
+                outer.connections += 1
+
+            def _answer(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                status = 404 if self.path.endswith("/missing") else 200
+                body = json.dumps({"value": {"message": "no such thing"} if status == 404 else self.path}).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                self.replies += 1
+                if outer.close_after and self.replies >= outer.close_after:
+                    self.close_connection = True
+
+            do_GET = do_POST = do_DELETE = _answer
+
+            def log_message(self, *args):
+                pass
+
+        super().__init__(("127.0.0.1", 0), Handler)
+
+
+def _talk_to(server: _CountingDriver, tmp_path) -> "edge_webdriver.Edge":
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    edge = edge_webdriver.Edge(tmp_path, driver=tmp_path / "msedgedriver.exe")
+    edge._base = f"http://127.0.0.1:{server.server_address[1]}"
+    return edge
+
+
+def test_the_edge_helper_sends_a_sessions_commands_over_one_connection(tmp_path, monkeypatch):
+    """A new connection per command ran the CI runner out of socket addresses (WinError 10048, 2026-12-11): every command of
+    one session goes over one kept-open connection, an error status is still BrowserError, and a connection the driver
+    closed is opened again rather than failing the command."""
+    server = _CountingDriver()
+    edge = _talk_to(server, tmp_path)
+    try:
+        answers = [edge._request("POST", f"/session/s/execute/sync/{n}", {"script": "", "args": []}) for n in range(50)]
+        assert answers == [f"/session/s/execute/sync/{n}" for n in range(50)]
+        with pytest.raises(edge_webdriver.BrowserError, match="no such thing"):
+            edge._request("GET", "/session/s/missing")
+        assert edge._request("GET", "/status") == "/status"
+        assert server.connections == 1, server.connections
+    finally:
+        edge.close()
+        server.shutdown()
+        server.server_close()
+
+    dropping = _CountingDriver(close_after=2)
+    edge = _talk_to(dropping, tmp_path)
+    try:
+        assert [edge._request("GET", f"/n/{n}") for n in range(6)] == [f"/n/{n}" for n in range(6)]
+        assert dropping.connections == 3, dropping.connections
+    finally:
+        edge.close()
+        dropping.shutdown()
+        dropping.server_close()
+
+    # Nothing listening: a fresh connection that fails is an OSError at once, as the callers expect, and is not tried again.
+    edge = edge_webdriver.Edge(tmp_path, driver=tmp_path / "msedgedriver.exe")
+    edge._base = f"http://127.0.0.1:{edge_webdriver._free_port()}"
+    tries = []
+    real = http.client.HTTPConnection.connect
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", lambda self: (tries.append(1), real(self))[1])
+    with pytest.raises(OSError):
+        edge._request("GET", "/status")
+    assert tries == [1], tries
+    edge.close()
+
+
 def test_the_profile_check_reads_the_accounts_a_profile_holds(tmp_path):
     preferences = tmp_path / "Default" / "Preferences"
     preferences.parent.mkdir()
@@ -1314,6 +1427,26 @@ def test_the_profile_check_reads_the_accounts_a_profile_holds(tmp_path):
     preferences.write_text("not json", encoding="utf-8")
     with pytest.raises(edge_webdriver.BrowserError):
         edge_webdriver.signed_in_accounts(tmp_path)
+
+
+def test_the_page_server_keeps_a_connection_open_for_the_next_file(browser, released_site, tmp_path):
+    """The page server hung up after every file, so Edge opened a new connection for each file of each page, thousands a
+    run, and a CI runner ran out of buffer space (net::ERR_NO_BUFFER_SPACE loading styles.css, 2026-12-10 and 2026-12-11).
+    It now answers over HTTP/1.1 and keeps the connection open, as Cloudflare does: the three pages' files come over far
+    fewer connections than there are files."""
+    server = SiteServer(released_site, HEADERS)
+    files = 0
+    try:
+        for key in ("index", "download", "guide"):
+            page = load(browser, server, key, 1280, 800, "dark")  # load() empties server.requests first, so count per page
+            assert all(status == 200 for url, status in page["statuses"] if url.startswith(server.origin)), page["statuses"]
+            files += len(page["served"])
+        served = server.connections, files
+    finally:
+        server.close()
+    connections, files = served
+    assert files >= 8, served  # enough files that one connection each would show
+    assert 1 <= connections <= files // 2, served  # 0 would mean nothing was counted, not a good server
 
 
 def test_the_browser_is_private_and_holds_no_signed_in_account(browser, served):
