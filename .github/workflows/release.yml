@@ -1,19 +1,26 @@
 name: Release
 
-# Makes a draft release for a tag that already exists. Nothing here makes anything public: that is a person's click on GitHub,
-# after the draft's own installer has been downloaded and both attestations checked (scripts/release_guard.py verify).
+# Makes a draft release for a version tag and the commit it names, and, while the switch (the repository variable
+# RELEASE_ON_MERGE) is `on`, makes it public as a pre-release. It starts only by hand (`workflow_dispatch`): `ship.yml` starts it
+# through the API when a merge changed the version, which a person can also do, and either way the certificates of what it
+# signs say `workflow_dispatch` on `release.yml` on `main`. With the switch off, or when the tag already existed as the run
+# began (a version that was pulled back, a re-run of everything, a later start by hand), or when another run of the version already
+# got as far as a draft, the run ends at a draft: making that public is a person's click on GitHub, after the draft's own installer
+# has been downloaded and both attestations checked (scripts/release_guard.py verify).
 #
-# Who may run this is decided outside this file, by three controls and no more. Only the owner can push a branch. The `attest`
-# and `draft` jobs run in the GitHub environment `release`, whose deployment rule allows only `main` and which waits for the
-# owner's approval, so a run from another branch gets no approval there; but the environment is named by this file, so a branch
-# copy of it could leave the environment out, and what that copy signs is stopped only by `verify`, which accepts nothing but
-# `release.yml` on `main` (`--signer-workflow` and `--source-ref`) and is run before anything is made public. A tag ruleset
-# on `v*` lets only the owner create a release tag and lets nobody move or delete one.
+# Who may run this is decided outside this file, by three controls and no more. Only the owner can push a branch. The `attest`,
+# `draft` and `publish` jobs run in the GitHub environment `release`, whose deployment rule allows only `main`, so a run from
+# another branch gets no approval there; but the environment is named by this file, so a branch copy of it could leave the
+# environment out, and what that copy signs is stopped only by `verify`, which accepts nothing but `release.yml` on `main`
+# (`--signer-workflow` and `--source-ref`) and is run before anything is made public by hand, and by the page's own build and
+# the upgrade test, which accept the same. A tag ruleset on `v*` lets nobody move or delete a release tag.
 #
 # The jobs, each holding only what it needs:
 #   authorize  read-only. Runs the guard from the workflow's own commit (main's) before anything of the tag is built: the run is
-#              main's, the tag is a plain release tag whose commit is on main, the tag and the app's version at that commit are
-#              the same, and every job of CI's push run on main for that commit succeeded on its latest attempt.
+#              main's, the commit to release is on main, the tag (new, or already naming exactly that commit), the app's version
+#              and the changelog agree, the version is higher than every published one, and every job of CI's push run on main
+#              for that commit succeeded on its latest attempt. It writes the version's release notes beside the guard, and says
+#              whether the tag was there when the run began.
 #   build      read-only. The reusable workflow CI runs on every pull request and push to main: it builds the installer from the
 #              tag's commit and runs the install, upgrade, step back and uninstall checks on those exact bytes (the step back,
 #              the older installer over the newer install, is on for the release and off for a push or a pull request). It also
@@ -24,25 +31,42 @@ name: Release
 #              version inside it.
 #   attest     signs, no checkout. The installer's digest, by digest: GitHub's build provenance, and a second statement that
 #              binds the tag, the tag's commit and the digest together.
-#   draft      writes the release, no checkout. One draft pre-release for the tag with the installer and its .sha256, each
-#              downloaded again and compared; any failure deletes only the draft this run made.
+#   draft      writes the release, no checkout. The version tag is made here, last of the checks and just before the draft,
+#              because a tag can never be moved or deleted: a plain tag on the commit, or one left by an earlier run that names
+#              exactly that commit. Then one draft pre-release for the tag with the notes, the installer and its .sha256, each
+#              file downloaded again and compared; any failure deletes only the draft this run made, never the tag.
+#   publish    writes the release, no checkout, only while the switch is on and only when the tag did not exist as the run began.
+#              It downloads the draft's files again and checks them against the build, GitHub's own digests, the tag and both
+#              statements, makes the release public as a pre-release with one call, and reads it back. It refuses when an earlier
+#              attempt of this run already started a publish job or finished another draft, and when another release run of the
+#              version got as far as its draft (a re-run of one job keeps the earlier answers, so a version published and then
+#              deleted could otherwise come back). Nothing is ever deleted or changed back after the call.
+#   site       starts the download page's build once a release is public, and holds the right to start a workflow and nothing else.
 #
 # The jobs that sign and write have no checkout: the guard reaches them as one file from the first job, and each checks its
-# digest before running it. The tag's name is a workflow input and reaches the guard only through an environment variable;
-# every later job takes the tag, the commit and the version from the guard's own output, after the guard checked their shape,
-# and the build gets the commit, never the tag's name.
+# digest before running it (the release notes, beside the guard, are checked the same way by the job that uses them). The tag's
+# name and the commit are workflow inputs and reach the guard only through an environment variable; every later job takes the
+# tag, the commit and the version from the guard's own output, after the guard checked their shape, and the build gets the
+# commit, never the tag's name.
 #
-# The approval window: `attest` and `draft` each wait for a person's approval. Everything they download (the guard and the
-# tested installer) is kept for seven days, so an approval up to a week late still finds all of it; after that the release is
-# started again.
+# The approval window: `attest`, `draft` and `publish` each wait for a person's approval while the environment asks for one.
+# Everything they download (the guard, the notes and the tested installer) is kept for seven days, so an approval up to a week
+# late still finds all of it; after that the release is started again.
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: The release tag, for example v0.2.0. It must already exist, on main.
+        description: The release tag, for example v0.2.0. It is made by this run if it does not exist yet; if it does, it must name the commit below.
         required: true
         type: string
+      source:
+        description: The full hash of the commit to release. It must be on main, and the app's version at that commit must be the tag's.
+        required: true
+        type: string
+
+# The run is titled by its tag, which is how `ship` (and a person) can tell that a release for it is already running.
+run-name: Release ${{ inputs.tag }}
 
 permissions: {}
 
@@ -63,7 +87,9 @@ jobs:
       tag: ${{ steps.guard.outputs.tag }}
       source: ${{ steps.guard.outputs.source }}
       version: ${{ steps.guard.outputs.version }}
+      tag-existed: ${{ steps.guard.outputs.tag-existed }}
       guard-sha256: ${{ steps.fingerprint.outputs.sha256 }}
+      notes-sha256: ${{ steps.fingerprint.outputs.notes-sha256 }}
     steps:
       # The workflow's own commit, with all history: the guard needs it to tell whether the tag's commit is on main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,23 +100,31 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
+      # The guard writes the version's release notes into the folder that is kept below, beside the guard itself.
       - name: Check the tag, main and every CI job
         id: guard
         env:
           TAG: ${{ inputs.tag }}
+          SOURCE: ${{ inputs.source }}
           GITHUB_TOKEN: ${{ github.token }}
+          NOTES_FILE: ${{ runner.temp }}/release-guard/release-notes.md
         run: python scripts/release_guard.py authorize
-      - name: Take the guard's digest
+      # The digest is of the file that ran; the copy goes beside the notes, so both sit at the artifact's root and the later jobs
+      # find the guard where they always looked. Each later job checks both digests before it uses either file.
+      - name: Take the guard's digest and the notes' digest
         id: fingerprint
         shell: bash
         run: |
           hash=$(sha256sum scripts/release_guard.py | cut -d ' ' -f 1)
+          cp scripts/release_guard.py "$RUNNER_TEMP/release-guard/release_guard.py"
+          notes=$(sha256sum "$RUNNER_TEMP/release-guard/release-notes.md" | cut -d ' ' -f 1)
           echo "sha256=$hash" >> "$GITHUB_OUTPUT"
-      - name: Keep the guard for the jobs that sign and write
+          echo "notes-sha256=$notes" >> "$GITHUB_OUTPUT"
+      - name: Keep the guard and the notes for the jobs that sign and write
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-guard
-          path: scripts/release_guard.py
+          path: ${{ runner.temp }}/release-guard
           retention-days: 7
           if-no-files-found: error
           overwrite: true
@@ -245,6 +279,9 @@ jobs:
     environment: release
     permissions:
       contents: write
+    outputs:
+      draft-id: ${{ steps.draft.outputs.draft-id }}
+      draft-attempt: ${{ steps.draft.outputs.draft-attempt }} # the attempt of this run that made the draft
     steps:
       - name: Fetch the guard
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -259,6 +296,12 @@ jobs:
           GUARD: ${{ runner.temp }}/guard/release_guard.py
           GUARD_SHA256: ${{ needs.authorize.outputs.guard-sha256 }}
         run: echo "$GUARD_SHA256  $GUARD" | sha256sum --check --strict -
+      - name: Check the notes are the file the first job wrote
+        shell: bash
+        env:
+          NOTES: ${{ runner.temp }}/guard/release-notes.md
+          NOTES_SHA256: ${{ needs.authorize.outputs.notes-sha256 }}
+        run: echo "$NOTES_SHA256  $NOTES" | sha256sum --check --strict -
       - name: Fetch the installer the build smoke-tested
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -272,6 +315,19 @@ jobs:
           VERSION: ${{ needs.authorize.outputs.version }}
           EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
         run: python3 "$GUARD" check-installer
+      # The version tag is made here, after the build, the inspection and both statements have passed and just before the draft,
+      # because a tag can never be moved or deleted. A plain tag on the commit that was built; one that is already there (left by
+      # an earlier run of this version that failed after making it) is used again only if it names exactly that commit. The
+      # clean-up step below never touches it.
+      - name: Make the version tag on the commit that was built
+        id: tag
+        shell: bash
+        env:
+          GUARD: ${{ runner.temp }}/guard/release_guard.py
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.authorize.outputs.tag }}
+          SOURCE: ${{ needs.authorize.outputs.source }}
+        run: python3 "$GUARD" make-tag
       # The draft's id is written to DRAFT_ID_FILE the moment the draft exists. A release or draft for the tag that already
       # exists stops the step with nothing changed. Everything the guard uploads is downloaded again and compared before this
       # step ends; a failure inside it deletes the draft it made, and no other.
@@ -287,6 +343,7 @@ jobs:
           EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
           INSTALLER_DIR: ${{ runner.temp }}/installer
           DRAFT_ID_FILE: ${{ runner.temp }}/draft-id.txt
+          NOTES_FILE: ${{ runner.temp }}/guard/release-notes.md
         run: python3 "$GUARD" draft
       # What the step above could not clean up (the job cancelled or timed out half-way): the recorded draft, and only while it
       # is still a draft. It runs only after the guard passed its digest check and the draft step has started: a guard that
@@ -300,3 +357,77 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           DRAFT_ID_FILE: ${{ runner.temp }}/draft-id.txt
         run: python3 "$GUARD" discard-draft
+
+  # Makes the draft public as a pre-release, and nothing else. It runs only while the switch is on and only when the tag was not
+  # there as the run began: a version that was pulled back keeps its tag, so a re-run of everything, a start by hand or the next
+  # merge ends at a draft. The guard checks both conditions again from its environment (the condition here is a saving) and
+  # refuses when an earlier attempt, or another run of the version, may have made it public before. No checkout and no status
+  # function in the condition: a job that failed before it cannot be skipped past.
+  publish:
+    name: Publish the pre-release
+    needs: [authorize, build, inspect, attest, draft]
+    if: vars.RELEASE_ON_MERGE == 'on' && needs.authorize.outputs.tag-existed == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+      attestations: read # `gh attestation verify` on the draft's installer
+      actions: read # the jobs of this run's earlier attempts and of the version's other runs
+    steps:
+      - name: Fetch the guard
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-guard
+          path: ${{ runner.temp }}/guard
+      - name: Check the guard is the file the first job ran
+        shell: bash
+        env:
+          GUARD: ${{ runner.temp }}/guard/release_guard.py
+          GUARD_SHA256: ${{ needs.authorize.outputs.guard-sha256 }}
+        run: echo "$GUARD_SHA256  $GUARD" | sha256sum --check --strict -
+      # The token reaches this one step, as `GITHUB_TOKEN` for the guard and as `GH_TOKEN` for the `gh` it runs.
+      - name: Publish the draft as a pre-release and read it back
+        shell: bash
+        env:
+          GUARD: ${{ runner.temp }}/guard/release_guard.py
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ON_MERGE: ${{ vars.RELEASE_ON_MERGE }}
+          TAG_EXISTED: ${{ needs.authorize.outputs.tag-existed }}
+          RELEASE_ID: ${{ needs.draft.outputs.draft-id }}
+          DRAFT_ATTEMPT: ${{ needs.draft.outputs.draft-attempt }}
+          TAG: ${{ needs.authorize.outputs.tag }}
+          SOURCE: ${{ needs.authorize.outputs.source }}
+          VERSION: ${{ needs.authorize.outputs.version }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+          WORK_DIR: ${{ runner.temp }}/published
+        run: python3 "$GUARD" publish
+
+  # Starts the download page's build, which picks the newest good release by itself. It exists only after a release was made public:
+  # with `publish` skipped (the switch off, or the tag already there) or failed, this job is skipped too.
+  site:
+    name: Start the download page build
+    needs: [authorize, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # to start a workflow, and nothing else
+    steps:
+      - name: Fetch the guard
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-guard
+          path: ${{ runner.temp }}/guard
+      - name: Check the guard is the file the first job ran
+        shell: bash
+        env:
+          GUARD: ${{ runner.temp }}/guard/release_guard.py
+          GUARD_SHA256: ${{ needs.authorize.outputs.guard-sha256 }}
+        run: echo "$GUARD_SHA256  $GUARD" | sha256sum --check --strict -
+      - name: Start the site's build on main
+        shell: bash
+        env:
+          GUARD: ${{ runner.temp }}/guard/release_guard.py
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 "$GUARD" start-site

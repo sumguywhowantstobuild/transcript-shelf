@@ -3,12 +3,14 @@ name: Site
 # Builds the download page from main and, only once Ariel turns the deploy on, uploads exactly that verified build to Cloudflare Pages.
 # Three jobs, and the token is in the last step of the last one:
 #   site-tests  the page's tests and these workflow checks, on the commit being deployed
-#   build       scripts/site_build.py downloads the published installer once and verifies its digest and both attestations before it
-#               writes a page; any refusal fails the job and no artifact is made. It holds no Cloudflare secret.
-#   upload      in the `site` environment (main only, Ariel's approval on each run), and only while the repository variable
-#               SITE_DEPLOY is `on`. It installs the locked deploy tool without scripts, takes the build's folder as it is,
-#               repeats the build's check that this run's commit is still main's head (an approval can come days late), and
-#               runs one command with the token. Nothing here rebuilds, edits or checks out anything else.
+#   build       scripts/site_build.py picks the release the page offers (site/release.json: the newest good one, or one held
+#               version), downloads its installer once and verifies its digest and both attestations before it writes a page;
+#               any refusal fails the job and no artifact is made. It holds no Cloudflare secret.
+#   upload      in the `site` environment (main only, with an approval while the environment asks for one), and only while the
+#               repository variable SITE_DEPLOY is `on`. It installs the locked deploy tool without scripts, takes the build's folder as it is,
+#               repeats the build's check that this is the run's first attempt and its commit is still main's head (an approval
+#               can come days late), and runs one command with the token. Nothing here rebuilds, edits or checks out anything else.
+# Only a first attempt goes on: re-running a run, or only its failed jobs, is refused, and a new start builds afresh.
 # Turning the repository variable SITE_DEPLOY off (or deleting it) stops every upload; the tests and the build still run.
 
 on:
@@ -64,14 +66,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # A run is for the commit it started on. Re-running an old run would build that commit's release.json, which may name a
-      # release that has since been withdrawn; so the build refuses unless this commit is still main's head.
+      # A run is for the commit it started on, and a withdrawal no longer changes a file on main: it is a line in the release's
+      # notes on GitHub. So main's head alone no longer tells an old run from a new one, and a re-run could put a withdrawn
+      # version back (or rebuild a release.json that main has since changed). The attempt number does: only the first attempt of a
+      # run goes on, and a new start builds afresh from what GitHub says now. The attempt is checked before GitHub is asked
+      # anything, and main's head is still required to be this run's commit.
       - name: Refuse unless this run's commit is still the head of main
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_SHA: ${{ github.sha }}
           REPOSITORY: ${{ github.repository }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
+          if [ "$RUN_ATTEMPT" != "1" ]; then
+            echo "::error::this is attempt ${RUN_ATTEMPT:-unknown} of a run: a re-run is refused, so start a new run on main instead"
+            exit 1
+          fi
           head="$(gh api "repos/$REPOSITORY/git/ref/heads/main" --jq .object.sha)"
           if [ -z "$head" ] || [ "$head" != "$RUN_SHA" ]; then
             echo "::error::this run is for ${RUN_SHA} but main is at ${head:-an unknown commit}: start a new run on main, do not re-run an old one"
@@ -120,14 +130,19 @@ jobs:
         with:
           name: site-build
           path: ${{ runner.temp }}/site-files
-      # The approval above can come days after the build job's check, and a commit that withdraws the release may have landed
-      # since: the same read-only check again, right before the token is used.
+      # The approval above can come days after the build job's check, and a commit may have landed on main since: the same
+      # read-only check again (a byte-equal copy of the build job's, attempt number included), right before the token is used.
       - name: Refuse unless this run's commit is still the head of main
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_SHA: ${{ github.sha }}
           REPOSITORY: ${{ github.repository }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
+          if [ "$RUN_ATTEMPT" != "1" ]; then
+            echo "::error::this is attempt ${RUN_ATTEMPT:-unknown} of a run: a re-run is refused, so start a new run on main instead"
+            exit 1
+          fi
           head="$(gh api "repos/$REPOSITORY/git/ref/heads/main" --jq .object.sha)"
           if [ -z "$head" ] || [ "$head" != "$RUN_SHA" ]; then
             echo "::error::this run is for ${RUN_SHA} but main is at ${head:-an unknown commit}: start a new run on main, do not re-run an old one"

@@ -22,10 +22,15 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 CI = WORKFLOWS / "ci.yml"
 BUILD = WORKFLOWS / "build-installer.yml"
 RELEASE = WORKFLOWS / "release.yml"
+SHIP = WORKFLOWS / "ship.yml"
 SITE_WORKFLOW = WORKFLOWS / "site.yml"
 SITE_FOLDER = ROOT / "site"
 GUARD_PATH = "scripts/release_guard.py"
 REUSABLE = "./.github/workflows/build-installer.yml"
+# The folder the first release job fills and keeps as the one artifact: the guard and, beside it, the release notes.
+KEPT_FOLDER = "${{ runner.temp }}/release-guard"
+NOTES_FILE = KEPT_FOLDER + "/release-notes.md"
+RELEASE_JOBS = ["authorize", "build", "inspect", "attest", "draft", "publish", "site"]
 
 
 @cache
@@ -76,7 +81,7 @@ def step_index(job: dict, fragment: str, field: str = "name") -> int:
 
 def all_workflows() -> list[Path]:
     found = sorted(WORKFLOWS.glob("*.yml"))
-    assert {path.name for path in found} >= {"ci.yml", "build-installer.yml", "release.yml", "site.yml"}
+    assert {path.name for path in found} >= {"ci.yml", "build-installer.yml", "release.yml", "ship.yml", "site.yml"}
     return found
 
 
@@ -86,15 +91,21 @@ def test_the_release_workflow_starts_only_by_hand_and_authorize_comes_first():
     workflow = load(RELEASE)
     assert list(triggers(workflow)) == ["workflow_dispatch"]  # no push, tag, schedule or pull request can start a release
     inputs = triggers(workflow)["workflow_dispatch"]["inputs"]
-    assert list(inputs) == ["tag"] and inputs["tag"]["required"] is True and inputs["tag"]["type"] == "string"
+    # The tag's name and the commit it is to name: `ship` gives both, and so does a person starting it by hand.
+    assert list(inputs) == ["tag", "source"]
+    assert all(inputs[name]["required"] is True and inputs[name]["type"] == "string" for name in inputs)
     jobs = workflow["jobs"]
-    assert list(jobs) == ["authorize", "build", "inspect", "attest", "draft"]
+    assert list(jobs) == RELEASE_JOBS
     assert needs(jobs["authorize"]) == set()
     assert needs(jobs["build"]) == {"authorize"}
     assert needs(jobs["inspect"]) == {"authorize", "build"}
     assert needs(jobs["attest"]) == {"authorize", "build", "inspect"}
     assert needs(jobs["draft"]) == {"authorize", "build", "inspect", "attest"}
-    assert [name for name, job in jobs.items() if "if" in job] == []  # no job can be skipped past the guard
+    assert needs(jobs["publish"]) == {"authorize", "build", "inspect", "attest", "draft"}
+    assert needs(jobs["site"]) == {"authorize", "publish"}
+    # Only `publish` can be skipped (by the switch and by a tag that was already there); `site` follows it. No job can be skipped
+    # past the guard: every job after the first needs it, and none names a status function.
+    assert [name for name, job in jobs.items() if "if" in job] == ["publish"]
     authorize = jobs["authorize"]
     checkouts = [step for step in steps_of(authorize) if step.get("uses", "").startswith("actions/checkout@")]
     assert len(checkouts) == 1
@@ -102,11 +113,15 @@ def test_the_release_workflow_starts_only_by_hand_and_authorize_comes_first():
     assert checkouts[0]["with"] == {"ref": "${{ github.sha }}", "fetch-depth": 0, "persist-credentials": False}
     (guard_step,) = [step for step in steps_of(authorize) if "authorize" in step.get("run", "")]
     assert guard_step["run"] == f"python {GUARD_PATH} authorize"
-    assert guard_step["env"] == {"TAG": "${{ inputs.tag }}", "GITHUB_TOKEN": "${{ github.token }}"}
+    assert guard_step["env"] == {"TAG": "${{ inputs.tag }}", "SOURCE": "${{ inputs.source }}", "GITHUB_TOKEN": "${{ github.token }}",
+                                 "NOTES_FILE": NOTES_FILE}
     assert guard_step["id"] == "guard" and "${{" not in guard_step["run"]
-    # The tag's text is typed by a person: it reaches code only as an environment variable, and only the guard reads it.
-    assert count_in(jobs, "inputs.tag") == 1
-    assert count_in(workflow["concurrency"], "inputs.tag") == 1
+    # The tag's text is typed by a person: it reaches code only as an environment variable, and only the guard reads it. The same
+    # goes for the commit (typed by a person or given by `ship`).
+    assert count_in(jobs, "inputs.tag") == 1 and count_in(jobs, "inputs.source") == 1
+    assert count_in(workflow["concurrency"], "inputs.tag") == 1 and count_in(workflow["concurrency"], "inputs.source") == 0
+    # The run is titled by its tag, which is how `ship` and a person find out that a release for it is already running.
+    assert workflow["run-name"] == "Release ${{ inputs.tag }}"
     assert "github.event.inputs" not in RELEASE.read_text(encoding="utf-8")
     assert "github.ref_name" not in RELEASE.read_text(encoding="utf-8")
 
@@ -115,7 +130,9 @@ def test_later_jobs_get_the_peeled_sha_not_the_tag():
     jobs = jobs_of(RELEASE)
     outputs = jobs["authorize"]["outputs"]
     assert outputs == {"tag": "${{ steps.guard.outputs.tag }}", "source": "${{ steps.guard.outputs.source }}",
-                       "version": "${{ steps.guard.outputs.version }}", "guard-sha256": "${{ steps.fingerprint.outputs.sha256 }}"}
+                       "version": "${{ steps.guard.outputs.version }}", "tag-existed": "${{ steps.guard.outputs.tag-existed }}",
+                       "guard-sha256": "${{ steps.fingerprint.outputs.sha256 }}",
+                       "notes-sha256": "${{ steps.fingerprint.outputs.notes-sha256 }}"}
     assert jobs["build"]["uses"] == REUSABLE
     # The commit, never the tag's name; and the release always runs the step back and always needs a published release to upgrade
     # from (a literal true each, not an expression).
@@ -124,12 +141,12 @@ def test_later_jobs_get_the_peeled_sha_not_the_tag():
     text = RELEASE.read_text(encoding="utf-8")
     assert "refs/tags" not in text and "git fetch" not in text and "git checkout" not in text
     later = {name: job for name, job in jobs.items() if name != "authorize"}
-    assert len(later) == 4 and all(count_in(job, "inputs.tag") == 0 for job in later.values())
+    assert len(later) == 6 and all(count_in(job, "inputs.") == 0 for job in later.values())
     # What each later job takes from the guard is a named output of the first job (never a re-reading of the input).
     used = set(re.findall(r"needs\.authorize\.outputs\.([a-z0-9-]+)", json.dumps(later)))
-    assert used == {"source", "tag", "version", "guard-sha256"}, used
-    # The first job's source output is the guard's: a full commit hash (the unit tests prove the guard peels the tag).
-    for name in ("attest", "draft"):
+    assert used == {"source", "tag", "version", "tag-existed", "guard-sha256", "notes-sha256"}, used
+    # The first job's source output is the guard's: a full commit hash (the unit tests prove the guard checks it).
+    for name in ("attest", "draft", "publish"):
         source_uses = re.findall(r"\$\{\{\s*([^}]*source[^}]*)\}\}", json.dumps(jobs[name]))
         assert source_uses and all(use.strip() == "needs.authorize.outputs.source" for use in source_uses), (name, source_uses)
 
@@ -142,13 +159,15 @@ def test_jobs_hold_only_their_own_permissions():
     assert workflow["permissions"] == {}  # the top level grants nothing
     # The build reads the published release's attestations (`gh attestation verify`), and nothing more than that is new.
     expected = {"authorize": {"contents": "read", "actions": "read"}, "build": {"contents": "read", "attestations": "read"}, "inspect": {},
-                "attest": {"id-token": "write", "attestations": "write"}, "draft": {"contents": "write"}}
+                "attest": {"id-token": "write", "attestations": "write"}, "draft": {"contents": "write"},
+                # publish writes the release (and reads the run's earlier attempts and the statements); site only starts a workflow
+                "publish": {"contents": "write", "attestations": "read", "actions": "read"}, "site": {"actions": "write"}}
     assert {name: job["permissions"] for name, job in jobs.items()} == expected  # every job says its own, none is left to a default
     writers = {name for name, job in jobs.items() if "write" in json.dumps(job["permissions"])}
-    assert writers == {"attest", "draft"}
+    assert writers == {"attest", "draft", "publish", "site"}
     # The jobs that sign and publish have no checkout and no copy of the repository's code: they run the guard file the first
     # job kept, after checking its digest.
-    for name in ("attest", "draft", "inspect"):
+    for name in ("attest", "draft", "inspect", "publish", "site"):
         job = jobs[name]
         assert not [s for s in steps_of(job) if s.get("uses", "").startswith("actions/checkout@")], name
         assert "uses" not in job and not [t for t in run_texts(job) if re.search(r"\bgit\b", t)], name
@@ -160,11 +179,19 @@ def test_jobs_hold_only_their_own_permissions():
     assert jobs_of(CI)["installer"]["permissions"] == {"contents": "read", "attestations": "read"}
     assert [name for name, job in jobs_of(CI).items() if "attestations" in job.get("permissions", {})] == ["installer"]
     assert all("write" not in json.dumps(job.get("permissions", {})) for job in jobs_of(BUILD).values())
-    # The write token is handed to the draft job's own steps only (the draft step and its clean-up), as environment.
+    # The write token is handed to the draft job's own steps only (the tag, the draft and its clean-up), as environment of the step
+    # that runs the guard.
     draft = jobs["draft"]
     holders = [step["name"] for step in steps_of(draft) if "github.token" in json.dumps(step)]
-    assert len(holders) == 2 and all("draft" in name.lower() for name in holders), holders
-    assert count_in({n: j for n, j in jobs.items() if n != "draft"}, "github.token") == 1  # only the first job's read-only guard run
+    assert len(holders) == 3 and all(("draft" in name.lower() or "tag" in name.lower()) for name in holders), holders
+    assert all(step["run"].startswith('python3 "$GUARD" ') for step in steps_of(draft) if "github.token" in json.dumps(step))
+    # Everywhere else it is in one step of one job: the first job's read-only guard run, the publish step (as `GITHUB_TOKEN` and, for
+    # gh, `GH_TOKEN`: the same token twice), and the site job's one start.
+    holders_elsewhere = {name: [s.get("name") for s in steps_of(job) if "github.token" in json.dumps(s)] for name, job in jobs.items()
+                         if name not in ("draft", "build")}
+    assert {n: len(h) for n, h in holders_elsewhere.items() if h} == {"authorize": 1, "publish": 1, "site": 1}, holders_elsewhere
+    assert count_in(jobs["publish"], "github.token") == 2 and count_in(jobs["site"], "github.token") == 1
+    assert count_in({n: j for n, j in jobs.items() if n not in ("draft", "publish", "site")}, "github.token") == 1
     assert "secrets." not in RELEASE.read_text(encoding="utf-8") and "secrets." not in BUILD.read_text(encoding="utf-8")
 
 
@@ -196,8 +223,10 @@ def test_no_action_step_in_attest_or_draft_receives_the_job_token_except_the_two
     jobs = jobs_of(RELEASE)
     assert receivers(jobs["draft"], set()) == []
     assert receivers(jobs["attest"], {"provenance", "binding"}) == []
-    counted = sum(1 for name in ("draft", "attest") for step in steps_of(jobs[name]) if "uses" in step)
-    assert counted == 6  # draft: two downloads; attest: two downloads and the two attestations
+    # `publish` holds the write token and `site` the right to start workflows: neither hands them to an action.
+    assert receivers(jobs["publish"], set()) == [] and receivers(jobs["site"], set()) == []
+    counted = sum(1 for name in ("draft", "attest", "publish", "site") for step in steps_of(jobs[name]) if "uses" in step)
+    assert counted == 8  # draft: two downloads; attest: two downloads and the two attestations; publish and site: one download each
     # The check fires: the setup-python step the first version had, an explicit token input, and an attestation step that is not
     # one of the two named all come back as receivers.
     pinned = "@" + "0" * 40
@@ -211,24 +240,28 @@ def test_no_action_step_in_attest_or_draft_receives_the_job_token_except_the_two
     assert receivers(third, {"provenance", "binding"}) == ["Extra (actions/attest)"]
     # The guard runs on the runner's own Python in the two jobs (it is standard library only and needs nothing newer than the
     # image's 3.12), so no Python is downloaded at run time next to the write token.
-    for name in ("draft", "attest"):
+    for name in ("draft", "attest", "publish", "site"):
         assert not [s for s in steps_of(jobs[name]) if s.get("uses", "").startswith("actions/setup-python@")], name
         runs = [t for t in run_texts(jobs[name]) if "release_guard" not in t and "$GUARD" in t and "sha256sum" not in t]
         assert runs and all(t.startswith('python3 "$GUARD" ') for t in runs), (name, runs)
         assert not [t for t in run_texts(jobs[name]) if re.search(r"(?<![\w-])python(?!3)\b", t)], name
 
 
-def test_attest_and_draft_run_in_the_release_environment():
+def test_attest_draft_and_publish_run_in_the_release_environment():
     jobs = jobs_of(RELEASE)
     assert jobs["attest"]["environment"] == "release" and jobs["draft"]["environment"] == "release"
+    assert jobs["publish"]["environment"] == "release"
     others = [(path.name, name) for path in all_workflows() for name, job in load(path)["jobs"].items()
-              if "environment" in job and not (path == RELEASE and name in ("attest", "draft"))
+              if "environment" in job and not (path == RELEASE and name in ("attest", "draft", "publish"))
               and not (path == SITE_WORKFLOW and name == "upload")]
-    assert others == []  # the release environment guards exactly the two jobs that sign and publish; `site` the one upload (below)
-    assert "environment" not in jobs["authorize"] and "environment" not in jobs["inspect"] and "environment" not in jobs["build"]
-    # Nothing is made public: the draft is a draft and a pre-release, and no step publishes.
+    assert others == []  # the release environment guards exactly the three jobs that sign, write and publish; `site` the one upload
+    for name in ("authorize", "inspect", "build", "site"):
+        assert "environment" not in jobs[name], name
+    # The draft job makes a draft and a pre-release and publishes nothing: only the one `publish` job does, through the guard's
+    # one call (no `gh release` anywhere, and the call that says "never the latest" is the guard's, in one place).
     text = RELEASE.read_text(encoding="utf-8")
     assert "gh release" not in text and "make_latest" not in text and "publish" not in " ".join(run_texts(jobs["draft"])).lower()
+    assert [name for name, job in jobs.items() if any('"$GUARD" publish' in t for t in run_texts(job))] == ["publish"]
 
 
 def test_one_run_per_tag_and_none_cancelled():
@@ -301,14 +334,20 @@ def evaluate(expression: str, **context) -> object:
     if text.startswith("${{") and text.endswith("}}"):
         text = text[3:-2].strip()
     names = {"github.event_name": "event_name", "github.ref": "ref", "github.base_ref": "base_ref", "github.run_id": "run_id",
-             "github.workflow": "workflow", "vars.SITE_DEPLOY": "site_deploy"}
+             "github.workflow": "workflow", "vars.SITE_DEPLOY": "site_deploy", "vars.RELEASE_ON_MERGE": "release_on_merge",
+             "needs.authorize.outputs.tag-existed": "tag_existed", "github.repository": "repository",
+             "github.event.workflow_run.event": "run_event", "github.event.workflow_run.conclusion": "run_conclusion",
+             "github.event.workflow_run.head_branch": "run_branch",
+             "github.event.workflow_run.head_repository.full_name": "run_head_repository"}
     python = re.sub(r"startsWith\(\s*github\.ref\s*,\s*('[^']*')\s*\)", r"ref.startswith(\1)", text)
-    for source, name in names.items():
+    for source, name in sorted(names.items(), key=lambda pair: -len(pair[0])):  # the longest first: no name eats part of another
         python = python.replace(source, name)
     python = python.replace("&&", " and ").replace("||", " or ").replace("!", " not ").replace(" not =", " !=")
     assert re.fullmatch(r"[\w\s.'()=!/,-]+", python), python
     return eval(python, {"__builtins__": {}}, {"event_name": "", "ref": "", "base_ref": "", "run_id": "0", "workflow": "CI",
-                                                           "site_deploy": "", **context})  # noqa: S307
+                                                           "site_deploy": "", "release_on_merge": "", "tag_existed": "",
+                                                           "repository": "MU-owner/MU-repo", "run_event": "", "run_conclusion": "",
+                                                           "run_branch": "", "run_head_repository": "", **context})  # noqa: S307
 
 
 def interpolate(template: str, **context) -> str:
@@ -582,11 +621,16 @@ def test_the_guard_file_is_kept_by_the_first_job_and_digest_checked_before_each_
     fingerprint = steps_of(authorize)[step_index(authorize, "Take the guard's digest")]
     assert fingerprint["id"] == "fingerprint" and GUARD_PATH in fingerprint["run"] and "sha256sum" in fingerprint["run"]
     keep = steps_of(authorize)[step_index(authorize, "Keep the guard")]
-    assert keep["uses"].startswith("actions/upload-artifact@") and keep["with"]["path"] == GUARD_PATH
+    # One artifact holds the guard and, beside it, the release notes (the folder the guard wrote the notes into and the digest step
+    # copied the guard into), so both sit at the artifact's root and a later job finds the guard where it looked before.
+    assert keep["uses"].startswith("actions/upload-artifact@") and keep["with"]["path"] == KEPT_FOLDER
     assert keep["with"]["name"] == "release-guard" and keep["with"]["if-no-files-found"] == "error" and keep["with"]["retention-days"] == 7
+    assert steps_of(authorize)[step_index(authorize, "Check the tag")]["env"]["NOTES_FILE"] == NOTES_FILE
+    assert "release_guard.py" in fingerprint["run"] and 'cp scripts/release_guard.py "$RUNNER_TEMP/release-guard/release_guard.py"' in fingerprint["run"]
+    assert "notes-sha256=" in fingerprint["run"] and "release-notes.md" in fingerprint["run"]
     # The digest is taken after the guard ran and before it is kept: the file kept is the file that ran.
     assert step_index(authorize, "Check the tag") < step_index(authorize, "Take the guard's digest") < step_index(authorize, "Keep the guard")
-    for name in ("inspect", "attest", "draft"):
+    for name in ("inspect", "attest", "draft", "publish", "site"):
         job = jobs[name]
         steps = steps_of(job)
         fetch = step_index(job, "Fetch the guard")
@@ -614,7 +658,9 @@ def test_the_workflows_name_the_jobs_the_guard_waits_for():
     (called_job,) = called.values()
     derived = []
     for job in ci.values():
-        name = job["name"]
+        # The gate's name is an expression (a branch's own push run calls it something else, below); the guard looks for main's push
+        # run, so the name read here is the one that run gets.
+        name = evaluate(job["name"], event_name="push", ref="refs/heads/main") if "${{" in job["name"] else job["name"]
         derived.append(f"{name} / {called_job['name']}" if "uses" in job else name)
     assert sorted(derived) == sorted(guard().CI_JOBS)
     assert len(derived) == 6 and "CI gate" in derived
@@ -632,9 +678,559 @@ def test_the_release_workflow_runs_the_pieces_in_the_order_the_plan_names():
     make = steps[step_index(draft, "Make the draft release")]
     assert "draft" in make["run"] and make["env"]["EXPECTED_SHA256"] == "${{ needs.build.outputs.sha256 }}"
     assert make["env"]["GITHUB_TOKEN"] == "${{ github.token }}" and make["env"]["SOURCE"] == "${{ needs.authorize.outputs.source }}"
+    # The draft's text is the notes the first job wrote, checked against the digest it gave before they are used, and the draft's id
+    # goes on to the job that publishes it.
+    notes_check = steps[step_index(draft, "Check the notes are the file the first job wrote")]
+    assert notes_check["env"] == {"NOTES": "${{ runner.temp }}/guard/release-notes.md",
+                                  "NOTES_SHA256": "${{ needs.authorize.outputs.notes-sha256 }}"}
+    assert "sha256sum --check --strict" in notes_check["run"]
+    assert make["env"]["NOTES_FILE"] == notes_check["env"]["NOTES"]
+    assert steps.index(notes_check) < steps.index(make) and steps.index(notes_check) > step_index(draft, "Check the guard is the file")
+    assert draft["outputs"] == {"draft-id": "${{ steps.draft.outputs.draft-id }}",
+                                "draft-attempt": "${{ steps.draft.outputs.draft-attempt }}"} and make["id"] == "draft"
+    assert draft["name"] == guard().DRAFT_JOB_NAME  # the name the guard looks for in other runs and earlier attempts
     assert "bundles" not in json.dumps(draft).lower()  # the installer and its sidecar are the draft's two files
     attest = jobs["attest"]
     assert [s["uses"].split("@")[0] for s in steps_of(attest) if "uses" in s].count("actions/attest") == 2
+
+
+# ---- the one-click release: ship.yml, and the jobs after the draft ------------------------------------------------------------------
+#
+# Each rule is a function that returns what is wrong with a parsed workflow; a test shows it returns nothing for the real file and
+# something for each planted fault, and counts the faults (a check that stopped looking would fail the test, not pass it).
+
+WAKING_FACTS = {"RUN_EVENT": "${{ github.event.workflow_run.event }}", "RUN_CONCLUSION": "${{ github.event.workflow_run.conclusion }}",
+                "RUN_STATUS": "${{ github.event.workflow_run.status }}", "RUN_BRANCH": "${{ github.event.workflow_run.head_branch }}",
+                "RUN_SHA": "${{ github.event.workflow_run.head_sha }}",
+                "RUN_HEAD_REPOSITORY": "${{ github.event.workflow_run.head_repository.full_name }}",
+                "RUN_REPOSITORY": "${{ github.event.workflow_run.repository.full_name }}",
+                "RUN_WORKFLOW_PATH": "${{ github.event.workflow_run.path }}"}
+SHIP_ENV = {"GITHUB_TOKEN": "${{ github.token }}", "RELEASE_ON_MERGE": "${{ vars.RELEASE_ON_MERGE }}", **WAKING_FACTS}
+SHIP_COMMAND = "python3 scripts/release_guard.py ship"
+SHIP_CHECKOUT = {"ref": "main", "fetch-depth": 0, "persist-credentials": False}
+# The facts the job's own condition may save a start on; the guard checks every one of them again.
+SHIP_RIGHT = {"release_on_merge": "on", "run_event": "push", "run_conclusion": "success", "run_branch": "main",
+              "run_head_repository": "MU-owner/MU-repo"}
+SHIP_WRONG = {"release_on_merge": "off", "run_event": "pull_request", "run_conclusion": "failure", "run_branch": "side",
+              "run_head_repository": "MU-fork/MU-repo"}
+
+
+def ship() -> dict:
+    return load(SHIP)
+
+
+def ship_problems(workflow: dict) -> list[str]:
+    found = []
+    if triggers(workflow) != {"workflow_run": {"workflows": ["CI"], "types": ["completed"]}}:
+        found.append(f"it wakes on {triggers(workflow)}")
+    if workflow.get("permissions") != {}:
+        found.append("the top level grants something, or says nothing")
+    jobs = workflow["jobs"]
+    if list(jobs) != ["ship"]:
+        return found + [f"the jobs are {list(jobs)}"]
+    job = jobs["ship"]
+    if job.get("permissions") != {"actions": "write", "contents": "read"}:
+        found.append(f"the job's rights are {job.get('permissions')}")
+    if "environment" in job or "continue-on-error" in job or "uses" in job or "needs" in job or "env" in job or "concurrency" in job:
+        found.append("the job has an environment, lets a failure pass, calls another workflow, waits, shares an environment or a group")
+    steps = steps_of(job)
+    if len(steps) != 2:
+        return found + [f"the job has {len(steps)} steps, expected the checkout and the guard"]
+    checkout, run = steps
+    if not checkout.get("uses", "").startswith("actions/checkout@") or checkout.get("with") != SHIP_CHECKOUT:
+        found.append("the first step is not the checkout of main, with full history and no kept credentials")
+    if run.get("run", "").strip() != SHIP_COMMAND or run.get("env") != SHIP_ENV or "if" in run or run.get("continue-on-error"):
+        found.append("the second step is not the guard's `ship`, with the token, the switch and the run's facts as environment")
+    if [s for s in steps if "uses" in s and not s["uses"].startswith("actions/checkout@")] or "setup-python" in json.dumps(steps):
+        found.append("an action other than the checkout is used (it would be handed the token that starts workflows)")
+    if "${{" in run.get("run", ""):
+        found.append("text from the event is in the command line")
+    if "github.event" in json.dumps([checkout, run.get("run"), job.get("name")]):
+        found.append("the event's text is used outside the step's environment and the job's condition")
+    if "secrets." in json.dumps(workflow):
+        found.append("a secret is named")
+    return found
+
+
+def test_ship_wakes_on_ci_and_holds_only_the_right_to_start_workflows():
+    workflow = ship()
+    assert ship_problems(workflow) == []
+    assert planted(workflow, {
+        "a push trigger": lambda w: triggers(w).update({"push": {"branches": ["main"]}}),
+        "a pull request trigger": lambda w: triggers(w).update({"pull_request": None}),
+        "another workflow named": lambda w: triggers(w)["workflow_run"].update({"workflows": ["CI", "Site"]}),
+        "a type that wakes before CI ends": lambda w: triggers(w)["workflow_run"].update({"types": ["completed", "requested"]}),
+        "a start by hand": lambda w: triggers(w).update({"workflow_dispatch": None}),
+        "write to the contents": lambda w: w["jobs"]["ship"]["permissions"].update({"contents": "write"}),
+        "a right to write releases and tags beside it": lambda w: w["jobs"]["ship"]["permissions"].update({"id-token": "write"}),
+        "no read of the contents": lambda w: w["jobs"]["ship"]["permissions"].pop("contents"),
+        "rights at the top": lambda w: w.update({"permissions": {"actions": "write"}}),
+        "no top-level permissions": lambda w: w.pop("permissions"),
+        "a second job": lambda w: w["jobs"].update({"extra": {"runs-on": "ubuntu-24.04", "steps": [{"run": "true"}]}}),
+        "an environment": lambda w: w["jobs"]["ship"].update({"environment": "release"}),
+        "a failure that passes": lambda w: w["jobs"]["ship"]["steps"][1].update({"continue-on-error": True}),
+        "setup-python (it receives the token)": lambda w: w["jobs"]["ship"]["steps"].insert(1, {"uses": "actions/setup-python@" + "0" * 40}),
+        "a step that builds": lambda w: w["jobs"]["ship"]["steps"].append({"run": "python scripts/check.py"}),
+        "the event's text in the command": lambda w: w["jobs"]["ship"]["steps"][1].update(
+            {"run": SHIP_COMMAND + " ${{ github.event.workflow_run.head_branch }}"}),
+        "another command": lambda w: w["jobs"]["ship"]["steps"][1].update({"run": "python3 scripts/release_guard.py authorize"}),
+        "the token left out": lambda w: w["jobs"]["ship"]["steps"][1]["env"].pop("GITHUB_TOKEN"),
+        "the switch left out": lambda w: w["jobs"]["ship"]["steps"][1]["env"].pop("RELEASE_ON_MERGE"),
+        "a fact left out": lambda w: w["jobs"]["ship"]["steps"][1]["env"].pop("RUN_HEAD_REPOSITORY"),
+        "a fact taken from another field": lambda w: w["jobs"]["ship"]["steps"][1]["env"].update({"RUN_BRANCH": "${{ github.ref_name }}"}),
+        "a secret": lambda w: w["jobs"]["ship"]["steps"][1]["env"].update({"X": "${{ secrets.X }}"}),
+    }, ship_problems) == 22
+    # It builds nothing, tags nothing and publishes nothing: it can only start the release workflow.
+    text = SHIP.read_text(encoding="utf-8")
+    assert "make-tag" not in text and "publish" not in " ".join(run_texts(workflow["jobs"]["ship"])) and "gh release" not in text
+    assert workflow["jobs"]["ship"]["timeout-minutes"] == 10 and workflow["jobs"]["ship"]["runs-on"] == "ubuntu-24.04"
+
+
+def waking_commit_problems(workflow: dict) -> list[str]:
+    """The commit that woke the workflow is a value for the guard to judge, and never something that is checked out."""
+    found = []
+    text = json.dumps(workflow)
+    for job in workflow["jobs"].values():
+        for step in steps_of(job):
+            if step.get("uses", "").startswith("actions/checkout@") and step.get("with") != SHIP_CHECKOUT:
+                found.append(f"a checkout that is not main's own: {step.get('with')}")
+            if "run" in step and "${{" in step["run"]:
+                found.append("event text is in a command line")
+    if text.count("workflow_run.head_sha") != 1 or workflow["jobs"]["ship"]["steps"][-1]["env"].get("RUN_SHA") != WAKING_FACTS["RUN_SHA"]:
+        found.append("the waking commit is used anywhere but the guard's one environment variable")
+    if len([s for job in workflow["jobs"].values() for s in steps_of(job) if s.get("uses", "").startswith("actions/checkout@")]) != 1:
+        found.append("there is not exactly one checkout")
+    if re.search(r"head_sha|pull_request|refs/pull", " ".join(job.get("if", "") for job in workflow["jobs"].values())):
+        found.append("the condition reads the commit or a pull request")
+    return found
+
+
+def test_ship_never_checks_out_the_commit_that_woke_it():
+    """`workflow_run` also wakes for a pull request, a fork's included, with this repository's rights. The commit it names is a
+    stranger's until the guard has judged it, so nothing here fetches or runs it: main is checked out by name, and the commit is
+    read as text."""
+    workflow = ship()
+    assert waking_commit_problems(workflow) == []
+    (checkout,) = [s for s in steps_of(workflow["jobs"]["ship"]) if s.get("uses", "").startswith("actions/checkout@")]
+    assert checkout["with"] == SHIP_CHECKOUT and "workflow_run" not in json.dumps(checkout)
+    assert planted(workflow, {
+        "the waking commit checked out": lambda w: w["jobs"]["ship"]["steps"][0]["with"].update({"ref": "${{ github.event.workflow_run.head_sha }}"}),
+        "the waking branch checked out": lambda w: w["jobs"]["ship"]["steps"][0]["with"].update({"ref": "${{ github.event.workflow_run.head_branch }}"}),
+        "the run's own commit checked out": lambda w: w["jobs"]["ship"]["steps"][0]["with"].update({"ref": "${{ github.sha }}"}),
+        "the head repository checked out": lambda w: w["jobs"]["ship"]["steps"][0]["with"].update(
+            {"repository": "${{ github.event.workflow_run.head_repository.full_name }}"}),
+        "a shallow checkout": lambda w: w["jobs"]["ship"]["steps"][0]["with"].update({"fetch-depth": 1}),
+        "credentials kept": lambda w: w["jobs"]["ship"]["steps"][0]["with"].update({"persist-credentials": True}),
+        "a second checkout of the waking commit": lambda w: w["jobs"]["ship"]["steps"].insert(
+            1, {"uses": "actions/checkout@" + "0" * 40, "with": {"ref": "${{ github.event.workflow_run.head_sha }}"}}),
+        "the commit in the command line": lambda w: w["jobs"]["ship"]["steps"][-1].update(
+            {"run": SHIP_COMMAND + " ${{ github.event.workflow_run.head_sha }}"}),
+        "the commit in the condition": lambda w: w["jobs"]["ship"].update({"if": "github.event.workflow_run.head_sha != ''"}),
+        "the commit twice": lambda w: w["jobs"]["ship"]["steps"][-1]["env"].update({"ALSO": "${{ github.event.workflow_run.head_sha }}"}),
+        "the commit not handed on": lambda w: w["jobs"]["ship"]["steps"][-1]["env"].pop("RUN_SHA"),
+        "no checkout at all": lambda w: w["jobs"]["ship"]["steps"].pop(0),
+    }, waking_commit_problems) == 12
+
+
+def ship_condition_problems(workflow: dict) -> list[str]:
+    condition = workflow["jobs"]["ship"].get("if", "")
+    if not condition:
+        return ["the job has no condition"]
+    if any(status in condition for status in STATUS_FUNCTIONS):
+        return ["the condition names a status function"]
+    found = []
+    # The condition is a saving (the guard decides again from the same facts): each fact, wrong alone, stops the job; all right runs it.
+    if bool(evaluate(condition, **SHIP_RIGHT)) is not True:
+        found.append("the right facts do not run the job")
+    for name, wrong in SHIP_WRONG.items():
+        if bool(evaluate(condition, **{**SHIP_RIGHT, name: wrong})):
+            found.append(f"the job runs with {name} {wrong!r}")
+    for value in ("", "true", "1", "yes", "on "):
+        if bool(evaluate(condition, **{**SHIP_RIGHT, "release_on_merge": value})):
+            found.append(f"the job runs with the switch {value!r}")
+    return found
+
+
+def publish_condition_problems(workflow: dict) -> list[str]:
+    condition = workflow["jobs"]["publish"].get("if", "")
+    if not condition:
+        return ["the job has no condition"]
+    if any(status in condition for status in STATUS_FUNCTIONS):
+        return ["the condition names a status function, so a failed job could be skipped past"]
+    found = []
+    for switch, existed, expected in (("on", "false", True), ("on", "true", False), ("on", "", False), ("on", "maybe", False),
+                                      ("", "false", False), ("off", "false", False), ("true", "false", False), ("1", "false", False),
+                                      ("yes", "false", False), ("on ", "false", False), ("off", "true", False)):
+        if bool(evaluate(condition, release_on_merge=switch, tag_existed=existed)) is not expected:
+            found.append(f"switch {switch!r} and tag-existed {existed!r} give {not expected}")
+    return found
+
+
+def switch_problems(workflow: dict, release: dict) -> list[str]:
+    found = ship_condition_problems(workflow) + publish_condition_problems(release)
+    # Nothing but those two jobs reads the switch: the draft is made whether it is on or not.
+    others = {name: job for name, job in release["jobs"].items() if name != "publish"}
+    if count_in(others, "RELEASE_ON_MERGE"):
+        found.append("a release job other than publish reads the switch")
+    for other in (CI, SITE_WORKFLOW, BUILD):
+        if "RELEASE_ON_MERGE" in other.read_text(encoding="utf-8"):
+            found.append(f"{other.name} reads the switch")
+    return found
+
+
+def test_ship_and_publish_are_off_unless_the_switch_is_on():
+    """Anything but `on` (or no variable at all): `ship` does nothing and a release started by hand stops at the draft. GitHub
+    compares strings without regard to case, so the job conditions also pass for `ON`; the guard checks the exact word again and
+    refuses there (its tests prove it), so a differently-cased value never publishes."""
+    workflow, release = ship(), load(RELEASE)
+    assert switch_problems(workflow, release) == []
+    assert when(workflow["jobs"]["ship"], **SHIP_RIGHT) is True and when(workflow["jobs"]["ship"], **{**SHIP_RIGHT, "release_on_merge": ""}) is False
+    assert when(release["jobs"]["publish"], release_on_merge="on", tag_existed="false") is True
+    assert when(release["jobs"]["publish"], release_on_merge="", tag_existed="false") is False  # no variable: today's state
+
+    def both(change_ship=None, change_release=None):
+        broken_ship, broken_release = copy.deepcopy(workflow), copy.deepcopy(release)
+        (change_ship or (lambda w: None))(broken_ship)
+        (change_release or (lambda w: None))(broken_release)
+        return switch_problems(broken_ship, broken_release)
+
+    faults = {
+        "no condition on ship": both(lambda w: w["jobs"]["ship"].pop("if")),
+        "no condition on publish": both(change_release=lambda w: w["jobs"]["publish"].pop("if")),
+        "ship waits for off": both(lambda w: w["jobs"]["ship"].update({"if": w["jobs"]["ship"]["if"].replace("'on'", "'off'")})),
+        "publish waits for off": both(change_release=lambda w: w["jobs"]["publish"].update({"if": w["jobs"]["publish"]["if"].replace("'on'", "'off'")})),
+        "ship: or instead of and": both(lambda w: w["jobs"]["ship"].update({"if": w["jobs"]["ship"]["if"].replace("&&", "||", 1)})),
+        "publish: or instead of and": both(change_release=lambda w: w["jobs"]["publish"].update({"if": w["jobs"]["publish"]["if"].replace("&&", "||")})),
+        "ship: always() in front": both(lambda w: w["jobs"]["ship"].update({"if": "always() && " + w["jobs"]["ship"]["if"]})),
+        "publish: always() in front": both(change_release=lambda w: w["jobs"]["publish"].update({"if": "always() && " + w["jobs"]["publish"]["if"]})),
+        "publish: failure() in it": both(change_release=lambda w: w["jobs"]["publish"].update({"if": w["jobs"]["publish"]["if"] + " && !failure()"})),
+        "ship: a fact left out": both(lambda w: w["jobs"]["ship"].update({"if": "vars.RELEASE_ON_MERGE == 'on'"})),
+        "ship: the repository left out": both(lambda w: w["jobs"]["ship"].update(
+            {"if": w["jobs"]["ship"]["if"].replace(" && github.event.workflow_run.head_repository.full_name == github.repository", "")})),
+        "the draft job reads the switch": both(change_release=lambda w: w["jobs"]["draft"]["steps"][0].update({"if": "vars.RELEASE_ON_MERGE == 'on'"})),
+    }
+    for label, problems in faults.items():
+        assert problems, f"the check did not notice: {label}"
+    assert len(faults) == 12
+    # The condition is a saving only: the guard's `ship` and `publish` check the switch and every fact again from their environment.
+    assert "RELEASE_ON_MERGE" in workflow["jobs"]["ship"]["steps"][-1]["env"]
+    assert "RELEASE_ON_MERGE" in release["jobs"]["publish"]["steps"][-1]["env"]
+
+
+def tag_order_problems(workflow: dict) -> list[str]:
+    found = []
+    jobs = workflow["jobs"]
+    makers = [(name, i) for name, job in jobs.items() for i, step in enumerate(job.get("steps", [])) if "make-tag" in step.get("run", "")]
+    if len(makers) != 1 or makers[0][0] != "draft":
+        found.append(f"the tag is made at {makers}, expected exactly one step, in the draft job")
+    else:
+        draft = jobs["draft"]
+        steps = steps_of(draft)
+        at = makers[0][1]
+        if not {"authorize", "build", "inspect", "attest"} <= needs(draft):
+            found.append("the draft job does not wait for the build, the inspection and the statements")
+        for fragment in ("Check the guard is the file", "Check the notes are the file", "Check the installer is the file"):
+            if step_index(draft, fragment) > at:
+                found.append(f"the tag is made before: {fragment}")
+        drafts = [i for i, step in enumerate(steps) if '"$GUARD" draft' in step.get("run", "")]
+        if len(drafts) != 1 or drafts[0] < at:
+            found.append("the draft is not made after the tag")
+        if "if" in steps[at] or steps[at].get("continue-on-error"):
+            found.append("the tag step can be skipped past or let fail")
+        if steps[at].get("env", {}).get("GITHUB_TOKEN") != "${{ github.token }}" or steps[at].get("env", {}).get("SOURCE") != "${{ needs.authorize.outputs.source }}":
+            found.append("the tag step does not take the commit from the guard's output")
+        attest = jobs["attest"]
+        if "check-bundles" not in steps_of(attest)[-1].get("run", "") or "attest" not in needs(draft):
+            found.append("the statements are not checked before the draft job")
+    if re.search(r"git tag|git push|git/refs|gh api|gh release|refs/tags/", json.dumps(workflow)):
+        found.append("a tag or a release is made by a command of the workflow's own")
+    return found
+
+
+def test_the_tag_is_made_only_after_the_statements():
+    """A tag can never be moved or deleted, so it is made last: after the build, the inspection and both signed statements, by the
+    draft job, with the guard, just before the draft."""
+    workflow = load(RELEASE)
+    assert tag_order_problems(workflow) == []
+    jobs = workflow["jobs"]
+    draft = jobs["draft"]
+    assert [i for i, s in enumerate(steps_of(draft)) if "make-tag" in s.get("run", "")] == [step_index(draft, "Make the version tag")]
+    assert "make-tag" not in SHIP.read_text(encoding="utf-8") and "make-tag" not in SITE_WORKFLOW.read_text(encoding="utf-8")
+
+    def move_tag_before_installer(w):
+        steps = w["jobs"]["draft"]["steps"]
+        steps.insert(step_index(w["jobs"]["draft"], "Check the installer is the file"), steps.pop(step_index(w["jobs"]["draft"], "Make the version tag")))
+
+    def move_tag_after_draft(w):
+        steps = w["jobs"]["draft"]["steps"]
+        steps.insert(step_index(w["jobs"]["draft"], "Make the draft release") + 1, steps.pop(step_index(w["jobs"]["draft"], "Make the version tag")))
+
+    def tag_in_authorize(w):
+        w["jobs"]["authorize"]["steps"].append({"name": "Make the tag early", "run": "python scripts/release_guard.py make-tag"})
+
+    def tag_in_attest(w):
+        w["jobs"]["attest"]["steps"].insert(0, w["jobs"]["draft"]["steps"].pop(step_index(w["jobs"]["draft"], "Make the version tag")))
+
+    assert planted(workflow, {
+        "the tag before the installer is checked": move_tag_before_installer,
+        "the tag after the draft": move_tag_after_draft,
+        "the tag made in the first job": tag_in_authorize,
+        "the tag made in the attest job": tag_in_attest,
+        "the draft job not waiting for the statements": lambda w: w["jobs"]["draft"].update({"needs": ["authorize", "build", "inspect"]}),
+        "the draft job not waiting for the build": lambda w: w["jobs"]["draft"].update({"needs": ["authorize", "inspect", "attest"]}),
+        "the tag step that can be skipped": lambda w: w["jobs"]["draft"]["steps"][step_index(w["jobs"]["draft"], "Make the version tag")].update({"if": "always()"}),
+        "the tag step that can fail": lambda w: w["jobs"]["draft"]["steps"][step_index(w["jobs"]["draft"], "Make the version tag")].update({"continue-on-error": True}),
+        "the tag of another commit": lambda w: w["jobs"]["draft"]["steps"][step_index(w["jobs"]["draft"], "Make the version tag")]["env"].update({"SOURCE": "${{ github.sha }}"}),
+        "the tag made by git": lambda w: w["jobs"]["draft"]["steps"].insert(0, {"run": 'git tag "$TAG" && git push origin "$TAG"'}),
+        "the tag made by the API in a shell": lambda w: w["jobs"]["draft"]["steps"].insert(0, {"run": 'gh api repos/x/y/git/refs -f ref="refs/tags/$TAG"'}),
+        "the statements checked last in nothing": lambda w: w["jobs"]["attest"]["steps"].pop(),
+        "the tag made twice": lambda w: w["jobs"]["draft"]["steps"].append(copy.deepcopy(w["jobs"]["draft"]["steps"][step_index(w["jobs"]["draft"], "Make the version tag")])),
+    }, tag_order_problems) == 13
+
+
+def existed_problems(workflow: dict) -> list[str]:
+    found = []
+    jobs = workflow["jobs"]
+    if jobs["authorize"]["outputs"].get("tag-existed") != "${{ steps.guard.outputs.tag-existed }}":
+        found.append("the first job does not hand on whether the tag was there when the run began")
+    found += publish_condition_problems(workflow)
+    publish = jobs["publish"]
+    if "needs.authorize.outputs.tag-existed" not in publish.get("if", ""):
+        found.append("publish does not look at whether the tag was there")
+    if steps_of(publish)[-1].get("env", {}).get("TAG_EXISTED") != "${{ needs.authorize.outputs.tag-existed }}":
+        found.append("the guard is not told whether the tag was there (it refuses again itself)")
+    # Everything up to the draft is the same whichever it was: a run that found the tag made its draft and stops there.
+    if count_in({n: j for n, j in jobs.items() if n not in ("authorize", "publish")}, "tag-existed") != 0:  # only the first job's output
+        found.append("another job decides on whether the tag was there")
+    return found
+
+
+def test_a_run_that_found_the_tag_already_there_ends_at_a_draft():
+    """A version that was pulled back keeps its tag (nothing can move or delete one). A re-run of all jobs, a start by hand, or a
+    run that begins after the tag exists asks `authorize` again, which says the tag is there, and `publish` is skipped: the run
+    ends at a draft, and making it public is a person's click."""
+    workflow = load(RELEASE)
+    assert existed_problems(workflow) == []
+    publish = workflow["jobs"]["publish"]
+    for existed, expected in (("false", True), ("true", False), ("", False)):
+        assert when(publish, release_on_merge="on", tag_existed=existed) is expected, existed
+    assert planted(workflow, {
+        "publish ignores the tag": lambda w: w["jobs"]["publish"].update({"if": "vars.RELEASE_ON_MERGE == 'on'"}),
+        "publish runs when the tag was there": lambda w: w["jobs"]["publish"].update(
+            {"if": "vars.RELEASE_ON_MERGE == 'on' && needs.authorize.outputs.tag-existed == 'true'"}),
+        "publish runs unless it is exactly true": lambda w: w["jobs"]["publish"].update(
+            {"if": "vars.RELEASE_ON_MERGE == 'on' && needs.authorize.outputs.tag-existed != 'true'"}),
+        "publish runs on either": lambda w: w["jobs"]["publish"].update(
+            {"if": "vars.RELEASE_ON_MERGE == 'on' || needs.authorize.outputs.tag-existed == 'false'"}),
+        "the first job does not say": lambda w: w["jobs"]["authorize"]["outputs"].pop("tag-existed"),
+        "the output comes from another step": lambda w: w["jobs"]["authorize"]["outputs"].update({"tag-existed": "${{ steps.fingerprint.outputs.tag-existed }}"}),
+        "the guard is not told": lambda w: w["jobs"]["publish"]["steps"][-1]["env"].pop("TAG_EXISTED"),
+        "the draft job decides too": lambda w: w["jobs"]["draft"]["steps"][0].update({"if": "needs.authorize.outputs.tag-existed == 'false'"}),
+    }, existed_problems) == 8
+
+
+def publish_problems(workflow: dict) -> list[str]:
+    found = []
+    publish = workflow["jobs"]["publish"]
+    if publish.get("permissions") != {"contents": "write", "attestations": "read", "actions": "read"}:
+        found.append(f"the rights are {publish.get('permissions')}")
+    if publish.get("environment") != "release":
+        found.append("the job is not in the release environment")
+    if needs(publish) != {"authorize", "build", "inspect", "attest", "draft"}:
+        found.append(f"the job waits for {sorted(needs(publish))}")
+    if publish.get("name") != guard().PUBLISH_JOB_NAME:
+        found.append("the job's name is not the one the guard looks for in earlier attempts")
+    if publish.get("runs-on") != "ubuntu-24.04" or "continue-on-error" in publish or "uses" in publish or "env" in publish:
+        found.append("the job runs elsewhere, may fail, calls a workflow or has an environment of its own for every step")
+    steps = steps_of(publish)
+    if len(steps) != 3:
+        return found + [f"the job has {len(steps)} steps, expected the guard's download, its digest check and the publish"]
+    fetch, check, run = steps
+    if [s for s in steps if s.get("uses", "").startswith("actions/checkout@") or "setup-python" in s.get("uses", "")]:
+        found.append("a checkout or a Python download in the job that writes")
+    if not fetch.get("uses", "").startswith("actions/download-artifact@") or fetch.get("with") != {
+            "name": "release-guard", "path": "${{ runner.temp }}/guard"}:
+        found.append("the first step is not the download of the guard")
+    if check.get("env") != {"GUARD": "${{ runner.temp }}/guard/release_guard.py", "GUARD_SHA256": "${{ needs.authorize.outputs.guard-sha256 }}"} or (
+            check.get("run", "").strip() != 'echo "$GUARD_SHA256  $GUARD" | sha256sum --check --strict -') or "if" in check or check.get("continue-on-error"):
+        found.append("the second step is not the guard's digest check")
+    expected = {"GUARD": "${{ runner.temp }}/guard/release_guard.py", "GITHUB_TOKEN": "${{ github.token }}", "GH_TOKEN": "${{ github.token }}",
+                "RELEASE_ON_MERGE": "${{ vars.RELEASE_ON_MERGE }}", "TAG_EXISTED": "${{ needs.authorize.outputs.tag-existed }}",
+                "RELEASE_ID": "${{ needs.draft.outputs.draft-id }}", "DRAFT_ATTEMPT": "${{ needs.draft.outputs.draft-attempt }}",
+                "TAG": "${{ needs.authorize.outputs.tag }}",
+                "SOURCE": "${{ needs.authorize.outputs.source }}", "VERSION": "${{ needs.authorize.outputs.version }}",
+                "EXPECTED_SHA256": "${{ needs.build.outputs.sha256 }}", "WORK_DIR": "${{ runner.temp }}/published"}
+    if run.get("run", "").strip() != 'python3 "$GUARD" publish' or run.get("env") != expected or "if" in run or run.get("continue-on-error"):
+        found.append("the last step is not the guard's `publish`, with every fact from the earlier jobs' outputs and the token (and gh's, in this one step)")
+    if json.dumps(steps[:2]).count("github.token") != 0:
+        found.append("the token is in a step that is not the publish")
+    return found
+
+
+def test_publish_has_no_checkout_and_checks_the_guard_first():
+    workflow = load(RELEASE)
+    assert publish_problems(workflow) == []
+    steps = steps_of(workflow["jobs"]["publish"])
+    assert steps[0]["uses"].startswith("actions/download-artifact@") and "sha256sum" in steps[1]["run"]
+    assert guard().PUBLISH_JOB_NAME == workflow["jobs"]["publish"]["name"]
+    assert planted(workflow, {
+        "a checkout": lambda w: w["jobs"]["publish"]["steps"].insert(0, {"uses": "actions/checkout@" + "0" * 40}),
+        "a Python download": lambda w: w["jobs"]["publish"]["steps"].insert(0, {"uses": "actions/setup-python@" + "0" * 40}),
+        "the guard run before its digest is checked": lambda w: w["jobs"]["publish"]["steps"].insert(1, w["jobs"]["publish"]["steps"].pop(2)),
+        "no digest check": lambda w: w["jobs"]["publish"]["steps"].pop(1),
+        "a digest check that may fail": lambda w: w["jobs"]["publish"]["steps"][1].update({"continue-on-error": True}),
+        "a digest check that can be skipped": lambda w: w["jobs"]["publish"]["steps"][1].update({"if": "always()"}),
+        "the digest of nothing": lambda w: w["jobs"]["publish"]["steps"][1]["env"].pop("GUARD_SHA256"),
+        "a digest check that checks nothing": lambda w: w["jobs"]["publish"]["steps"][1].update({"run": "true"}),
+        "no environment": lambda w: w["jobs"]["publish"].pop("environment"),
+        "another environment": lambda w: w["jobs"]["publish"].update({"environment": "site"}),
+        "no write right": lambda w: w["jobs"]["publish"]["permissions"].pop("contents"),
+        "a right to sign": lambda w: w["jobs"]["publish"]["permissions"].update({"id-token": "write"}),
+        "a right to write statements": lambda w: w["jobs"]["publish"]["permissions"].update({"attestations": "write"}),
+        "no right to read the earlier attempts": lambda w: w["jobs"]["publish"]["permissions"].pop("actions"),
+        "not waiting for the draft": lambda w: w["jobs"]["publish"].update({"needs": ["authorize", "build", "inspect", "attest"]}),
+        "not waiting for the statements": lambda w: w["jobs"]["publish"].update({"needs": ["authorize", "build", "inspect", "draft"]}),
+        "a name the guard does not look for": lambda w: w["jobs"]["publish"].update({"name": "Publish"}),
+        "the token for the whole job": lambda w: w["jobs"]["publish"].update({"env": {"GITHUB_TOKEN": "${{ github.token }}"}}),
+        "gh's token left out": lambda w: w["jobs"]["publish"]["steps"][-1]["env"].pop("GH_TOKEN"),
+        "the draft's id left out": lambda w: w["jobs"]["publish"]["steps"][-1]["env"].pop("RELEASE_ID"),
+        "this attempt given as the draft's": lambda w: w["jobs"]["publish"]["steps"][-1]["env"].update({"DRAFT_ATTEMPT": "${{ github.run_attempt }}"}),
+        "the tag from the input": lambda w: w["jobs"]["publish"]["steps"][-1]["env"].update({"TAG": "${{ inputs.tag }}"}),
+        "another command": lambda w: w["jobs"]["publish"]["steps"][-1].update({"run": 'python3 "$GUARD" draft'}),
+        "gh release publish in a shell": lambda w: w["jobs"]["publish"]["steps"][-1].update({"run": 'gh release edit "$TAG" --draft=false'}),
+        "a failure that passes": lambda w: w["jobs"]["publish"]["steps"][-1].update({"continue-on-error": True}),
+        "a step after it": lambda w: w["jobs"]["publish"]["steps"].append({"run": "echo done"}),
+    }, publish_problems) == 26
+    # The one place that says a release is public is the guard's one call, not a command of the workflow.
+    assert "gh release" not in RELEASE.read_text(encoding="utf-8") and "--draft=false" not in RELEASE.read_text(encoding="utf-8")
+
+
+def site_job_problems(workflow: dict) -> list[str]:
+    found = []
+    jobs = workflow["jobs"]
+    site = jobs["site"]
+    if list(jobs)[-1] != "site":
+        found.append("the site is not the last job")
+    if needs(site) != {"authorize", "publish"}:
+        found.append(f"the job waits for {sorted(needs(site))}")
+    if "if" in site or any("if" in step for step in steps_of(site)):
+        found.append("a condition on the site job (it is skipped with publish: nothing else decides)")
+    if site.get("permissions") != {"actions": "write"} or "environment" in site or "continue-on-error" in site or "env" in site:
+        found.append("the rights are not the right to start a workflow alone")
+    steps = steps_of(site)
+    if len(steps) != 3:
+        return found + [f"the job has {len(steps)} steps"]
+    fetch, check, start = steps
+    if [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]:
+        found.append("a checkout")
+    if not fetch.get("uses", "").startswith("actions/download-artifact@") or fetch.get("with") != {
+            "name": "release-guard", "path": "${{ runner.temp }}/guard"}:
+        found.append("the first step is not the download of the guard")
+    if check.get("env") != {"GUARD": "${{ runner.temp }}/guard/release_guard.py", "GUARD_SHA256": "${{ needs.authorize.outputs.guard-sha256 }}"} or (
+            "sha256sum --check --strict" not in check.get("run", "")):
+        found.append("the second step is not the guard's digest check")
+    if start.get("run", "").strip() != 'python3 "$GUARD" start-site' or start.get("env") != {
+            "GUARD": "${{ runner.temp }}/guard/release_guard.py", "GITHUB_TOKEN": "${{ github.token }}"} or start.get("continue-on-error"):
+        found.append("the last step is not the guard's `start-site` with the token alone")
+    # The site is started here and nowhere else in this file, and by no command of the workflow's own.
+    if sum('"$GUARD" start-site' in t for job in jobs.values() for t in run_texts(job)) != 1:
+        found.append("the site is started more than once, or not at all")
+    if re.search(r"gh workflow|workflows/site|dispatches|curl", json.dumps(workflow)):
+        found.append("a workflow is started by a command of the workflow's own")
+    return found
+
+
+def test_the_site_is_started_only_after_publish():
+    """The download page is rebuilt only when a release was just made public: `site` needs `publish`, so a skipped `publish` (the
+    switch off, or the tag already there) or a failed one skips it too, and it holds the right to start a workflow and nothing else."""
+    workflow = load(RELEASE)
+    assert site_job_problems(workflow) == []
+    assert planted(workflow, {
+        "not waiting for publish": lambda w: w["jobs"]["site"].update({"needs": ["authorize"]}),
+        "waiting for the draft instead": lambda w: w["jobs"]["site"].update({"needs": ["authorize", "draft"]}),
+        "not waiting for the first job": lambda w: w["jobs"]["site"].update({"needs": ["publish"]}),
+        "a condition that starts it whatever happened": lambda w: w["jobs"]["site"].update({"if": "always()"}),
+        "write to the contents": lambda w: w["jobs"]["site"]["permissions"].update({"contents": "write"}),
+        "a read of the contents": lambda w: w["jobs"]["site"]["permissions"].update({"contents": "read"}),
+        "no right to start a workflow": lambda w: w["jobs"]["site"].update({"permissions": {}}),
+        "the release environment": lambda w: w["jobs"]["site"].update({"environment": "release"}),
+        "a checkout": lambda w: w["jobs"]["site"]["steps"].insert(0, {"uses": "actions/checkout@" + "0" * 40}),
+        "no digest check": lambda w: w["jobs"]["site"]["steps"].pop(1),
+        "the guard not fetched": lambda w: w["jobs"]["site"]["steps"].pop(0),
+        "another command": lambda w: w["jobs"]["site"]["steps"][-1].update({"run": 'python3 "$GUARD" publish'}),
+        "the site started by gh in a shell": lambda w: w["jobs"]["site"]["steps"][-1].update({"run": "gh workflow run site.yml"}),
+        "the site started by curl": lambda w: w["jobs"]["site"]["steps"][-1].update({"run": 'curl -X POST "$URL/workflows/site.yml/dispatches"'}),
+        "a second start": lambda w: w["jobs"]["authorize"]["steps"].append({"run": 'python3 "$GUARD" start-site'}),
+        "a job after it": lambda w: w["jobs"].update({"after": {"runs-on": "ubuntu-24.04", "needs": "site", "steps": [{"run": "true"}]}}),
+        "the site job running another guard command": lambda w: w["jobs"]["site"]["steps"][-1]["env"].update({"RELEASE_ON_MERGE": "on"}),
+    }, site_job_problems) == 17
+
+
+def gate_name_problems(workflow: dict) -> list[str]:
+    """The gate's name for each kind of run. Only a run that tests the installer may be called `CI gate`, the one check the branch
+    rule asks for; a branch's own push run (which skips the installer) is `Branch checks`, so it cannot satisfy the rule while the
+    pull request's run is still testing."""
+    name = workflow["jobs"]["gate"]["name"]
+    installer = workflow["jobs"]["installer"]["if"]
+    rows = [
+        # (event, ref, base_ref, name)
+        ("push", "refs/heads/feature", "", "Branch checks"),  # an ordinary branch's push run: it skips the installer
+        ("push", "refs/heads/release/1", "", "Branch checks"),
+        ("push", "refs/heads/main", "", "CI gate"),  # main's own push run: the one the release looks for
+        ("push", "refs/tags/v0.2.0", "", "CI gate"),
+        ("pull_request", "refs/pull/4/merge", "main", "CI gate"),  # the pull request's run, which tests the installer
+        ("pull_request", "refs/pull/4/merge", "feature", "Branch checks"),  # it skips the installer, and its base can be changed to main later
+        ("workflow_dispatch", "refs/heads/feature", "", "CI gate"),
+        ("workflow_dispatch", "refs/heads/main", "", "CI gate"),
+    ]
+    found = []
+    for event, ref, base, expected in rows:
+        got = evaluate(name, event_name=event, ref=ref, base_ref=base) if "${{" in name else name  # a plain name is every run's
+        if got != expected:
+            found.append(f"{event} on {ref} (into {base or 'nothing'}) is called {got!r}, expected {expected!r}")
+        # A pull request's check stays on its commit, so one that skipped the installer is never `CI gate`.
+        if event == "pull_request" and got == "CI gate" and not evaluate(installer, event_name=event, ref=ref, base_ref=base):
+            found.append(f"{event} on {ref} (into {base}) is called {got!r} without testing the installer")
+        # Every run that tests the installer on a branch the rule guards is `CI gate`: the name never hides a tested one.
+        if bool(evaluate(installer, event_name=event, ref=ref, base_ref=base)) and got != "CI gate":
+            found.append(f"{event} on {ref} tests the installer but is called {got!r}")
+    return found
+
+
+def test_only_a_run_that_tests_the_installer_is_called_ci_gate():
+    """Seen on a pull request of a throwaway copy of this repository: a branch's own push run has a gate of the same name, passes it with the
+    installer skipped, and the branch rule (which asks for `CI gate` on the commit) was met while the pull request's run was still
+    testing the installer. Now the push run of an ordinary branch calls its gate `Branch checks`."""
+    workflow = load(CI)
+    assert gate_name_problems(workflow) == []
+    # What is pinned: the name is the expression, and these are the names it gives (the guard and the gate script still find the
+    # gate by its job id and, on main's push run, by the name `CI gate`).
+    assert "${{" in workflow["jobs"]["gate"]["name"] and "gate" in workflow["jobs"]
+    seen = {evaluate(workflow["jobs"]["gate"]["name"], event_name=event, ref=ref) for event, ref in (
+        ("push", "refs/heads/feature"), ("push", "refs/heads/main"), ("push", "refs/tags/v1.0.0"), ("pull_request", "refs/pull/1/merge"),
+        ("workflow_dispatch", "refs/heads/feature"))}
+    assert seen == {"Branch checks", "CI gate"}
+    assert planted(workflow, {
+        "the old name for every run": lambda w: w["jobs"]["gate"].update({"name": "CI gate"}),
+        "the new name for every run": lambda w: w["jobs"]["gate"].update({"name": "Branch checks"}),
+        "main's push run called the new name": lambda w: w["jobs"]["gate"].update(
+            {"name": "${{ github.event_name == 'push' && 'Branch checks' || 'CI gate' }}"}),
+        "a tag's push run called the new name": lambda w: w["jobs"]["gate"].update(
+            {"name": "${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && 'Branch checks' || 'CI gate' }}"}),
+        "the pull request's run called the new name": lambda w: w["jobs"]["gate"].update(
+            {"name": "${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && 'Branch checks' || 'CI gate' }}"}),
+        "a branch's push run left with the old name": lambda w: w["jobs"]["gate"].update(
+            {"name": "${{ github.event_name == 'push' && github.ref == 'refs/heads/other' && 'Branch checks' || 'CI gate' }}"}),
+        "a start by hand called the new name": lambda w: w["jobs"]["gate"].update(
+            {"name": "${{ github.event_name != 'pull_request' && github.ref != 'refs/heads/main' && 'Branch checks' || 'CI gate' }}"}),
+        "a pull request into another branch called the old name": lambda w: w["jobs"]["gate"].update(
+            {"name": "${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && 'Branch checks' || 'CI gate' }}"}),
+        "the installer runs on branch pushes too": lambda w: w["jobs"]["installer"].update({"if": "github.event_name != ''"}),
+    }, gate_name_problems) == 9
+    # Everything else about the gate is as it was: it still waits for every job, runs always, and its script is the one decision.
+    gate = workflow["jobs"]["gate"]
+    assert gate["if"] == "always()" and sorted(gate["needs"]) == sorted(name for name in workflow["jobs"] if name != "gate")
+    assert "scripts/ci_gate.py" in json.dumps(gate["steps"])
 
 
 # ---- Task 8: the site workflow. The token that can change the live page is in one step of one job, on main, after the checks -------------
@@ -650,7 +1246,8 @@ ARTIFACT = "site-build"
 ARTIFACT_FOLDER = "${{ runner.temp }}/site-files"
 STATUS_FUNCTIONS = ("always()", "failure()", "cancelled()", "success()")
 HEAD_CHECK_NAME = "Refuse unless this run's commit is still the head of main"
-HEAD_CHECK_ENV = {"GH_TOKEN": "${{ github.token }}", "RUN_SHA": "${{ github.sha }}", "REPOSITORY": "${{ github.repository }}"}
+HEAD_CHECK_ENV = {"GH_TOKEN": "${{ github.token }}", "RUN_SHA": "${{ github.sha }}", "REPOSITORY": "${{ github.repository }}",
+                  "RUN_ATTEMPT": "${{ github.run_attempt }}"}
 
 
 def site() -> dict:
@@ -1085,8 +1682,14 @@ def git_bash() -> str:
     return elsewhere
 
 
-def head_check_outcomes(run: str, folder: Path) -> dict[str, int]:
-    """Runs the head-check script with a stand-in ``gh`` that answers what the case says, and returns each case's exit status."""
+RERUN_CASES = {  # the attempt number a run reports: only the first attempt may go on (None: the variable is not there at all)
+    "a second attempt": "2", "a later attempt": "10", "an empty attempt": "", "attempt zero": "0", "a padded attempt": "01",
+    "an attempt with a space": "1 ", "no attempt at all": None}
+
+
+def head_check_outcomes(run: str, folder: Path, asked: dict | None = None) -> dict[str, int]:
+    """Runs the head-check script with a stand-in ``gh`` that answers what the case says, and returns each case's exit status.
+    ``asked``, when given, is filled with whether the case asked GitHub anything."""
     fake = folder / "bin"
     fake.mkdir(parents=True, exist_ok=True)
     (fake / "gh").write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$FAKE_ARGS"\n[ -z "$FAKE_FAIL" ] || exit 4\nprintf "%s" "$FAKE_HEAD"\n',
@@ -1094,26 +1697,35 @@ def head_check_outcomes(run: str, folder: Path) -> dict[str, int]:
     sha, other = "a" * 40, "b" * 40
     cases = {"the same commit": {"FAKE_HEAD": sha}, "another commit": {"FAKE_HEAD": other}, "an empty answer": {"FAKE_HEAD": ""},
              "gh fails": {"FAKE_HEAD": sha, "FAKE_FAIL": "1"}}
+    # A re-run: main has not moved, so the commit check alone would pass; only the attempt number tells it from the first run.
+    cases.update({label: {"FAKE_HEAD": sha, "RUN_ATTEMPT": attempt} for label, attempt in RERUN_CASES.items()})
     results = {}
     for label, extra in cases.items():
         args = folder / f"args-{len(results)}.txt"
-        environment = {key: value for key, value in os.environ.items() if key not in ("GITHUB_TOKEN", "GH_TOKEN")}
+        environment = {key: value for key, value in os.environ.items() if key not in ("GITHUB_TOKEN", "GH_TOKEN", "RUN_ATTEMPT")}
         environment.update({"PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "RUN_SHA": sha, "REPOSITORY": "MU-owner/MU-repo",
-                            "FAKE_ARGS": str(args), "GH_TOKEN": "MU-token-x", **extra})
+                            "RUN_ATTEMPT": "1", "FAKE_ARGS": str(args), "GH_TOKEN": "MU-token-x", **extra})
+        environment = {key: value for key, value in environment.items() if value is not None}
         done = subprocess.run([git_bash(), "-e", "-c", run], env=environment, capture_output=True, text=True, timeout=60,
                               stdin=subprocess.DEVNULL)
         results[label] = done.returncode
-        if label == "the same commit":  # what is asked of GitHub: main's own ref in this repository
+        if asked is not None:
+            asked[label] = args.exists()
+        if label == "the same commit" and (done.returncode == 0 or args.exists()):  # what is asked of GitHub: main's own ref in this repository
             assert args.read_text(encoding="utf-8").split() == ["api", "repos/MU-owner/MU-repo/git/ref/heads/main", "--jq", ".object.sha"]
     return results
 
 
 def head_check_problems(run: str, folder: Path) -> list[str]:
-    outcomes = head_check_outcomes(run, folder)
+    asked: dict[str, bool] = {}
+    outcomes = head_check_outcomes(run, folder, asked)
     right = {"the same commit": lambda code: code == 0, "another commit": lambda code: code == 1,
              "an empty answer": lambda code: code == 1, "gh fails": lambda code: code != 0}
+    right.update({label: (lambda code: code == 1) for label in RERUN_CASES})
     assert set(right) == set(outcomes)
-    return [f"{label}: exit {outcomes[label]}" for label, ok in right.items() if not ok(outcomes[label])]
+    found = [f"{label}: exit {outcomes[label]}" for label, ok in right.items() if not ok(outcomes[label])]
+    # A re-run is refused before GitHub is asked anything: it needs no answer to be wrong.
+    return found + [f"{label}: GitHub was asked" for label in RERUN_CASES if asked[label]]
 
 
 def test_the_build_refuses_unless_the_commit_is_still_the_head_of_main(tmp_path):
@@ -1143,6 +1755,83 @@ def test_the_build_refuses_unless_the_commit_is_still_the_head_of_main(tmp_path)
     assert upload.index(again) == len(upload) - 2 and upload[-1]["run"].strip() == DEPLOY_COMMAND
     assert head_check_problems(again["run"], tmp_path / "again") == []
     assert head_check_problems(again["run"].replace("exit 1", "exit 0"), tmp_path / "again-broken")  # fires on a wrong result
+
+
+def head_check_copies(workflow: dict) -> dict[str, dict]:
+    """The head check as each of the two jobs holds it, by job name (a job with none or two is left out of the answer)."""
+    copies = {}
+    for name in ("build", "upload"):
+        found = [step for step in steps_of(workflow["jobs"][name]) if step.get("name") == HEAD_CHECK_NAME]
+        if len(found) == 1:
+            copies[name] = found[0]
+    return copies
+
+
+def rerun_problems(workflow: dict, folder_for) -> list[str]:
+    """What lets an old run through. Both copies of the head check must be the same script, given the attempt through the
+    environment, and the script must refuse every attempt but the first, before it asks GitHub anything."""
+    found = []
+    copies = head_check_copies(workflow)
+    if sorted(copies) != ["build", "upload"]:
+        return [f"the head check is in {sorted(copies)}, expected the build and upload jobs once each"]
+    for name, step in copies.items():
+        if step.get("env") != HEAD_CHECK_ENV:
+            found.append(f"the {name} copy does not get the attempt, the commit and the token through the environment")
+        if "${{" in step.get("run", ""):
+            found.append(f"the {name} copy reads an expression in its own text")
+    if copies["build"].get("run") != copies["upload"].get("run"):
+        found.append("the two copies of the head check differ")
+    else:  # the same script twice: one run of the cases proves both
+        found += head_check_problems(copies["build"].get("run", ""), folder_for())
+    return found
+
+
+def test_a_rerun_of_an_old_site_run_is_refused(tmp_path):
+    """A withdrawal no longer moves main, so the head check alone no longer stops an old run from putting the withdrawn version
+    back: both copies also refuse every attempt after the first (and any attempt that is not exactly 1), before asking GitHub."""
+    workflow = site()
+    count = iter(range(1000))
+    folder = lambda: tmp_path / f"cases-{next(count)}"
+    assert rerun_problems(workflow, folder) == []
+    real = head_check_copies(workflow)["build"]["run"]
+    assert "start a new run" in real and "::error::" in real and "RUN_ATTEMPT" in real
+    block_end = real.index("fi\n") + len("fi\n")  # the attempt check is the first thing the script does
+    assert 'RUN_ATTEMPT" != "1"' in real[:block_end] and "gh api" not in real[:block_end]
+
+    def both(change):
+        def apply(w):
+            for step in head_check_copies(w).values():
+                step["run"] = change(step["run"])
+        return apply
+
+    def one(job, change):
+        return lambda w: head_check_copies(w)[job].update(run=change(head_check_copies(w)[job]["run"]))
+
+    without_check = lambda run: run[run.index("fi\n") + len("fi\n"):]
+    never_true = lambda run: run.replace('"$RUN_ATTEMPT" != "1"', '"1" != "1"')
+    faults = {
+        "no attempt check in the build copy": one("build", without_check),
+        "no attempt check in the upload copy": one("upload", without_check),
+        "an attempt check that never fires in the upload copy": one("upload", never_true),
+        "no attempt check in either copy": both(without_check),
+        "an attempt check that never fires": both(never_true),
+        "the check turned round": both(lambda run: run.replace('"$RUN_ATTEMPT" != "1"', '"$RUN_ATTEMPT" = "1"')),
+        "a few attempts let through": both(lambda run: run.replace('"$RUN_ATTEMPT" != "1"', '"${RUN_ATTEMPT:-9}" -gt 3')),
+        "an empty attempt let through": both(lambda run: run.replace('"$RUN_ATTEMPT" != "1"', '-n "$RUN_ATTEMPT" ] && [ "$RUN_ATTEMPT" != "1"')),
+        "the attempt checked after GitHub is asked": both(lambda run: run[run.index("fi\n") + len("fi\n"):] + run[:run.index("fi\n") + len("fi\n")]),
+        "the refusal exits 0": both(lambda run: run.replace("exit 1", "exit 0")),
+        "the attempt read from an expression in the text": both(lambda run: run.replace('"$RUN_ATTEMPT"', '"${{ github.run_attempt }}"')),
+        "no attempt in the build copy's environment": lambda w: head_check_copies(w)["build"]["env"].pop("RUN_ATTEMPT"),
+        "no attempt in the upload copy's environment": lambda w: head_check_copies(w)["upload"]["env"].pop("RUN_ATTEMPT"),
+        "a fixed attempt in the upload copy's environment": lambda w: head_check_copies(w)["upload"]["env"].update(RUN_ATTEMPT="1"),
+        "a head check left out of the upload job": lambda w: w["jobs"]["upload"]["steps"].pop(
+            [s.get("name") for s in w["jobs"]["upload"]["steps"]].index(HEAD_CHECK_NAME)),
+    }
+    assert planted(workflow, faults, lambda w: rerun_problems(w, folder)) == 15
+    # A fault in one copy alone is caught as a difference between the copies, with no run of the script at all.
+    broken = copy.deepcopy(workflow)
+    one("upload", without_check)(broken)
+    assert rerun_problems(broken, lambda: pytest.fail("the script was run for copies that differ")) == ["the two copies of the head check differ"]
 
 
 # ---- the deploy tool is pinned exactly, with every package's hash --------------------------------------------------------------------------

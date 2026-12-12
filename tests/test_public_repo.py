@@ -1070,7 +1070,17 @@ def test_ci_gate_job_is_the_one_required_check_and_depends_on_every_other_job():
     others = [name for name in workflow["jobs"] if name != "gate"]
     gate = workflow["jobs"]["gate"]
     assert sorted(others) == sorted(JOBS)
-    assert gate["name"] == "CI gate" and gate["if"] == "always()"  # a skipped required check would count as passed
+    # The name is an expression: main's push run and a pull request into main (the runs that test the installer, and the ones the
+    # branch rule and the release look for) show exactly `CI gate`; an ordinary branch's own push run, which skips the installer,
+    # is `Branch checks`, so it cannot satisfy the rule while the pull request's run is still testing (tests/test_workflows.py
+    # proves every kind of run).
+    import test_workflows
+
+    shown = {label: test_workflows.evaluate(gate["name"], event_name=event, ref=ref, base_ref=base) for label, (event, ref, base) in {
+        "main's push run": ("push", "refs/heads/main", ""), "a pull request into main": ("pull_request", "refs/pull/4/merge", "main"),
+        "a branch's push run": ("push", "refs/heads/feature", "")}.items()}
+    assert shown == {"main's push run": "CI gate", "a pull request into main": "CI gate", "a branch's push run": "Branch checks"}
+    assert gate["if"] == "always()"  # a skipped required check would count as passed
     assert sorted(gate["needs"]) == sorted(others) and len(gate["needs"]) == len(set(gate["needs"]))
     assert gate["runs-on"] == "ubuntu-24.04" and gate["timeout-minutes"] == 5 and gate["permissions"] == {"contents": "read"}
     steps = gate["steps"]

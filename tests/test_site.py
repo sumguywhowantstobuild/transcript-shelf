@@ -98,6 +98,7 @@ class GitHubFixture:
         self.authorized: list[tuple[str, bool]] = []  # (host asked, whether the request carried the token)
         self._ids = 1000
         self._lock = threading.Lock()
+        self._held: socket.socket | None = None
         fixture = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -112,9 +113,18 @@ class GitHubFixture:
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def unplug(self) -> None:
+        """GitHub cannot be reached. The requests go to a port this fixture holds and never listens on. (Closing the server would
+        free its port, and the server of a test running beside this one could be given it and answer.)"""
+        self._held = socket.socket()
+        self._held.bind(("127.0.0.1", 0))
+        self.port = self._held.getsockname()[1]
+
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        if self._held is not None:
+            self._held.close()
 
     # -- setting up
     def next_id(self) -> int:
@@ -425,9 +435,10 @@ def page_files(out: Path) -> list[Path]:
 # =============================================================================================================================
 
 def test_the_committed_release_file_is_one_the_build_accepts():
-    """Coming soon, or one complete release (Task 15 Step 5 named v0.2.0); the build itself checks it against GitHub."""
+    """One of the three forms: coming soon, one complete release, or the newest good one; the build itself checks it against
+    GitHub."""
     selected = sb().read_release(SITE / "release.json")
-    assert selected is None or set(selected) == {"tag", "sha256"}, selected
+    assert selected is None or set(selected) in ({"tag", "sha256"}, {"offer"}), selected
 
 
 def coming_soon_copy(tmp: Path) -> Path:
@@ -567,7 +578,7 @@ def test_a_swapped_or_malformed_release_is_refused(world):
     check("a tag that moved to another commit", "sourceCommit", lambda w: w.github.tag_at(TAG, "c" * 40))
     check("a tag that does not exist on GitHub", "not found", lambda w: w.github.tag_refs.clear())
     check("no token", "token", lambda w: None, token=None)
-    check("GitHub unreachable", "could not reach", lambda w: w.github.close())
+    check("GitHub unreachable", "could not reach", lambda w: w.github.unplug())
     assert refused == 42, refused
     # A pre-release counts as published; a published one with an annotated tag is read through to its commit.
     pre = world()
@@ -577,6 +588,301 @@ def test_a_swapped_or_malformed_release_is_refused(world):
     annotated.github.tag_refs[TAG] = {"type": "tag", "sha": "d" * 40}
     annotated.github.tag_objects["d" * 40] = {"type": "commit", "sha": SOURCE}
     assert annotated.build()["source"] == SOURCE
+
+
+# ---- the page offers the newest good release by itself: {"offer": "newest"} -------------------------------------------------------
+
+NEWEST = {"offer": "newest"}
+
+
+def newest_world(world, *tags: str, **make):
+    """A world with no release named in release.json and one published release per tag (the same installer bytes for each, so
+    the one attestation stand-in fits them all; ``gh.tag`` is the one the statement binds, set by the test), asking for the newest."""
+    w = world(tag=None)
+    for tag in tags:
+        w.github.add_release(tag=tag, **make)
+        w.github.tag_at(tag)
+    w.write_release_json(NEWEST)
+    return w
+
+
+def asset_ids(release: dict) -> set[int]:
+    return {asset["id"] for asset in release["assets"]}
+
+
+def test_release_json_accepts_exactly_the_three_forms(tmp_path):
+    def read(text: str):
+        path = tmp_path / "release.json"
+        path.write_text(text, encoding="utf-8", newline="\n")
+        return sb().read_release(path)
+
+    sha = sha256_of(INSTALLER)
+    assert read('{"tag": null}') is None
+    assert read(json.dumps({"tag": TAG, "sha256": sha})) == {"tag": TAG, "sha256": sha}
+    assert read(json.dumps(NEWEST)) == NEWEST
+    assert read('{"offer":   "newest"}\n') == NEWEST  # spacing and a final newline are not part of the form
+    assert sb().read_release(SITE / "release.json") == NEWEST  # what the repository holds
+    refused = 0
+    for label, text in {
+            "another word": '{"offer": "oldest"}', "capitals": '{"offer": "Newest"}', "a space after": '{"offer": "newest "}',
+            "null": '{"offer": null}', "a list": '{"offer": ["newest"]}', "true": '{"offer": true}', "an empty word": '{"offer": ""}',
+            "newest beside a tag": json.dumps({"offer": "newest", "tag": TAG}),
+            "newest beside a tag and a digest": json.dumps({"offer": "newest", "tag": TAG, "sha256": sha}),
+            "newest beside a digest": json.dumps({"offer": "newest", "sha256": sha}),
+            "newest beside a null tag": '{"offer": "newest", "tag": null}',
+            "newest and a note": '{"offer": "newest", "note": 1}', "a repeated key": '{"offer": "newest", "offer": "newest"}',
+            "the key of another name": '{"offers": "newest"}', "newest as the tag": '{"tag": "newest"}',
+            "newest under the tag key with a digest": json.dumps({"tag": "newest", "sha256": sha}),
+            "a bare word": "newest", "an empty object": "{}", "a list of words": '["newest"]'}.items():
+        with pytest.raises(guard().Refused) as caught:
+            read(text)
+        message = str(caught.value)
+        assert "release.json" in message, label
+        refused += 1
+        # A shape that is none of the three says what the three are. (Text that is not JSON, or repeats a key, says that; a tag
+        # form with a wrong value says what is wrong with the value.)
+        if label not in ("a repeated key", "a bare word", "newest under the tag key with a digest"):
+            assert '{"tag": null}' in message and '{"offer": "newest"}' in message and '"sha256"' in message, (label, message)
+    assert refused == 19
+    for label, text in {"empty file": "", "not json": "offer: newest"}.items():
+        with pytest.raises(guard().Refused):
+            read(text)
+        refused += 1
+    assert refused == 21
+
+
+def test_newest_picks_the_highest_version_not_the_latest_date(world):
+    """0.10.0 is higher than 0.9.0 (as text it is lower), and a release published later is not the newer one if its number is lower."""
+    w = world(tag=None)
+    chosen = None
+    for tag, when in (("v0.9.0", "2026-12-15T10:00:00Z"), ("v0.10.0", "2026-12-01T08:00:00Z"), ("v0.3.0", "2026-12-20T07:00:00Z")):
+        release = w.github.add_release(tag=tag, published_at=when)
+        w.github.tag_at(tag)
+        chosen = release if tag == "v0.10.0" else chosen
+    w.write_release_json(NEWEST)
+    w.gh.tag = "v0.10.0"
+    summary = w.build()
+    assert summary["tag"] == "v0.10.0" and summary["version"] == "0.10.0" and summary["state"] == "released"
+    download = text_of((w.out / "download" / "index.html").read_text(encoding="utf-8"))
+    assert "Version 0.10.0" in download and "1 December 2026" in download and "Version 0.9.0" not in download
+    assert "releases/download/v0.10.0/TranscriptShelf-Setup-0.10.0.exe" in (w.out / "download" / "index.html").read_text(encoding="utf-8")
+    assert set(w.github.fetches) == asset_ids(chosen), "a release other than the highest was downloaded"
+    assert w.github.unexpected == []
+    # The same world, the other way round in the list (a listing's order is GitHub's to choose): the same release.
+    w.github.releases.reverse()
+    assert w.build()["tag"] == "v0.10.0"
+
+
+def test_newest_never_offers_a_draft_or_a_withdrawn_release(world):
+    w = newest_world(world)
+    withdrawn = "Withdrawn: this version crashes when it starts.\n\nSee the changelog."
+    skipped = {
+        "a draft": w.github.add_release(tag="v0.8.0", draft=True),
+        "a release that does not say whether it is a draft": w.github.add_release(tag="v0.7.0"),
+        "a withdrawn pre-release": w.github.add_release(tag="v0.6.0", prerelease=True),
+        "a withdrawn release marked in a quote": w.github.add_release(tag="v0.5.5", prerelease=True),
+        "a published release of another tag shape": w.github.add_release(tag="v0.5.0-rc1"),
+    }
+    skipped["a release that does not say whether it is a draft"].pop("draft")
+    skipped["a withdrawn pre-release"]["body"] = withdrawn
+    skipped["a withdrawn release marked in a quote"]["body"] = "> **Withdrawn** after the first report\n"
+    good = w.github.add_release(tag="v0.4.0", prerelease=True)  # a pre-release is published, and not withdrawn
+    older = w.github.add_release(tag="v0.3.0")
+    for tag in ("v0.8.0", "v0.7.0", "v0.6.0", "v0.5.5", "v0.5.0-rc1", "v0.4.0", "v0.3.0"):
+        w.github.tag_at(tag)
+    good["body"] = "A release note that mentions the word withdrawn in the middle of a sentence is not a withdrawal.\n"
+    w.gh.tag = "v0.4.0"
+    assert w.build()["tag"] == "v0.4.0"
+    assert set(w.github.fetches) == asset_ids(good), "only the one offered is downloaded"
+    pages = "".join(built_pages(w.out).values())
+    assert all(f"0.{minor}" not in pages for minor in ("8.0", "7.0", "6.0", "5.5", "5.0-rc1")) and len(skipped) == 5
+    # Marked withdrawn, it steps down to the next good one by itself; unmarked again, it is the one offered.
+    good["body"] = "- Withdrawn, use 0.3.0 instead\n"
+    w.gh.tag = "v0.3.0"
+    assert w.build()["tag"] == "v0.3.0" and asset_ids(older) <= set(w.github.fetches)
+    good["body"] = ""
+    w.gh.tag = "v0.4.0"
+    assert w.build()["tag"] == "v0.4.0"
+
+
+def test_newest_with_no_good_release_is_refused(world, capsys):
+    """Never "coming soon" by accident: nothing good to offer stops the build, with no output and nothing downloaded."""
+    made_draft = lambda w: w.github.add_release(tag="v0.2.0", draft=True)
+    cases = {
+        "no release at all": lambda w: None,
+        "only a draft": made_draft,
+        "only a withdrawn release": lambda w: w.github.add_release(tag="v0.2.0", prerelease=True).update(body="Withdrawn: it fails."),
+        "only a release whose tag is not plain": lambda w: w.github.add_release(tag="v0.2.0-rc1"),
+        "only a tag without its v": lambda w: w.github.add_release(tag="0.2.0"),
+        "only a release that does not say whether it is a draft": lambda w: w.github.add_release(tag="v0.2.0").pop("draft"),
+    }
+    for label, make in cases.items():
+        w = newest_world(world)
+        make(w)
+        message = w.refused("no published release")
+        assert "newest" in message, label
+        assert w.github.fetches == {} and w.github.unexpected == [], label
+    assert len(cases) == 6
+    # The command says so and exits 1; it is not the "coming soon" build (exit 0).
+    w = newest_world(world)
+    argv = ["--site", str(w.site), "--out", str(w.out)]
+    assert sb().main(argv, env={"GITHUB_TOKEN": TOKEN}, transport=w.github.transport(), run_gh=w.gh) == 1
+    seen = capsys.readouterr()
+    assert "no published release" in seen.err and "coming soon" not in seen.err.lower() + seen.out.lower() and not w.out.exists()
+    # The control: one good release in the same world builds, so each refusal above is about the missing release.
+    w.github.add_release(tag="v0.2.0")
+    w.github.tag_at("v0.2.0")
+    assert w.build()["tag"] == "v0.2.0"
+
+
+def test_newest_refuses_a_release_this_workflow_did_not_sign(world):
+    """An upload by anyone else, or by another workflow, is not offered, and the page does not fall back to an older release."""
+    def signed_by(change):
+        def wrapped(w):
+            real = w.gh
+
+            def run_gh(args):
+                done = real(args)
+                if done.returncode == 0:
+                    found = json.loads(done.stdout)
+                    for entry in found:
+                        change(entry["verificationResult"]["signature"]["certificate"])
+                    return subprocess.CompletedProcess(args, 0, json.dumps(found), "")
+                return done
+            w.gh = run_gh
+        return wrapped
+
+    def swapped_with_everything_it_trusts(w):
+        """The attacker's file with its own sidecar and its own digest on GitHub: the first three checks agree, and only the
+        statement signed by release.yml can tell."""
+        release = w.github.releases[-1]
+        installer, sidecar = release["assets"]
+        line = f"{sha256_of(OTHER)}  {installer['name']}\n".encode()
+        w.github.blobs[installer["id"]] = lambda n: OTHER
+        installer.update(size=len(OTHER), digest=f"sha256:{sha256_of(OTHER)}")
+        w.github.blobs[sidecar["id"]] = lambda n: line
+        sidecar.update(size=len(line), digest=f"sha256:{sha256_of(line)}")
+
+    cases = {
+        "no attestation for the file": ("gh attestation verify failed", lambda w: setattr(w.gh, "attested", sha256_of(OTHER))),
+        "a file swapped together with its sidecar and GitHub's digest": ("gh attestation verify failed", swapped_with_everything_it_trusts),
+        "another workflow's signature": ("signer workflow", signed_by(lambda c: c.update(
+            buildSignerURI=f"https://github.com/{REPOSITORY}/.github/workflows/other.yml@refs/heads/main"))),
+        "another repository's workflow": ("signer workflow", signed_by(lambda c: c.update(
+            buildSignerURI="https://github.com/MU-other/MU-repo/.github/workflows/release.yml@refs/heads/main"))),
+        "a branch other than main": ("ref", signed_by(lambda c: c.update(sourceRepositoryRef="refs/heads/other"))),
+        "a trigger other than a start by hand": ("triggered by", signed_by(lambda c: c.update(githubWorkflowTrigger="push"))),
+        "a runner of its own": ("runner", signed_by(lambda c: c.update(runnerEnvironment="self-hosted"))),
+        "a statement for another tag": ("tag", lambda w: setattr(w.gh, "tag", "v0.2.0")),
+        "a statement for another commit": ("sourceCommit", lambda w: setattr(w.gh, "source", "b" * 40)),
+        "a tag moved to another commit": ("sourceCommit", lambda w: w.github.tag_at("v0.3.0", "c" * 40)),
+    }
+    for label, (fragment, change) in cases.items():
+        w = newest_world(world, "v0.2.0", "v0.3.0")  # the older release is good in every respect
+        w.gh.tag = "v0.3.0"
+        change(w)
+        w.refused(fragment)
+        assert not (asset_ids(w.github.releases[0]) & set(w.github.fetches)), f"{label}: the page fell back to the older release"
+    assert len(cases) == 10
+    # The control: the same two releases, unchanged, offer the higher one.
+    w = newest_world(world, "v0.2.0", "v0.3.0")
+    w.gh.tag = "v0.3.0"
+    assert w.build()["tag"] == "v0.3.0"
+
+
+def test_newest_runs_every_check_a_named_release_gets(world, monkeypatch):
+    """The same faults, in a world named by tag and in one that asks for the newest: both refuse, with no output. Newest has no
+    second path: it hands ``fetch_release`` the tag and GitHub's own digest, and that is all it does differently."""
+    calls = []
+    real_fetch = sb().fetch_release
+
+    def spy(api, tag, sha256, run_gh, work, repository=sb().REPOSITORY):
+        calls.append((tag, sha256))
+        return real_fetch(api, tag, sha256, run_gh, work, repository)
+
+    monkeypatch.setattr(sb(), "fetch_release", spy)
+    other_sha = sha256_of(OTHER)
+    sha = sha256_of(INSTALLER)
+    first = lambda w: w.release["assets"][0]
+    second = lambda w: w.release["assets"][1]
+    sidecar_of = lambda w, text: w.github.blobs.__setitem__(second(w)["id"], lambda n, text=text: text.encode())
+    # (fragment when named, fragment when newest, the fault). A draft and a missing installer are found sooner when the page picks.
+    faults = {
+        "a sidecar for other bytes": ("sidecar says", "sidecar says", lambda w: sidecar_of(w, f"{other_sha}  {NAME}\n")),
+        "a sidecar with capitals": ("sidecar", "sidecar", lambda w: sidecar_of(w, f"{sha.upper()}  {NAME}\n")),
+        "a sidecar of another name": ("sidecar", "sidecar", lambda w: sidecar_of(w, f"{sha}  Other.exe\n")),
+        "installer and sidecar swapped together": ("differs from the digest", "differs from the digest", lambda w: (
+            w.github.blobs.__setitem__(first(w)["id"], lambda n: OTHER), sidecar_of(w, f"{other_sha}  {NAME}\n"))),
+        "two installers": ("assets", "assets", lambda w: w.github.add_asset(w.release, "TranscriptShelf-Setup-0.2.1.exe", INSTALLER)),
+        "an extra file": ("assets", "assets", lambda w: w.github.add_asset(w.release, "notes.txt", b"x")),
+        "a draft": ("draft", "no published release", lambda w: w.release.update(draft=True)),
+        "no publication date": ("published", "published", lambda w: w.release.update(published_at=None)),
+        "a date of another shape": ("published", "published", lambda w: w.release.update(published_at="12/12/2026")),
+        "the sidecar is missing": ("assets", "assets", lambda w: w.release["assets"].pop()),
+        "the installer is missing": ("assets", "digest", lambda w: w.release["assets"].pop(0)),
+        "an upload that never finished": ("uploaded", "uploaded", lambda w: first(w).update(state="starter")),
+        "two releases for the tag": ("more than one", "more than one", lambda w: w.github.add_release()),
+        "a size that differs from the download": ("size", "size", lambda w: first(w).update(size=first(w)["size"] + 1)),
+        "a digest that differs from the download": ("digest", "digest", lambda w: first(w).update(digest=f"sha256:{other_sha}")),
+        "an attestation for another digest": ("gh attestation verify failed",) * 2 + (lambda w: setattr(w.gh, "attested", other_sha),),
+        "a statement for another tag": ("tag", "tag", lambda w: setattr(w.gh, "tag", "v0.1.9")),
+        "a statement for another commit": ("sourceCommit", "sourceCommit", lambda w: setattr(w.gh, "source", "b" * 40)),
+        "a tag that moved to another commit": ("sourceCommit", "sourceCommit", lambda w: w.github.tag_at(TAG, "c" * 40)),
+        "a tag that does not exist on GitHub": ("not found", "not found", lambda w: w.github.tag_refs.clear()),
+        "GitHub unreachable": ("could not reach", "could not reach", lambda w: w.github.unplug()),
+    }
+    refused = 0
+    for label, (named, asked, change) in faults.items():
+        for form, fragment in (("named", named), ("newest", asked)):
+            w = world()
+            if form == "newest":
+                w.write_release_json(NEWEST)
+            change(w)
+            w.refused(fragment)
+            refused += 1
+    no_token = world()
+    no_token.write_release_json(NEWEST)
+    no_token.refused("token", token=None)
+    assert refused == 2 * len(faults) == 42
+    # Newest needs GitHub's digest, as it is the only value there is to hold the download to; a named release has release.json's.
+    undigested = world()
+    undigested.write_release_json(NEWEST)
+    first(undigested).pop("digest")
+    undigested.refused("digest")
+    named_without = world()
+    first(named_without).pop("digest")
+    assert named_without.build()["tag"] == TAG
+    # Unchanged, both forms build the same page byte for byte, and newest got there through fetch_release with GitHub's digest.
+    calls.clear()
+    named, newest = world(), world()
+    newest.write_release_json(NEWEST)
+    assert named.build()["tag"] == newest.build()["tag"] == TAG
+    assert calls == [(TAG, sha), (TAG, sha)] and newest.github.unexpected == named.github.unexpected == []
+
+    def files(w):
+        return {p.relative_to(w.out).as_posix(): p.read_bytes() for p in w.out.rglob("*") if p.is_file()}
+
+    assert files(named) == files(newest) and len(files(named)) >= 15
+    assert [s["sha256"] for s in newest.gh.seen] == [sha, sha] and len({s["path"] for s in newest.gh.seen}) == 1
+
+
+def test_a_named_release_still_builds_as_before(world):
+    """A tag and digest in release.json hold the page on that release, though a higher one is published; the same world asking for
+    the newest builds the higher one. Coming soon still needs nothing."""
+    w = world()
+    higher = w.github.add_release(tag="v0.3.0")
+    w.github.tag_at("v0.3.0")
+    summary = w.build()
+    assert summary["tag"] == TAG and summary["state"] == "released" and "Version 0.2.0" in text_of(
+        (w.out / "download" / "index.html").read_text(encoding="utf-8"))
+    assert not (asset_ids(higher) & set(w.github.fetches)), "a named release must not look at the others"
+    w.write_release_json({"tag": TAG, "sha256": sha256_of(OTHER)})
+    w.refused("differs from the digest")
+    w.write_release_json(NEWEST)
+    w.gh.tag = "v0.3.0"
+    assert w.build()["tag"] == "v0.3.0"
+    soon = world(tag=None)
+    assert soon.build(token=None)["state"] == "coming-soon" and soon.github.authorized == []
 
 
 def test_the_build_refuses_a_site_that_runs_or_loads_anything_from_elsewhere(world):
