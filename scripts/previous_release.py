@@ -38,40 +38,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # release_guard.py and
 
 import release_guard as guard  # noqa: E402
 import site_build  # noqa: E402
-from release_guard import Refused  # noqa: E402
+# The rules for versions, the withdrawn mark and GitHub's digests live in the guard, which ``ship`` and ``authorize`` judge a
+# version with; this script and the release use the same ones, so the build's upgrade check and the release cannot disagree.
+from release_guard import Refused, github_digest, is_withdrawn, pick_previous, version_key  # noqa: E402, F401
 
-_DIGEST = re.compile(r"sha256:([0-9a-f]{64})", re.ASCII)
 _SETUP_NAME = re.compile(r"TranscriptShelf-Setup-(.+)\.exe", re.ASCII)
-
-
-def version_key(version: str) -> tuple[int, ...]:
-    """A version as numbers, so 0.2.10 is higher than 0.2.9 (compared as text it would be lower)."""
-    return tuple(int(part) for part in version.split("."))
-
-
-def is_withdrawn(release: dict) -> bool:
-    """The project withdraws a release by keeping it as a pre-release with a withdrawn line in its notes (docs/UPKEEP.md "Going
-    back", which sends a person back to a release that is not withdrawn). The line is one of the notes' own lines that starts
-    with the word, after any quote or emphasis marks; a mention in the middle of a sentence is not one."""
-    body = release.get("body")
-    return isinstance(body, str) and re.search(r"^(?:[^\w\n]|_)*withdrawn(?![A-Za-z])", body, re.IGNORECASE | re.MULTILINE) is not None
-
-
-def pick_previous(releases: list) -> dict | None:
-    """The newest published release: the highest version among the releases that are published (``draft`` is plainly false;
-    a pre-release counts), are not withdrawn, and whose tag is a plain ``vX.Y.Z``. A withdrawn release is never the one to
-    upgrade from or step back to: it was withdrawn because it misbehaves. None when there is no such release."""
-    best = None
-    for release in releases:
-        if not isinstance(release, dict) or release.get("draft") is not False or is_withdrawn(release):
-            continue
-        try:
-            version = guard.parse_tag(release.get("tag_name"))
-        except Refused:
-            continue
-        if best is None or version_key(version) > best[0]:
-            best = (version_key(version), release)
-    return best[1] if best else None
 
 
 def _setup_version(path: Path, what: str) -> str:
@@ -101,16 +72,6 @@ def _next_build(folder: Path, candidate_version: str) -> Path:
     if version_key(_setup_version(found[0], "the next-version build")) <= version_key(candidate_version):
         raise Refused(f"the next-version build {found[0].name} is not higher than the candidate {candidate_version}")
     return found[0]
-
-
-def _github_digest(release: dict, name: str) -> str:
-    """GitHub's own sha256 digest for the installer asset, which is the value the download is held to."""
-    assets = release.get("assets")
-    listed = [a for a in assets if isinstance(a, dict) and a.get("name") == name] if isinstance(assets, list) else []
-    found = _DIGEST.fullmatch(listed[0].get("digest")) if len(listed) == 1 and isinstance(listed[0].get("digest"), str) else None
-    if found is None:
-        raise Refused(f"GitHub gives no sha256 digest for {name}, so the download cannot be checked against one")
-    return found[1]
 
 
 def _need(env: dict, name: str) -> str:
@@ -147,7 +108,7 @@ def find_and_verify(env: dict, transport=None, run_gh=None) -> dict:
         upgrade, upgrade_to = _next_build(Path(_need(env, "NEXT_DIR")), candidate_version), "the next build"
     else:
         upgrade, upgrade_to = candidate, "the candidate"
-    expected = _github_digest(previous, guard.installer_name(version))
+    expected = github_digest(previous, guard.installer_name(version))
     checked = site_build.fetch_release(api, tag, expected, run_gh, Path(_need(env, "WORK_DIR")), repository=repository)
     installer = Path(env["WORK_DIR"]) / checked["name"]
     if not installer.is_file():

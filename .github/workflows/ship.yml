@@ -1,0 +1,54 @@
+name: Ship
+
+# Starts a release when a merge to main changed the app's version. It wakes whenever a CI run finishes and asks the guard
+# (scripts/release_guard.py ship) whether that run was a successful push run of CI on main whose merge changed the version to one
+# never published or tagged; if so it starts release.yml (through the API, for that tag and that commit), and nothing else. It
+# builds nothing, makes no tag and publishes nothing: release.yml does, as it always has, started by `workflow_dispatch`, so what it
+# signs and what the page and the upgrade test check is unchanged.
+#
+# Only while the repository variable RELEASE_ON_MERGE is `on`. With it unset or anything else this does nothing and release.yml
+# stops at a draft, as before.
+#
+# `workflow_run` also wakes for every pull request, a fork's included, and runs with main's rights, so nothing that run holds is
+# trusted. The job's condition is a saving (it skips the start of a runner for a run that cannot be the one); the guard decides
+# again from the same facts, which reach it only as environment variables. The commit CI ran on is a value the guard judges and
+# is never checked out or run: this job checks out `main` by name, with all its history and no kept credentials. The token it
+# holds can start workflows and read the repository, and nothing else.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  ship:
+    name: Start the release when a merge changed the version
+    if: vars.RELEASE_ON_MERGE == 'on' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # to start release.yml
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      # No setup-python: it would be handed the token that starts workflows. The guard is standard library only and runs on the
+      # runner image's own python3.
+      - name: Ask the guard whether this merge changed the version, and start the release if so
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_ON_MERGE: ${{ vars.RELEASE_ON_MERGE }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_STATUS: ${{ github.event.workflow_run.status }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_REPOSITORY: ${{ github.event.workflow_run.repository.full_name }}
+          RUN_WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+        run: python3 scripts/release_guard.py ship

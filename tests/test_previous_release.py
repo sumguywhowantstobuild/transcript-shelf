@@ -227,6 +227,19 @@ def world(tmp_path):
 # ---- the pick -----------------------------------------------------------------------------------------------------------------
 
 
+def test_the_pick_and_the_digest_read_are_the_guards_own_functions_so_the_release_judges_a_version_as_the_build_does():
+    """Task 2 moved the rules for versions, the withdrawn mark and GitHub's digest into the guard (``ship`` and ``authorize``
+    judge a version with them); this script imports them, so the build's upgrade check and the release cannot disagree."""
+    for name in ("version_key", "is_withdrawn", "pick_previous", "github_digest"):
+        assert getattr(pr(), name) is getattr(guard(), name), name
+    assert guard().version_key("0.2.10") > guard().version_key("0.2.9")
+    assert guard().github_digest({"assets": [{"name": "a.exe", "digest": "sha256:" + "a" * 64}]}, "a.exe") == "a" * 64
+    for release in ({"assets": []}, {"assets": [{"name": "a.exe"}]}, {"assets": [{"name": "a.exe", "digest": "md5:abc"}]},
+                    {"assets": [{"name": "a.exe", "digest": "sha256:" + "a" * 64}] * 2}, {"assets": None}, {}):
+        with pytest.raises(guard().Refused):
+            guard().github_digest(release, "a.exe")
+
+
 def test_the_pick_is_the_highest_published_version_by_number(world, capsys):
     w = world(candidate="0.3.0", published=None)
     # Listed in no useful order; a pre-release counts; a draft, however high, never does; tags that are not plainly vX.Y.Z are

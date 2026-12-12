@@ -48,8 +48,38 @@ refusal fails the job), and the runner installs it, upgrades it to the new insta
 release's version, to the next-version build), steps back to it, and uninstalls, keeping the made-up settings, line and
 key each time. With no published release CI says so and skips that part; the release refuses to go on without one, or if
 its version is not higher. Tested in `tests/test_previous_release.py` and `tests/test_workflows.py`. The release workflow
-(`.github/workflows/release.yml`) is started by hand on `main`; its checks are `scripts/release_guard.py`, tested in
-`tests/test_release_guard.py` and `tests/test_workflows.py`, and its first live run was the release of v0.2.0.
+(`.github/workflows/release.yml`) is started by `workflow_dispatch` on `main`, for a version tag and the commit it names; its
+checks are `scripts/release_guard.py`, tested in `tests/test_release_guard.py`, `tests/test_ship.py` and
+`tests/test_workflows.py`, and its first live run was the release of v0.2.0.
+
+A run makes the tag itself, last of its checks (after the build, the inspection and both signed statements: a tag can never be
+moved or deleted), then a draft pre-release whose text is that version's section of `CHANGELOG.md` (wrapped lines joined; a
+relative link, an empty section or a line that reads as the withdrawn mark turns the pull request red before the merge, through
+`test_the_projects_own_changelog_gives_notes_for_its_version`). A tag that was already there is used again only if it names
+exactly that commit. What happens after the draft depends on a repository variable, the switch. It is unset today, so a release
+stops at the draft, as it always did, and publishing it is a person's click after `scripts/release_guard.py verify`. Set to the
+word `on`, as below, a merge to `main` that changes the app's version starts the release by itself (`.github/workflows/ship.yml`
+wakes when CI's run on `main` finishes, asks the guard, and holds only the right to start workflows), and the same run's
+`publish` job makes the draft public as a pre-release after checking its files once more (the build's digest, the sidecar, GitHub's
+own digests, the tag, both statements), reads it back, and starts the download page's build. A version whose tag already existed
+when a run began (one pulled back, a re-run of everything, a later start by hand) never publishes: it ends at its draft. So does
+a run whose version another release run already took as far as a draft, or whose own earlier attempt finished one: that draft may
+have been public and pulled back since
+(`test_a_version_published_by_another_run_and_deleted_never_comes_back_through_this_one`). To finish a release that stopped
+halfway, before its `publish` job began, use "Re-run failed jobs" on its own run. If CI on `main` was re-run in part, the release
+refuses it: use "Re-run all jobs" on that CI run, which then starts the release by itself. Nobody is mailed when a run that a
+workflow started fails, so look at the releases and the page about half an hour after merging a version (CI on `main` takes up to
+15 minutes, the release about 5 and the page about 5 more). Turn the switch off by
+deleting the variable or setting it to anything else.
+
+```
+RELEASE_ON_MERGE = on
+```
+
+The merge button waits for the installer test: the gate job of a branch's own push run (which skips the installer) is called
+`Branch checks`, as is a pull request's into another branch than `main`, and only a run that tests the installer is called `CI
+gate`, the check the branch rule asks for
+(`test_only_a_run_that_tests_the_installer_is_called_ci_gate`).
 
 The tests run the window with Qt's offscreen platform. Motion is forced off in every test except the ones that test
 motion. Tests never touch your real laptop key: an automatic fixture gives every test its own Credential Manager
@@ -65,10 +95,23 @@ in `tests/test_site.py`. Build it into `build\site` (ignored by git) with:
 .venv\Scripts\python.exe scripts\site_build.py
 ```
 
-With `site/release.json` at `{"tag": null}` it needs nothing and shows the download as "coming soon". With a release named
-there (the committed value since v0.2.0) it also needs a GitHub token in the environment, as below, and the `gh` program; it downloads that
-release's installer once, and refuses to build unless the file matches the digest in `release.json`, its sidecar and both
-attestations. Any refusal leaves no output folder.
+`site/release.json` is exactly one of three forms (`test_release_json_accepts_exactly_the_three_forms`), and anything else is
+refused with all three named:
+
+- `{"tag": null}` needs nothing and shows the download as "coming soon".
+- `{"offer": "newest"}` (the committed value) offers the highest published release that is not withdrawn: a draft is never
+  offered, a pre-release is, and a release whose notes have a line starting with "withdrawn" is not. The build picks it by
+  itself with the pick the upgrade test uses (the highest version, as numbers, not the latest date), takes the expected digest from
+  the one GitHub gives for its installer, and then checks it exactly as a named release (below). It needs a GitHub token in the
+  environment, as below, and the `gh` program. With no good release it is refused and builds nothing (never "coming soon"), and a
+  release that fails a check stops the build: the page does not step down to an older one. Marking a release withdrawn, or
+  publishing a higher one, changes what the next build offers and changes no file in the repository.
+- `{"tag": "vX.Y.Z", "sha256": "<64 lowercase hex>"}` holds the page on that one version, whatever is published since (the form
+  used from v0.2.0 until the newest form). The tag and digest must be written in the file, and it also needs the token and `gh`.
+
+Either way a release's installer is downloaded once, and the build refuses unless the file matches the expected digest, its
+sidecar, GitHub's digest and both attestations (signed by `release.yml` on `main` for that tag and commit). Any refusal leaves
+no output folder. `test_newest_runs_every_check_a_named_release_gets` runs the same faults through both forms.
 
 ```
 $env:GITHUB_TOKEN = "<a token that can read the repository>"; .venv\Scripts\python.exe scripts\site_build.py
@@ -97,13 +140,16 @@ on `main`. Three jobs: the page tests (and the workflow checks) on that commit; 
 (the one verified download and both attestation checks) with no Cloudflare secret and hands the finished folder on; and the upload,
 which installs the locked `wrangler` from `site/package.json` and `site/package-lock.json` without running any install script, and
 deploys that folder unchanged. Only the last step of the upload job holds the Cloudflare token; it is the secret
-`CLOUDFLARE_API_TOKEN` of the repository's `site` environment (deployment rule: `main` only; with an approval on each run), with the
-account number in the repository variable `CLOUDFLARE_ACCOUNT_ID`.
+`CLOUDFLARE_API_TOKEN` of the repository's `site` environment (deployment rule: `main` only; with an approval while the
+environment asks for one), with the account number in the repository variable `CLOUDFLARE_ACCOUNT_ID`.
 
-A run is for the commit it started on, and the build refuses (before it builds anything) unless that commit is still the head of
-`main`, so re-running an old Site run fails on purpose: it would rebuild that commit's `release.json`, which may name a release
-withdrawn since. Start a new run by hand on `main` instead. The built folder is kept seven days, so an approval can come late; one
-that comes after that needs a new run too.
+A run is for the commit it started on. Both the build and the upload job first refuse unless this is the run's first attempt
+(before they ask GitHub anything) and that commit is still the head of `main`. So re-running an old Site run, or only its failed
+jobs, always fails on purpose, and a new run builds afresh: start one by hand on `main` (Actions, Site, Run workflow). The attempt
+check is needed because a withdrawal moves nothing on `main` (it is a line in the release's notes on GitHub), so `main`'s head alone
+no longer tells an old run from a new one: an old run could put a withdrawn version back
+(`test_a_rerun_of_an_old_site_run_is_refused`, which runs both copies of the check, and fails if one differs or lacks the attempt
+check). The built folder is kept seven days, so an approval can come late; one that comes after that needs a new run too.
 
 The upload does nothing until the repository variable `SITE_DEPLOY` is `on` (the tests and the build still run, and the upload job
 shows as skipped). To turn it on: Settings, Secrets and variables, Actions, Variables, add `SITE_DEPLOY` with the value `on`, then

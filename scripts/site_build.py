@@ -2,14 +2,18 @@
 
     python scripts/site_build.py [--site site] [--out build/site]      the token for GitHub's API is read from GITHUB_TOKEN
 
-``site/release.json`` says which release the pages offer. Only when it is exactly ``{"tag": null}`` are the pages built with
-the download, size, date and fingerprint shown as "coming soon". Otherwise it must be exactly ``{"tag": "vX.Y.Z", "sha256":
-"<64 lowercase hex>"}``, and the build then
+``site/release.json`` says which release the pages offer, in one of three exact forms. ``{"offer": "newest"}`` (the form the
+repository holds) offers the highest published release that is not withdrawn: the build finds it itself
+(``release_guard.pick_previous``, the same pick the upgrade test makes), takes its expected digest from the one GitHub gives for
+the installer, and then checks it exactly as a named release below; no good release is a refusal, never "coming soon", and a
+release that fails a check is never replaced by an older one. ``{"tag": "vX.Y.Z", "sha256": "<64 lowercase hex>"}`` holds the
+page on that one version, whatever is published since. Only ``{"tag": null}`` builds the pages with the download, size, date and
+fingerprint shown as "coming soon". With a release, the build
 
   * finds that tag's one published release (a pre-release counts, a draft never does) with exactly the installer and its
     ``.sha256`` sidecar, named as the release workflow names them;
-  * downloads each of the two files once, hashes the installer, and requires its hash to equal both ``release.json``'s and the
-    sidecar's (``release_guard.check_installer``);
+  * downloads each of the two files once, hashes the installer, and requires its hash to equal both the expected digest
+    (``release.json``'s, or GitHub's for the newest) and the sidecar's (``release_guard.check_installer``);
   * runs ``gh attestation verify`` for both attestations on that same file, and requires the release statement to name this tag,
     this installer and the commit the tag peels to, read from GitHub on its own (``release_guard.verify_attestations``);
   * fills the link, size, date and fingerprint from that one verified file only.
@@ -18,6 +22,11 @@ Any refusal stops the build, and leaves no output at all: not an older build, no
 folder only when every page is written. Every page and the stylesheet are also read for anything that runs or loads from
 another place (a script, an event handler, an address in a source, a font or an import), and any such thing stops the build.
 It uses only Python's own library and ``release_guard.py``.
+
+The newest release is read from GitHub when the build runs, so a withdrawal (a line in the release's notes) takes the release
+off the page at the next build and moves nothing on ``main``. That is why the Site workflow's head check no longer stops an old
+run by itself (``main`` has not moved): it also refuses any run attempt after the first, so a re-run of an old run cannot put a
+withdrawn version back, and a new start always builds afresh.
 
 Exit status: 0 built, 1 refused (the reason on stderr), 2 not understood.
 """
@@ -84,6 +93,9 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
 # ---------------------------------------------------------------------------------------------------------------------
 # release.json
 
+NEWEST = {"offer": "newest"}  # the one form that names no release: the build picks the highest good published one
+
+
 def _no_repeated_keys(pairs: list) -> dict:
     keys = [key for key, _ in pairs]
     if len(keys) != len(set(keys)):
@@ -92,7 +104,8 @@ def _no_repeated_keys(pairs: list) -> dict:
 
 
 def read_release(path: str | Path) -> dict | None:
-    """None for exactly ``{"tag": null}`` (the download is "coming soon"), or ``{"tag", "sha256"}`` for a complete release;
+    """None for exactly ``{"tag": null}`` (the download is "coming soon"), ``{"tag", "sha256"}`` for a complete release held on
+    one version, or ``{"offer": "newest"}`` for the highest good published release, which the build then finds by itself;
     Refused for anything else, a missing or unreadable file included."""
     try:
         text = Path(path).read_text(encoding="utf-8")
@@ -104,8 +117,11 @@ def read_release(path: str | Path) -> dict | None:
         raise Refused("release.json is not JSON, or repeats a key") from None
     if isinstance(data, dict) and data == {"tag": None}:
         return None
+    if isinstance(data, dict) and data == NEWEST:
+        return dict(NEWEST)
     if not isinstance(data, dict) or set(data) != {"tag", "sha256"}:
-        raise Refused('release.json must be exactly {"tag": null} or {"tag": "vX.Y.Z", "sha256": "<64 lowercase hex>"}')
+        raise Refused('release.json must be exactly {"tag": null}, {"offer": "newest"} or '
+                      '{"tag": "vX.Y.Z", "sha256": "<64 lowercase hex>"}')
     try:
         guard.parse_tag(data["tag"])
     except Refused as error:
@@ -179,6 +195,19 @@ def fetch_release(api: "guard.Api", tag: str, sha256: str, run_gh, work: Path, r
         raise Refused("the attested file is not the downloaded installer")
     return {"tag": tag, "version": version, "name": name, "sha256": checked["sha256"], "size": size, "published": published,
             "source": source}
+
+
+def newest_release(api: "guard.Api") -> dict:
+    """What release.json would have named, for ``{"offer": "newest"}``: the tag of the highest published release that is not
+    withdrawn (the one the upgrade test also takes as the last release), with the digest GitHub itself gives for its installer.
+    Nothing is checked here: ``fetch_release`` holds the result to every check a named release gets, and a release that fails
+    one stops the build, with no step down to an older one. No good release is a refusal, never the "coming soon" page."""
+    chosen = guard.pick_previous(api.list("releases"))
+    if chosen is None:
+        raise Refused("release.json asks for the newest release, but no published release that is not withdrawn was found, "
+                      "so the page is not built")
+    tag = chosen["tag_name"]
+    return {"tag": tag, "sha256": guard.github_digest(chosen, guard.installer_name(guard.parse_tag(tag)))}
 
 
 def release_values(release: dict | None) -> dict:
@@ -361,6 +390,9 @@ def build(site: str | Path, out: str | Path, *, token: str | None = None, transp
             release = None
             if selected is not None:
                 api = guard.Api(token, REPOSITORY, transport=transport)
+                if selected == NEWEST:
+                    selected = newest_release(api)
+                # The one road to a page: a release named in release.json and the one found by newest are held to the same checks.
                 release = fetch_release(api, selected["tag"], selected["sha256"], run_gh, Path(scratch) / "release")
             values = release_values(release)
             count = 0
