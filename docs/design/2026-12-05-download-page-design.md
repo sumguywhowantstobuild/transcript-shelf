@@ -58,6 +58,16 @@ private videos or getting around a site's rules, Mac or iPhone).
    above the table of every place the app contacts (below), grouped by when.
 5. **The film slot:** a 16:9 cover with a play button, labelled for a short film of the whole route. It stays empty until
    the launch kit's video (Ariel's pick A, 2026-12-05: the video comes after the page and before the one go-live).
+
+   **Amended 2026-12-13:** the film is made, and it sits beside the headline, not at the end of the route. The slot near the end of
+   the route is gone ("Coming soon" with it). Above 1000 px the opening is two columns: the words (the headline a little smaller,
+   to give the film room) and the film, a 16:9 player with the browser's own controls that fetches nothing until it is played, a
+   caption ("Two Fridays. 66 seconds, music, no speech.") and a closed list, "What happens in the film", as its text version (the film
+   has no speech to caption). At 1000 px and under it is one column: the words, the film, then the map, with a "Watch the film"
+   button beside the others that leads to it. The page's rules let video in from the site itself only (`media-src 'self'`), and the
+   three public pages carry share tags that name one picture, the film's closing card, so a link shared in a chat shows it. The
+   film and its music are not under the MIT licence (`site/film/LICENCE.txt`). The drawing in the folder beside this document
+   (`2026-12-05-download-page/`) still shows the old slot, and is not redrawn.
 6. **End of the line:** free and open source, the download button, the personal-study line, and the footer: release
    notes, older versions, source code, `SECURITY.md`, the licence (MIT), and "Made by Ariel Maningas" with a GitHub link.
 

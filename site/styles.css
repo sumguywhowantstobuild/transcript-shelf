@@ -157,10 +157,46 @@ strong { font-weight: 500; }
 
 .hero-sub { font-size: 1.1875rem; color: var(--muted); max-width: 36em; margin: -8px 0 28px; }
 
+/* The film, after the words (and before the map) in one column at 1000 px and under, and beside the words above that, where the
+   headline is a little smaller to give it room. Nothing is fetched for it until it is played, and the "Watch the film" button, which
+   leads to it, is shown only where the film is below the first screen. */
+.hero-copy { display: grid; grid-template-columns: minmax(0, 1fr); gap: 32px; }
+.btn-film .len { font-family: var(--mono); font-size: 0.875rem; font-weight: 400; color: var(--muted); }
+.btn-film svg { flex: none; color: var(--accent-text); }
+.film-player { margin: 0; scroll-margin-top: 24px; }
+.film-frame { aspect-ratio: 16 / 9; border-radius: 18px; overflow: hidden; background: #101215; box-shadow: 0 0 0 1px var(--line), var(--shadow); }
+/* No object-fit: full screen gives a video `contain`, and `cover` here would win over it and cut the picture's edges (its words are drawn in it)
+   on a screen that is not 16:9. The frame, the film and its cover are all 16:9, so nothing changes in the page. */
+.film-frame video { display: block; width: 100%; height: 100%; }
+/* The frame clips what is drawn outside the video, so the page's ring is drawn inside the video's edge. Where :has() is known, the ring is the
+   frame's own instead, round the whole player. */
+.film-frame video:focus-visible { outline-offset: -3px; }
+@supports selector(:has(*)) {
+  .film-frame:has(video:focus-visible) { outline: 3px solid var(--accent-text); outline-offset: 3px; }
+  .film-frame video:focus-visible { outline: none; }
+}
+.film-player figcaption { margin-top: 14px; font-size: 0.9375rem; color: var(--muted); }
+.film-text { margin-top: 8px; font-size: 0.9375rem; color: var(--muted); }
+/* A list item, so the browser draws its open and closed marker (in the text's colour); the words keep their underline. 10 px above and below
+   a line of 24 px is the 44 px of a tap target. */
+.film-text summary { display: list-item; list-style-position: inside; width: fit-content; padding: 10px 0; min-height: 44px; color: var(--accent-text); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.film-text p { margin: 8px 0 0; max-width: 44em; }
+.film-text p a { display: flex; align-items: center; width: fit-content; min-height: 44px; }
+.film-text ol { margin: 4px 0 0; padding-left: 1.3em; max-width: 44em; }
+.film-text li { margin-bottom: 6px; }
+@media (min-width: 1001px) {
+  .hero-copy { max-width: none; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr); gap: 0 56px; align-items: start; }
+  .hero-line { font-size: clamp(2.25rem, 4.1vw, 3.375rem); }
+  /* The phrase stays on one line. Not inline-block: in Windows' forced colours the backing drawn behind such a box covered the bottom of
+     "your laptop," on the line above (tried with nowrap instead: the same size and line breaks at 1440 and 1001 px, nothing covered). */
+  .hero-line em { white-space: nowrap; }
+  .btn-film { display: none; }
+}
+
 /* Two starts of equal weight (phone, laptop paste box) meeting at the laptop */
 .hero { --hero-pb: 88px; overflow: hidden; }
 .hero-map {
-  margin: 132px 0 0;
+  margin: 148px 0 0; /* clears the labels above the two starts and the film's caption beside the headline; below 1100 px the labels sit in the flow */
   display: grid;
   grid-template-columns: 200px minmax(150px, 1.3fr) minmax(0, 400px) minmax(120px, 1fr) 256px;
   align-items: center;
@@ -476,29 +512,6 @@ strong { font-weight: 500; }
 .places code { color: var(--text); font-size: 0.875rem; }
 .not-contacted { margin: 28px 0 0; padding: 16px 20px; border-radius: 12px; background: var(--page); border: 1px solid var(--line); font-size: 1rem; color: var(--text); max-width: 46em; }
 
-/* The film slot */
-.film { aspect-ratio: 16 / 9; position: relative; border-radius: 18px; overflow: hidden; border: 1px solid var(--line); background: #101215; box-shadow: var(--shadow); }
-.film-cover { position: absolute; inset: 0; display: grid; place-items: center; }
-.film-cover::before { /* the route, as the cover frame */
-  content: ""; position: absolute; left: 12%; right: 12%; top: 50%; height: 10px; margin-top: -5px; background: #F2A93B; border-radius: 5px;
-}
-.film-end { position: absolute; top: 50%; width: 34px; height: 34px; margin-top: -17px; border-radius: 50%; background: #101215; border: 8px solid #F2A93B; }
-.film-end.l { left: 12%; margin-left: -17px; }
-.film-end.r { right: 12%; margin-right: -17px; }
-.film-word { position: absolute; top: calc(50% + 36px); font-family: var(--mono); font-size: clamp(0.75rem, 1.4vw, 0.875rem); color: #9399A3; letter-spacing: 0.08em; text-transform: uppercase; }
-.film-word.l { left: 12%; transform: translateX(-50%); }
-.film-word.r { right: 12%; transform: translateX(50%); }
-.play-btn { /* a picture of a play button: the film is not made yet, so nothing here can be pressed */
-  position: relative; z-index: 1; display: block; width: clamp(64px, 10vw, 96px); height: clamp(64px, 10vw, 96px);
-  border-radius: 50%; background: #E4E6EA;
-  box-shadow: 0 0 0 10px rgba(242, 169, 59, 0.9);
-}
-.play-btn::after {
-  content: ""; position: absolute; left: 54%; top: 50%; transform: translate(-50%, -50%);
-  border-left: 26px solid #15171B; border-top: 16px solid transparent; border-bottom: 16px solid transparent;
-}
-.film-label { position: absolute; left: 20px; bottom: 16px; right: 20px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-family: var(--mono); font-size: 0.8125rem; color: #C5C9D0; }
-
 /* End of the line */
 .terminus { background: var(--page); padding-bottom: 96px; }
 .terminus .marker { border-radius: 6px; width: 76px; height: 20px; left: calc(var(--rail-x) - 38px); top: -10px; background: var(--route); border: 0; }
@@ -782,12 +795,7 @@ strong { font-weight: 500; }
   .places caption span { line-height: 1.6; margin-top: 8px; }
   .places code { overflow-wrap: anywhere; }
 
-  /* The label goes under the cover picture instead of over its bottom edge, where the play button reaches it. */
-  .film { border-radius: 12px; aspect-ratio: auto; }
-  .film-cover { position: relative; inset: auto; aspect-ratio: 16 / 9; }
-  .film-word { display: none; }
-  .play-btn::after { border-left-width: 20px; border-top-width: 12px; border-bottom-width: 12px; }
-  .film-label { position: static; padding: 10px 12px 12px; font-size: 0.75rem; }
+  .film-frame { border-radius: 12px; }
 
   .cases { grid-template-columns: minmax(0, 1fr); }
   .smartscreen { grid-template-columns: minmax(0, 1fr); justify-items: stretch; }
@@ -825,6 +833,12 @@ strong { font-weight: 500; }
   .wire-pulse, .tap { animation: none; }
   .wire-pulse { display: none; }
   .tap { opacity: 1; transform: none; }
+}
+
+/* Windows' forced colours drop shadows, so the film's frame keeps an edge of its own. */
+@media (forced-colors: active) {
+  .film-frame { outline: 1px solid CanvasText; }
+  .film-frame:has(video:focus-visible) { outline: 3px solid Highlight; }
 }
 
 .h-small { font-size: 1.375rem; margin-bottom: 14px; }

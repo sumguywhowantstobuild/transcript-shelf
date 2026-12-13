@@ -10,3 +10,6 @@ tests/data/folder_readme_0_2_0.md -text
 packaging/licence_texts/** -text
 # The accessibility checker is pinned by its SHA-256 (tests/test_site.py), so no checkout may change a line ending in it.
 tests/data/axe-core/** -text
+# The film is held to its SHA-256 by the site build (scripts/site_build.py), and its licence note is published as it is, so no checkout
+# may change a byte or a line ending in this folder.
+site/film/* -text

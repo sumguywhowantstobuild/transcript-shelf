@@ -16,6 +16,7 @@ import re
 import shutil
 import socket
 import socketserver
+import struct
 import subprocess
 import sys
 import threading
@@ -55,7 +56,7 @@ PAGES = {"index": "index.html", "download": "download/index.html", "guide": "gui
 
 # The Global Constraints' "The site" line, word for word.
 HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; "
+    "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; base-uri 'none'; "
                                "form-action 'none'; frame-ancestors 'none'",
     "Strict-Transport-Security": "max-age=31536000",
     "X-Content-Type-Options": "nosniff",
@@ -271,6 +272,7 @@ class World:
 
     def __init__(self, tmp_path: Path, tag: str | None = TAG, sha256: str | None = None) -> None:
         tmp_path.mkdir(parents=True, exist_ok=True)
+        self.root = tmp_path
         self.github = GitHubFixture()
         self.site = tmp_path / "site"
         shutil.copytree(SITE, self.site)
@@ -314,6 +316,15 @@ def world(tmp_path):
     yield make
     for each in made:
         each.close()
+    # Each world holds a copy of the site, and the film in it is 9.5 MB, built once more into the output: a run's worlds came to
+    # about 2 GB. So a world's folder is removed when its test ends, and one that cannot be removed fails the test. (A copy, never a
+    # hard link to the film: a test that changes a byte of it would change the repository's own file.)
+    stuck = []
+    for each in made:
+        shutil.rmtree(each.root, ignore_errors=True)
+        if each.root.exists():
+            stuck.append(each.root.name)
+    assert stuck == [], f"a world's folder could not be removed: {stuck}"
 
 
 # ---- reading built pages -----------------------------------------------------------------------------------------------
@@ -354,13 +365,17 @@ def text_of(html: str) -> str:
 
 
 class Collect(HTMLParser):
-    """Every tag with its attributes, and every id."""
+    """Every tag with its attributes, and every id; and every tag that names an attribute twice (Python's reader keeps the last of
+    two equal attributes and a browser the first, so such a tag means two things at once)."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.tags: list[tuple[str, dict]] = []
+        self.repeated: list[str] = []
 
     def handle_starttag(self, tag, attrs):
+        names = [key for key, _ in attrs]
+        self.repeated += [f"<{tag}> names {name} twice" for name in sorted(set(names)) if names.count(name) > 1]
         self.tags.append((tag, {k: (v or "") for k, v in attrs}))
 
     handle_startendtag = handle_starttag
@@ -372,22 +387,44 @@ def tags_of(html: str) -> list[tuple[str, dict]]:
     return parser.tags
 
 
+def repeats_of(html: str) -> list[str]:
+    parser = Collect()
+    parser.feed(html)
+    return parser.repeated
+
+
 def built_pages(out: Path) -> dict[str, str]:
     return {key: (out / rel).read_text(encoding="utf-8") for key, rel in PAGES.items()}
 
 
 ADDRESS_START = re.compile(r"^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//)")
 
+# The one film, as the page names it (never read from the build: the tests judge the build with their own reading of the rule).
+FILM_PATH = "/film/two-fridays-1.mp4"
+COVER_PATH = "/film/cover-1.png"
+SHARE_URL = f"{SITE_URL}/film/share-1.png"
+CANONICALS = (f"{SITE_URL}/", f"{SITE_URL}/download/", f"{SITE_URL}/guide/")
+VIDEO_ATTRIBUTES = {"controls", "preload", "playsinline", "width", "height", "poster", "aria-label", "class", "id"}
+
 
 def reaches_elsewhere(html: str) -> list[str]:
     """What a page, parsed, would run or load from anywhere but its own site. A link a visitor follows (``a href``) may name
-    another site (the link test holds the list); nothing else may carry an address, and nothing may run."""
+    another site (the link test holds the list); nothing else may carry an address, and nothing may run. The one video the page
+    holds is read by its own rule: native controls, nothing fetched before play, the cover as its poster, and the one film as its
+    one source."""
     found = []
     tags = tags_of(html)
     assert any(tag == "html" for tag, _ in tags), "no page was read"
     for tag, attrs in tags:
-        if tag in ("script", "iframe", "object", "embed", "form", "base", "style", "noscript", "audio", "video", "track"):
+        if tag in ("script", "iframe", "object", "embed", "form", "base", "style", "noscript", "audio", "track"):
             found.append(f"<{tag}>")
+        if tag == "video" and (set(attrs) - VIDEO_ATTRIBUTES or "controls" not in attrs or attrs.get("preload") != "none"
+                               or attrs.get("poster") != COVER_PATH):
+            found.append("<video> outside its one shape")
+        if tag == "source" and "src" in attrs and (attrs["src"] != FILM_PATH or attrs.get("type") != "video/mp4"):
+            found.append(f"<source src={attrs['src'][:80]!r}>")
+        if tag == "meta" and ADDRESS_START.match(attrs.get("content", "").strip()) and attrs["content"].strip() not in CANONICALS + (SHARE_URL,):
+            found.append(f"<meta content={attrs['content'][:80]!r}>")  # a share tag names the site itself, never another
         if tag == "meta" and "http-equiv" in attrs:
             found.append("<meta http-equiv>")
         canonical = tag == "link" and attrs.get("rel", "").lower() == "canonical"
@@ -411,6 +448,11 @@ def reaches_elsewhere(html: str) -> list[str]:
                 found.append(f"href={value[:80]!r} on <{tag}>")
             if name == "href" and tag == "a" and value.strip().startswith("//"):
                 found.append(f"protocol-relative link {value[:80]!r}")
+    # One video and one source with a src, or none of either: two correct videos, two correct sources, or a video with no source are not "the one film".
+    videos = sum(tag == "video" for tag, _ in tags)
+    sources = sum(tag == "source" and "src" in attrs for tag, attrs in tags)
+    if videos > 1 or sources != videos:
+        found.append(f"{videos} <video> and {sources} <source src>: one of each, or none of either")
     return found
 
 
@@ -1032,7 +1074,8 @@ def released_site(tmp_path_factory):
 def test_the_site_holds_only_the_files_the_pages_need():
     names = sorted(p.relative_to(SITE).as_posix() for p in SITE.rglob("*") if p.is_file())
     assert names == sorted([
-        "404.html", "_headers", "download/index.html", "favicon.svg", "fonts/IBMPlexMono-Medium.ttf", "fonts/IBMPlexMono-Regular.ttf",
+        "404.html", "_headers", "download/index.html", "favicon.svg", "film/LICENCE.txt", "film/cover-1.png", "film/share-1.png",
+        "film/two-fridays-1.mp4", "fonts/IBMPlexMono-Medium.ttf", "fonts/IBMPlexMono-Regular.ttf",
         "fonts/IBMPlexSans-Medium.ttf", "fonts/IBMPlexSans-Regular.ttf", "fonts/OFL.txt", "guide/index.html", "index.html",
         "package-lock.json", "package.json", "release.json", "robots.txt", "shots/board-dark.png", "shots/board-light.png", "shots/read-dark.png",
         "shots/read-light.png", "shots/setup-dark.png", "sitemap.xml", "styles.css"]), names
@@ -1063,8 +1106,24 @@ def test_site_loads_nothing_from_elsewhere_in_the_files(state, soon_site, releas
                             ('<link rel="stylesheet" href="https://example.invalid/a.css">', "href="),
                             ('<a href="javascript:x()">', "javascript:"), ('<p style="color:red">', "style="),
                             ('<link rel="canonical" href="https://example.invalid/">', "canonical"),
-                            (f'<link rel="canonical" href="{SITE_URL}/other/">', "canonical")]:
+                            (f'<link rel="canonical" href="{SITE_URL}/other/">', "canonical"),
+                            ('<video autoplay controls preload="none" poster="/film/cover-1.png"></video>', "<video>"),
+                            ('<video controls preload="auto" poster="/film/cover-1.png"></video>', "<video>"),
+                            ('<source src="https://example.invalid/f.mp4" type="video/mp4">', "<source"),
+                            ('<source src="/film/other.mp4" type="video/mp4">', "<source"),
+                            ('<meta property="og:image" content="https://example.invalid/x.png">', "<meta content")]:
         assert expect in " ".join(reaches_elsewhere(f"<html><body>{planted}</body></html>")), planted
+    # The count: a second video, a second source, a video with no source and a source with no video are each found, though each is correct alone.
+    shape = ('<video controls preload="none" poster="/film/cover-1.png"><source src="/film/two-fridays-1.mp4" type="video/mp4"></video>')
+    source = '<source src="/film/two-fridays-1.mp4" type="video/mp4">'
+    video = '<video controls preload="none" poster="/film/cover-1.png">'
+    for label, planted in {"a second video with its source": shape + shape, "a second source": shape.replace("</video>", source + "</video>"),
+                           "a video with no source": video + "</video>", "a source with no video": source}.items():
+        assert any("<source src>" in problem for problem in reaches_elsewhere(f"<html><body>{planted}</body></html>")), label
+    assert reaches_elsewhere(f"<html><body>{shape}</body></html>") == [] and reaches_elsewhere("<html><body><p>none</p></body></html>") == []
+    # The film as the page holds it, and the share tags with the site's own addresses, are not faults.
+    assert reaches_elsewhere('<html><body><video controls preload="none" poster="/film/cover-1.png"><source src="/film/two-fridays-1.mp4" '
+                             f'type="video/mp4"></video><meta property="og:image" content="{SHARE_URL}"></body></html>') == []
     assert reaches_elsewhere(f'<html><head><link rel="canonical" href="{SITE_URL}/guide/"></head></html>') == []  # the site's own page is not a fault
     for planted in ('@import "x.css";', "a{background:url(https://example.invalid/x.png)}", "a{background:url(//example.invalid/x)}"):
         assert css_reaches_elsewhere(planted), planted
@@ -1201,10 +1260,12 @@ def test_pages_say_what_the_design_says(state, soon_site, released_site):
     # The line the design's drawing marked as a made-up sample is gone, and so is a claim the page cannot back.
     for text in pages.values():
         assert "Sample version" not in text and "(sample)" not in text and "sample for this drawing" not in text
-    # The drawn phone and paste box are pictures with a label, and every picture has a description.
+    # The drawn phone and paste box are pictures with a label, and every picture has a description. (They are the two: the third,
+    # the old film's cover, went when the film itself came onto the page.)
     tags = tags_of(landing)
     labelled = [a for t, a in tags if a.get("role") == "img" and a.get("aria-label", "").strip()]
-    assert len(labelled) >= 3, labelled
+    assert len(labelled) == 2, labelled
+    assert labelled[0]["aria-label"].startswith("An Android phone") and labelled[1]["aria-label"].startswith("The paste box"), labelled
     images = [a for t, a in tags if t == "img"]
     assert len(images) >= 4 and all(a.get("alt", "").strip() for a in images)
     # The page's own address for the Windows-shows guide.
@@ -1459,7 +1520,11 @@ def test_the_stylesheet_follows_the_system_theme_and_motion_setting_with_no_scri
 # =============================================================================================================================
 
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".svg": "image/svg+xml",
-         ".ttf": "font/ttf", ".txt": "text/plain; charset=utf-8", ".xml": "application/xml", "": "text/plain; charset=utf-8"}
+         ".ttf": "font/ttf", ".txt": "text/plain; charset=utf-8", ".xml": "application/xml", ".mp4": "video/mp4",
+         "": "text/plain; charset=utf-8"}
+# The live host answers a request for a piece of a picture (and so of the film) with that piece (206, a strong ETag), and a request for
+# a piece of a font or an SVG with the whole file (200). iPhones play a video only from a host that sends pieces.
+PIECES = {".png", ".mp4"}
 
 
 class SiteServer:
@@ -1519,13 +1584,28 @@ class SiteServer:
         if not target.is_file() or self.root.resolve() not in target.parents:
             target, status = self.root / "404.html", 404
         body = target.read_bytes()
+        extra = {}
+        piece = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("Range", ""))
+        if status == 200 and target.suffix in PIECES and piece and (piece[1] or piece[2]):
+            size = len(body)
+            start = int(piece[1]) if piece[1] else max(0, size - int(piece[2]))
+            end = min(int(piece[2]), size - 1) if piece[1] and piece[2] else size - 1
+            if start > end:
+                status, body, extra = 416, b"", {"Content-Range": f"bytes */{size}"}
+            else:
+                status, body, extra = 206, body[start:end + 1], {"Content-Range": f"bytes {start}-{end}/{size}"}
         request.send_response(status)
         request.send_header("Content-Type", TYPES.get(target.suffix, "application/octet-stream"))
         request.send_header("Content-Length", str(len(body)))
-        for name, value in (self.headers or {}).items():
+        if target.suffix in PIECES:
+            request.send_header("Accept-Ranges", "bytes")
+        for name, value in {**extra, **(self.headers or {})}.items():
             request.send_header(name, value)
         request.end_headers()
-        request.wfile.write(body)
+        try:
+            request.wfile.write(body)
+        except OSError:
+            pass  # the browser stopped reading (it asked for the start of the film, then for a later piece)
 
 
 def axe_source() -> str:
@@ -1598,7 +1678,13 @@ def load(edge, server: SiteServer, key: str, width: int, height: int, theme: str
 def browser_problems(seen: dict, server: SiteServer, key: str) -> list[str]:
     """Everything the load did that the page promises it does not: a request to another origin, an answer that is not what
     the page needed, and any message from the browser (a refused style, script or image)."""
-    problems = [f"a request to {url}" for url in seen["requests"] if not url.startswith(server.origin + "/")]
+    # One kind of address is not another place: Edge draws the controls of a <video controls> from six pictures of its own, which it
+    # lists as requests ("data:image/svg+xml;base64,...", seen in Edge 159 on 2026-12-13) and which ask no one. They are skipped only
+    # on a page that holds such a video; a data: address of any other kind, or on any other page, is reported as before.
+    own_controls = key in PAGES and any(tag == "video" and "controls" in attrs
+                                        for tag, attrs in tags_of((server.root / PAGES[key]).read_text(encoding="utf-8")))
+    problems = [f"a request to {url}" for url in seen["requests"] if not url.startswith(server.origin + "/")
+                and not (own_controls and url.startswith("data:image/svg+xml;base64,"))]
     for url, status in seen["statuses"]:
         if url.startswith(server.origin) and status != (404 if key == "not-found" and urlsplit(url).path == URLS[key] else 200):
             problems.append(f"{url} answered {status}")
@@ -1818,6 +1904,40 @@ def test_the_browser_check_fires_on_a_planted_script_and_an_outside_font(browser
     assert css_reaches_elsewhere(css.read_text(encoding="utf-8")) and reaches_elsewhere(page.read_text(encoding="utf-8"))
 
 
+def test_the_browser_check_still_reports_a_data_picture_that_is_not_the_players_own(browser, soon_site, tmp_path):
+    """Edge's own player pictures (data:image/svg+xml;base64, on a page with a <video controls>) are let through by browser_problems and
+    nothing else is: the home page with a picture of its own of that kind, and the guide page (no video) with the same one, are served
+    from copies of the built site with the page's real rules; the page's rule img-src 'self' refuses the picture, and the check says so."""
+    picture = '<img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4=" width="8" height="8" alt="">'
+    seen_by = {}
+    for key, rel in (("index", "index.html"), ("guide", "guide/index.html")):
+        copy = tmp_path / f"data-{key}"
+        shutil.copytree(soon_site, copy)
+        page = copy / rel
+        page.write_text(swap(page.read_text(encoding="utf-8"), "</main>", picture + "</main>"), encoding="utf-8", newline="\n")
+        server = SiteServer(copy, HEADERS)
+        try:
+            seen = load(browser, server, key, 1280, 800, "dark")
+            seen_by[key] = (browser_problems(seen, server, key), seen["console"])
+        finally:
+            server.close()
+        problems, console = seen_by[key]
+        assert problems, (key, "the planted data: picture was not reported")
+        assert any("Content Security Policy" in message and "img-src" in message for level, message in console), (key, console)
+    # The helper's own rule, on a stand-in for a load: the players' pictures pass on the page with the video only, and any other
+    # data: address is reported there too.
+    player = "data:image/svg+xml;base64,AAAA"
+    from types import SimpleNamespace
+    served = SimpleNamespace(origin="http://127.0.0.1:1", root=soon_site)
+
+    def said(key, *urls):
+        return browser_problems({"requests": [served.origin + "/", *urls], "statuses": [], "console": []}, served, key)
+
+    assert said("index", player) == [] and said("index") == []
+    assert said("guide", player) == [f"a request to {player}"] and said("download", player) and said("not-found", player)
+    assert said("index", "data:text/html;base64,AAAA") and said("index", "data:image/png;base64,AAAA") and said("index", "https://example.invalid/x.png")
+
+
 @pytest.mark.parametrize("state", ["soon", "released"])
 def test_axe_finds_no_violation_on_any_page_at_either_size_in_either_theme(state, browser, served, capsys):
     server = served[state]
@@ -1892,6 +2012,9 @@ PHONE_SIZES = [(320, 568), (360, 740), (390, 844), (412, 915)]
 # the middle of each text's first line must be that element, one inside it or one around it (a text under a button or a
 # picture is read by no one). The page is scrolled to each text first, so that the point is on screen. The skip link is
 # parked above the page on purpose until it has focus; it is counted apart and not measured (a test asserts there is exactly one).
+# An element the browser says is not shown (checkVisibility() is false: the lines of a closed list, which Edge keeps laid out) is not
+# measured: nobody sees it. (contentVisibilityAuto is left at its default: the page uses no content-visibility.) The page's list of
+# what the film shows is measured by a second run with the list open.
 # Its limit: the browser's hit test returns the element that owns a pseudo-element and ignores box-shadows and outlines, so a
 # cover drawn by a ::before or ::after of the text's own element or of one around it, or by a ring drawn with a box-shadow or
 # an outline, is not seen here; those parts are for the look by eye.
@@ -1905,6 +2028,7 @@ var all = document.querySelectorAll('body *');
 for (var i = 0; i < all.length; i++) {
   var el = all[i], cs = getComputedStyle(el);
   if (cs.visibility === 'hidden' || cs.display === 'none' || /^(script|style|noscript)$/i.test(el.tagName)) continue;
+  if (!el.checkVisibility()) continue;
   var nodes = Array.prototype.filter.call(el.childNodes, function (n) { return n.nodeType === 3 && n.textContent.trim().length >= 1; });
   if (!nodes.length) continue;
   var own = nodes.map(function (n) { return n.textContent.trim(); }).join(' ');
@@ -1947,7 +2071,7 @@ def phone_problems(found: dict) -> list[str]:
 @pytest.mark.parametrize("state", ["soon", "released"])
 def test_nothing_is_squeezed_or_covered_at_phone_size(state, browser, served, capsys):
     server = served[state]
-    counts, problems = {}, []
+    counts, problems, opened = {}, [], {}
     for key in URLS:
         for width, height in PHONE_SIZES:
             load(browser, server, key, width, height, "light")
@@ -1956,9 +2080,18 @@ def test_nothing_is_squeezed_or_covered_at_phone_size(state, browser, served, ca
             counts[(key, width)] = found["measured"]
             assert found["parked"] == 1, (key, width, found["parked"])  # only the skip link is parked; a text moved above the page is not
             problems += [f"{key} at {width}: {p}" for p in phone_problems(found)]
+            if key == "index":
+                # The list of what the film shows is closed above, so its lines were not measured; the same probe again with it open.
+                assert browser.execute("var list = document.querySelector('.film-text'); list.open = true; return list.open") is True
+                again = phone_probe(browser)
+                assert again["parked"] == 1 and again["width"] == width, (width, again)
+                assert again["measured"] == found["measured"] + 7, (width, found["measured"], again["measured"])  # the list's five lines, its licence line and that line's link
+                problems += [f"{key} at {width}, the list open: {p}" for p in phone_problems(again)]
+                opened[width] = again["measured"]
     with capsys.disabled():
         print("\n" + "\n".join(f"phone check {state:8} {key:10} {width}: measured {n} texts" for (key, width), n in counts.items()))
     assert len(counts) == len(URLS) * len(PHONE_SIZES) == 16 and all(n > 5 for n in counts.values()), counts  # it looked at something on every page
+    assert len(opened) == len(PHONE_SIZES), opened
     assert problems == [], "\n".join(problems)
 
 
@@ -2327,7 +2460,7 @@ def test_every_inline_icon_names_its_own_size(soon_site):
     for rel in ("index.html", "download/index.html", "guide/index.html", "404.html"):
         page = (soon_site / rel).read_text(encoding="utf-8")
         sizes[rel] = [(a.get("width"), a.get("height")) for t, a in tags_of(page) if t == "svg"]
-    assert {rel: len(found) for rel, found in sizes.items()} == {"index.html": 6, "download/index.html": 1, "guide/index.html": 1, "404.html": 1}
+    assert {rel: len(found) for rel, found in sizes.items()} == {"index.html": 7, "download/index.html": 1, "guide/index.html": 1, "404.html": 1}
     for rel, found in sizes.items():
         for width, height in found:
             assert width and height and re.fullmatch(r"[1-9][0-9]*", width) and re.fullmatch(r"[1-9][0-9]*", height), (rel, width, height)
@@ -2360,7 +2493,7 @@ def test_the_icons_are_drawn_at_the_size_they_name_with_the_stylesheet_and_witho
                 assert icon["shown"] == named, (key, width, icon)  # the stylesheet gives each icon the size it names
                 assert bare == named, (key, width, "without its stylesheet", icon, bare)  # and without it the icon is no larger
                 looked += 1
-    assert looked == 3 * 9  # nine icons on the four pages, at three sizes (the 404 page's one is in each)
+    assert looked == 3 * 10  # ten icons on the four pages, at three sizes (the 404 page's one is in each)
 
 
 def keyframe_properties(css: str) -> dict[str, set[str]]:
@@ -2858,4 +2991,727 @@ def test_the_laptop_width_check_fires_on_a_change_above_760_px(browser, soon_sit
         finally:
             server.close()
         assert (differing == 0) == (name in ("none", "longer text")), (name, differing)
+
+
+# =============================================================================================================================
+# The film on the page (plan "the film on the page", Task 1): one video file, by name and digest, in one shape of tag, beside the
+# headline; and a share picture named by the three public pages. The page still runs no script and loads nothing from elsewhere.
+# =============================================================================================================================
+
+FILM_RELATIVE = "film/two-fridays-1.mp4"
+FILM_DIGEST = "a35239a1ac7b2def7771638521cfc5f684104db7bee3f5a081f3c9f9d1f3b09b"  # the approved film: 1920x1080, 66.3 s, 9,504,454 bytes
+FILM_CAPTION = "Two Fridays. 66 seconds, music, no speech."
+FILM_SUMMARY = "What happens in the film"
+FILM_LABEL = "Two Fridays, a 66-second film about Transcript Shelf"
+FILM_LINES = [
+    "Sunday: someone saves a cooking video, a pork sinigang recipe, for later.",
+    "Friday: they can't find it among 214 saved videos. The pot boils over, and dinner is instant noodles again.",
+    "Monday: the video comes up again, and they share it to Transcript Shelf. The laptop writes down what it says and files it in their own folder.",
+    "Next Friday: the note is right there. They cook from it step by step, from the onion to the kangkong, and dinner's on.",
+    "The last picture says: Transcript Shelf, free for Windows, transcript-shelf.arielmaningas.com.",
+]
+SHARE_NAMES = ["og:type", "og:site_name", "og:title", "og:description", "og:url", "og:image", "og:image:type", "og:image:width",
+               "og:image:height", "og:image:alt", "twitter:card"]
+SHARE_ALT = "Transcript Shelf, free for Windows: four books leaning on a kitchen counter beside a jar and an onion."
+LICENCE_TEXT = """The film "Two Fridays", its cover picture and its share picture (the files in this folder)
+Copyright (c) 2026 Ariel Maningas. All rights reserved.
+
+They are not under the MIT License that covers the code of Transcript Shelf.
+You may watch the film here, link to this site, and show the share picture with a link to it.
+Please ask before you copy the film elsewhere, change it or use a part of it.
+
+Music: made with Eleven Music (ElevenLabs) for this film, under ElevenLabs' terms. It may not be taken out of the film and
+used on its own.
+Sound effects: from Pixabay, under the Pixabay Content License.
+Typeface: IBM Plex, under the SIL Open Font License 1.1 (../fonts/OFL.txt).
+"""
+README_MIT_SENTENCE = "Transcript Shelf is released under the MIT License: see [LICENSE](LICENSE)."
+README_FILM_SENTENCE = ("The film on the website, its pictures and its music are not under that license: "
+                        "see [site/film/LICENCE.txt](site/film/LICENCE.txt).")
+FILM_LICENCE_LINE = "The film, its pictures and its music are not under the code's licence."
+FILM_LICENCE_LINK = "What you may do with them"
+
+
+def swap(text: str, old: str, new: str) -> str:
+    """``text`` with its one ``old`` changed to ``new``: a plant that changed nothing, or changed two places, is not a plant."""
+    assert text.count(old) == 1 and old != new, (old[:60], text.count(old))
+    return text.replace(old, new)
+
+
+def test_the_build_publishes_one_video_by_name_and_digest(world):
+    film = (SITE / FILM_RELATIVE).read_bytes()
+    assert len(film) == 9_504_454 and sha256_of(film) == FILM_DIGEST
+    assert sb().FILM == {FILM_RELATIVE: FILM_DIGEST}
+    assert sb().FILM_COVER == COVER_PATH and sb().SHARE_PICTURE == SHARE_URL
+    assert ".mp4" not in sb().PUBLISHED_SUFFIXES  # the film is let in as that path with that digest, never as a kind of file
+    control = world(tag=None)
+    assert control.build(token=None)["state"] == "coming-soon"
+    assert (control.out / FILM_RELATIVE).read_bytes() == film  # published byte for byte
+
+    def write(relative: str, data: bytes):
+        def plant(w):
+            (w.site / relative).parent.mkdir(parents=True, exist_ok=True)
+            (w.site / relative).write_bytes(data)
+        return plant
+
+    def move(relative: str):
+        def plant(w):
+            (w.site / relative).parent.mkdir(parents=True, exist_ok=True)
+            (w.site / FILM_RELATIVE).rename(w.site / relative)
+        return plant
+
+    middle = len(film) // 2
+    faults = {
+        "a changed byte in the middle": (write(FILM_RELATIVE, film[:middle] + bytes([film[middle] ^ 1]) + film[middle + 1:]), FILM_RELATIVE),
+        "a changed last byte (the whole file is read)": (write(FILM_RELATIVE, film[:-1] + bytes([film[-1] ^ 1])), FILM_RELATIVE),
+        "a byte added": (write(FILM_RELATIVE, film + b"\0"), FILM_RELATIVE),
+        "a byte missing": (write(FILM_RELATIVE, film[:-1]), FILM_RELATIVE),
+        "an empty file": (write(FILM_RELATIVE, b""), FILM_RELATIVE),
+        "a second .mp4 beside it": (write("film/other.mp4", film), "film/other.mp4"),
+        "the same bytes in capitals, as .MP4": (write("film/OTHER.MP4", film), "film/OTHER.MP4"),
+        "the film under another name": (move("film/two-fridays-2.mp4"), "film/two-fridays-2.mp4"),
+        "the film's name in another case": (move("film/Two-Fridays-1.mp4"), "film/Two-Fridays-1.mp4"),
+        "the film in another folder": (move("shots/two-fridays-1.mp4"), "shots/two-fridays-1.mp4"),
+        "the film at the site's root": (move("two-fridays-1.mp4"), "two-fridays-1.mp4"),
+        "a .webm": (write("film/two-fridays-1.webm", film), "film/two-fridays-1.webm"),
+        "a .mov": (write("film/two-fridays-1.mov", film), "film/two-fridays-1.mov"),
+    }
+    for label, (plant, fragment) in faults.items():
+        w = world(tag=None)
+        plant(w)
+        w.refused(fragment)  # and nothing is written: no output, no half-made folder
+    assert len(faults) == 13
+    assert world(tag=None).build(token=None)["state"] == "coming-soon"  # unplanted, the same copy builds: each refusal is its one fault
+
+
+def test_a_video_is_allowed_in_one_shape_only(world):
+    page = (SITE / "index.html").read_text(encoding="utf-8")
+    block = re.search(r"<video\b.*?</video>", page, re.DOTALL)[0]
+    start = re.match(r"<video\b[^>]*>", block)[0]
+    source = re.search(r"<source\b[^>]*>", block)[0]
+    assert page.count("<video") == 1 and page.count("<source src=") == 1
+    assert sb().html_problems(page) == []  # the committed page is in the one shape
+    faults = {
+        "autoplay": (swap(page, start, swap(start, "<video ", "<video autoplay ")), "autoplay"),
+        "loop": (swap(page, start, swap(start, "<video ", "<video loop ")), "loop"),
+        "muted": (swap(page, start, swap(start, "<video ", "<video muted ")), "muted"),
+        "an attribute the list does not name": (swap(page, start, swap(start, "<video ", '<video crossorigin="anonymous" ')), "crossorigin"),
+        "a src on the video": (swap(page, start, swap(start, "<video ", f'<video src="{FILM_PATH}" ')), "<video src>"),
+        "no controls": (swap(page, start, swap(start, " controls", "")), "no controls"),
+        "preload auto": (swap(page, start, swap(start, 'preload="none"', 'preload="auto"')), "preload"),
+        "preload metadata": (swap(page, start, swap(start, 'preload="none"', 'preload="metadata"')), "preload"),
+        "no preload": (swap(page, start, swap(start, ' preload="none"', "")), "preload"),
+        "a poster from another address": (swap(page, start, swap(start, COVER_PATH, "https://example.invalid/c.png")), "poster"),
+        "a protocol-relative poster": (swap(page, start, swap(start, COVER_PATH, "//example.invalid/c.png")), "poster"),
+        "another poster of the site": (swap(page, start, swap(start, COVER_PATH, "/shots/read-dark.png")), "poster"),
+        "no poster": (swap(page, start, swap(start, f' poster="{COVER_PATH}"', "")), "poster"),
+        "a source from another address": (swap(page, source, swap(source, FILM_PATH, "https://example.invalid/f.mp4")), "<source src="),
+        "a protocol-relative source": (swap(page, source, swap(source, FILM_PATH, "//example.invalid/f.mp4")), "<source src="),
+        "another file of the site as the source": (swap(page, source, swap(source, FILM_PATH, "/film/other.mp4")), "<source src="),
+        "the film's name in another case": (swap(page, source, swap(source, FILM_PATH, "/film/Two-Fridays-1.mp4")), "<source src="),
+        "a source with another type": (swap(page, source, swap(source, "video/mp4", "video/webm")), "<source type="),
+        "a source with no type": (swap(page, source, swap(source, ' type="video/mp4"', "")), "<source type="),
+        "a second source": (swap(page, source, source + source), "2 <source src> beside 1 <video>"),
+        "a second video": (swap(page, block, block + block), "more than one <video>"),
+        "a track": (swap(page, "</video>", '<track src="/film/x.vtt" kind="captions"></video>'), "<track> is not allowed"),
+        "an audio": (swap(page, "</video>", '</video><audio src="/film/x.mp3"></audio>'), "<audio> is not allowed"),
+        "a video on a page with no source": (swap(page, source, ""), "0 <source src> beside 1 <video>"),
+        "a source with a src and no video": (swap(page, block, source), "1 <source src> beside 0 <video>"),
+    }
+    for label, (planted, fragment) in faults.items():
+        assert planted != page, label
+        problems = sb().html_problems(planted)
+        assert any(fragment in problem for problem in problems), (label, fragment, problems)
+    assert len(faults) == 25
+    # In an SVG no video and no source is allowed, not even the one shape the page holds; on a page the same text is.
+    for label, text in {"the page's own video": block, "a source alone": source}.items():
+        problems = sb().html_problems(f"<svg>{text}</svg>", page=False)
+        assert any("in an SVG" in problem for problem in problems), (label, problems)
+    assert sb().html_problems(f"<html><body>{block}</body></html>") == []
+    svg = world(tag=None)
+    (svg.site / "shots" / "film.svg").write_text(f'<svg xmlns="http://www.w3.org/2000/svg">{block}</svg>', encoding="utf-8")
+    svg.refused("<video> is not allowed in an SVG")  # the build reads an SVG as one, not as a page
+    # A page holding two pictures with a source each (srcset, as the screenshots have) is judged as it was: not a video's source.
+    assert sb().html_problems('<picture><source media="(prefers-color-scheme: light)" srcset="/shots/board-light.png"></picture>') == []
+    assert sb().html_problems('<picture><source srcset="https://example.invalid/a.png"></picture>')
+
+
+def test_a_meta_tag_names_no_other_address():
+    pages = {rel: (SITE / rel).read_text(encoding="utf-8") for rel in PUBLIC_PAGES}
+    for rel, page in pages.items():
+        assert sb().html_problems(page) == [], rel  # the committed tags pass
+        assert page.count('<meta property="og:image" content=') == 1, rel
+    index = pages["index.html"]
+
+    def add(tag: str) -> str:
+        return swap(index, "</head>", tag + "\n</head>")
+
+    other = "https://example.invalid/x.png"
+    faults = {
+        "an og:image naming another site": (swap(index, f'<meta property="og:image" content="{SHARE_URL}">',
+                                                 f'<meta property="og:image" content="{other}">'), "share picture"),
+        "an og:url naming another site": (swap(index, f'<meta property="og:url" content="{SITE_URL}/">', '<meta property="og:url" content="https://example.invalid/">'),
+                                          "three pages"),
+        "an og:url naming a page the site does not have": (swap(index, f'<meta property="og:url" content="{SITE_URL}/">',
+                                                                f'<meta property="og:url" content="{SITE_URL}/nowhere/">'), "three pages"),
+        "an og:url that is only a path": (swap(index, f'<meta property="og:url" content="{SITE_URL}/">', '<meta property="og:url" content="/">'), "three pages"),
+        "an og:image that is only a path": (swap(index, f'<meta property="og:image" content="{SHARE_URL}">',
+                                                 '<meta property="og:image" content="/film/share-1.png">'), "share picture"),
+        "an og:image of another picture of the site": (swap(index, f'<meta property="og:image" content="{SHARE_URL}">',
+                                                           f'<meta property="og:image" content="{SITE_URL}/film/cover-1.png">'), "share picture"),
+        "an og:image protocol-relative": (swap(index, f'<meta property="og:image" content="{SHARE_URL}">',
+                                               '<meta property="og:image" content="//example.invalid/x.png">'), "address"),
+        "an og:image that only looks like a path": (swap(index, f'<meta property="og:image" content="{SHARE_URL}">',
+                                                         '<meta property="og:image" content="/\\other.example/x.png">'), "share picture"),
+        "an og:image with its name in capitals": (swap(index, f'<meta property="og:image" content="{SHARE_URL}">',
+                                                       f'<meta property="OG:Image" content="{other}">'), "share picture"),
+        "an og:image named by name, not property": (swap(index, f'<meta property="og:image" content="{SHARE_URL}">',
+                                                         f'<meta name="og:image" content="{other}">'), "share picture"),
+        "a twitter:image naming another site": (add(f'<meta name="twitter:image" content="{other}">'), "share picture"),
+        "a twitter:image protocol-relative": (add('<meta name="twitter:image" content="//example.invalid/x.png">'), "address"),
+        "a twitter:image:src that only looks like a path": (add('<meta name="twitter:image:src" content="/\\other.example/x.png">'), "share picture"),
+        "an og:image:url that only looks like a path": (add('<meta property="og:image:url" content="/\\other.example/x.png">'), "share picture"),
+        "an og:image:secure_url naming another site": (add(f'<meta property="og:image:secure_url" content="{other}">'), "share picture"),
+        "another meta tag naming another site": (add('<meta name="description" content="https://example.invalid/">'), "address"),
+        "an address with spaces round it": (add(f'<meta name="x" content="  {other}  ">'), "address"),
+        "a refresh": (add('<meta http-equiv="refresh" content="0">'), "http-equiv"),
+    }
+    for label, (planted, fragment) in faults.items():
+        assert planted != index, label
+        problems = sb().html_problems(planted)
+        assert any(fragment in problem for problem in problems), (label, fragment, problems)
+    assert len(faults) == 18
+    # The site's own addresses pass, on a tag of any of these names and in any letter case.
+    for label, tag in {"the share picture as twitter:image": f'<meta name="twitter:image" content="{SHARE_URL}">',
+                       "the share picture as og:image:url, in capitals": f'<meta property="OG:IMAGE:URL" content=" {SHARE_URL} ">',
+                       "the download page as og:url": f'<meta property="og:url" content="{SITE_URL}/download/">',
+                       "a size": '<meta property="og:image:width" content="1200">'}.items():
+        assert sb().html_problems(add(tag)) == [], label
+
+
+def test_a_tag_that_repeats_an_attribute_is_refused():
+    page = (SITE / "index.html").read_text(encoding="utf-8")
+    start = re.search(r"<video\b[^>]*>", page)[0]
+    source = re.search(r"<source src=[^>]*>", page)[0]
+    picture = re.search(r'<meta property="og:image" content="[^"]*">', page)[0]
+    link = '<a href="/download/">'  # the header's own link to the download page
+    other = "https://example.invalid"
+    faults = {
+        "a second preload after auto": (start, swap(start, 'preload="none"', 'preload="auto" preload="none"')),
+        "a repeat in another letter case": (start, swap(start, 'preload="none"', 'PRELOAD="auto" preload="none"')),
+        "a second src after another site's": (source, swap(source, f'src="{FILM_PATH}"', f'src="{other}/f.mp4" src="{FILM_PATH}"')),
+        "a second content after another site's picture": (picture, swap(picture, f'content="{SHARE_URL}"', f'content="{other}/x.png" content="{SHARE_URL}"')),
+        "a repeated href on a link": (link, swap(link, 'href="/download/"', f'href="{other}/" href="/download/"')),
+    }
+    for label, (original, planted) in faults.items():
+        text = swap(page, original, planted)
+        problems = sb().html_problems(text)
+        assert any("twice" in problem for problem in problems), (label, problems)  # refused on a page
+        in_svg = sb().html_problems(f"<svg>{planted}</svg>", page=False)
+        assert any("twice" in problem for problem in in_svg), (label, in_svg)  # and in an SVG
+        assert repeats_of(text), label  # the tests' own reader reports it too
+    assert len(faults) == 5
+    # Why: Python's reader keeps the last of two equal attributes, a browser the first. Read by Python the planted video says
+    # preload="none", and a browser would preload the film.
+    planted_video = [a for t, a in tags_of(swap(start, 'preload="none"', 'preload="auto" preload="none"')) if t == "video"][0]
+    assert planted_video["preload"] == "none"
+    # The committed pages hold none (each was read: it holds tags).
+    assert len(tags_of(page)) > 50 and sb().html_problems(page) == [] and repeats_of(page) == []
+    for rel in ("download/index.html", "guide/index.html", "404.html"):
+        text = (SITE / rel).read_text(encoding="utf-8")
+        assert len(tags_of(text)) > 20 and repeats_of(text) == [] and sb().html_problems(text) == [], rel
+    assert repeats_of('<p class="a" id="b" class="c">') == ["<p> names class twice"]
+
+
+def share_tags(page: str) -> list[tuple[str, str, str]]:
+    """(the attribute that names it, its name, its content) of every tag of the og: and twitter: families."""
+    found = []
+    for tag, attrs in tags_of(page):
+        key = "property" if "property" in attrs else "name"
+        if tag == "meta" and attrs.get(key, "").lower().startswith(("og:", "twitter:")):
+            found.append((key, attrs[key], attrs.get("content", "")))
+    return found
+
+
+def share_problems(page: str, address: str) -> list[str]:
+    """What is wrong with a public page's share tags: each of the eleven once, with the page's own title, description and address."""
+    tags = share_tags(page)
+    names = [name for _, name, _ in tags]
+    problems = [f"{name} is there {names.count(name)} times" for name in SHARE_NAMES if names.count(name) != 1]
+    problems += [f"{name} is not one of the eleven" for name in names if name not in SHARE_NAMES]
+    wanted = {"og:type": "website", "og:site_name": "Transcript Shelf", "og:title": page_title(page), "og:description": descriptions_of(page)[0],
+              "og:url": address, "og:image": SHARE_URL, "og:image:type": "image/png", "og:image:width": "1200", "og:image:height": "630",
+              "og:image:alt": SHARE_ALT, "twitter:card": "summary_large_image"}
+    for key, name, content in tags:
+        if name in wanted and content != wanted[name]:
+            problems.append(f"{name} says {content[:60]!r}, not {wanted[name][:60]!r}")
+        if name in wanted and key != ("name" if name.startswith("twitter:") else "property"):
+            problems.append(f"{name} is named by {key}")
+    kinds = [tag for tag, attrs in tags_of(page) if tag == "link" and attrs.get("rel", "").lower() == "canonical" or tag == "meta" and attrs.get(
+        "property", attrs.get("name", "")).lower().startswith(("og:", "twitter:"))]
+    if kinds[:1] != ["link"]:
+        problems.append("the share tags are not after the canonical link")
+    return problems
+
+
+def test_each_public_page_has_its_share_tags_and_the_404_page_none(soon_site, released_site):
+    checked = 0
+    for root in (SITE, soon_site, released_site):
+        for rel, address in PUBLIC_PAGES.items():
+            page = (root / rel).read_text(encoding="utf-8")
+            assert share_problems(page, address) == [], (root, rel)
+            assert len(share_tags(page)) == 11, (root, rel)
+            assert canonical_links(page) == [address]
+            checked += 1
+        assert (root / "film" / "share-1.png").is_file()  # the picture they name is a file of the site
+        assert share_tags((root / "404.html").read_text(encoding="utf-8")) == [], root  # served at any address: it cannot name one
+    assert checked == 9
+    # The check can fail: a missing tag, a doubled one, a title or description that is not the page's own, another page's address,
+    # a tag named the wrong way, a tag of a name the page does not hold, and tags before the canonical link are each found.
+    page = (SITE / "index.html").read_text(encoding="utf-8")
+    address = PUBLIC_PAGES["index.html"]
+    one = lambda name: re.search(rf'<meta (?:property|name)="{name}" content="[^"]*">', page)[0]
+    assert any("og:type is there 0 times" in p for p in share_problems(swap(page, one("og:type"), ""), address))
+    assert any("og:image is there 2 times" in p for p in share_problems(swap(page, one("og:image"), one("og:image") * 2), address))
+    assert any("og:title says" in p for p in share_problems(swap(page, one("og:title"), '<meta property="og:title" content="Another">'), address))
+    assert any("og:description says" in p for p in share_problems(swap(page, one("og:description"), '<meta property="og:description" content="Another.">'), address))
+    assert any("og:url says" in p for p in share_problems(page, f"{SITE_URL}/download/"))
+    assert any("named by name" in p for p in share_problems(swap(page, one("og:type"), '<meta name="og:type" content="website">'), address))
+    assert any("not one of the eleven" in p for p in share_problems(swap(page, "</head>", '<meta property="og:video" content="x"></head>'), address))
+    canonical = f'<link rel="canonical" href="{address}">'
+    assert any("after the canonical link" in p for p in share_problems(swap(swap(page, canonical, ""), "</head>", canonical + "</head>"), address))
+    assert share_tags("<head></head>") == []
+
+
+def png_size(data: bytes) -> tuple[int, int]:
+    assert data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR", "not a PNG with a header first"
+    return struct.unpack(">II", data[16:24])
+
+
+def test_the_films_pictures_have_the_sizes_the_page_names(soon_site):
+    cover, share = (SITE / "film" / "cover-1.png").read_bytes(), (SITE / "film" / "share-1.png").read_bytes()
+    assert png_size(cover) == (1280, 720) and png_size(share) == (1200, 630)
+    # The two pictures are held by digest here (only the film is, in the build): a new picture under the old name would otherwise pass.
+    # A new film means new pictures too, each with a new number in its name (docs/TESTING.md), and these digests change with them.
+    assert sha256_of(cover) == "cb67113adf832992bd94f31ad335886d84ee5e85ac1847241f00b2f02e9b033b"
+    assert sha256_of(share) == "a97d5b92eddd3afcd29ad058a54b9993e1f45dc6d463879d4e3284afa1c4930c"
+    assert sha256_of(cover + b" ") != sha256_of(cover)  # a changed byte is not the pinned picture
+    assert len(share) < 300_000 and (SITE / FILM_RELATIVE).stat().st_size < 10_000_000
+    page = (SITE / "index.html").read_text(encoding="utf-8")
+    sizes = {name: content for _, name, content in share_tags(page)}
+    assert (int(sizes["og:image:width"]), int(sizes["og:image:height"])) == png_size(share)  # the tags say what the picture is
+    assert (SITE / "film" / "cover-1.png").read_bytes() == (soon_site / "film" / "cover-1.png").read_bytes()  # and the build keeps it
+    # The check can fail: a picture of another size, and something that is not a PNG.
+    assert png_size(cover) != (1200, 630) and png_size(share) != (1280, 720)
+    with pytest.raises(AssertionError):
+        png_size(b"not a picture at all, not a picture at all")
+
+
+def test_the_test_server_sends_pieces_of_the_film_as_the_live_host_does(soon_site):
+    """A request for two bytes of the film is answered 206 with those two bytes, as iPhones need; without this the server could send the
+    whole film with 200 and every play test would still pass."""
+    film = (SITE / FILM_RELATIVE).read_bytes()
+    server = SiteServer(soon_site, HEADERS)
+    connection = http.client.HTTPConnection("127.0.0.1", int(server.origin.rsplit(":", 1)[1]), timeout=60)
+    try:
+        connection.request("GET", FILM_PATH, headers={"Range": "bytes=0-1"})
+        answer = connection.getresponse()
+        body = answer.read()
+        assert answer.status == 206 and len(body) == 2 and body == film[:2], (answer.status, len(body))
+        assert answer.getheader("Content-Range") == f"bytes 0-1/{len(film)}" == "bytes 0-1/9504454"
+        assert answer.getheader("Content-Length") == "2" and answer.getheader("Accept-Ranges") == "bytes"
+        # The host sends a font whole, whatever is asked (the page's fonts are not played), and the film whole when no piece is asked.
+        connection.request("GET", "/fonts/IBMPlexSans-Regular.ttf", headers={"Range": "bytes=0-1"})
+        answer = connection.getresponse()
+        assert answer.status == 200 and len(answer.read()) > 1000
+        connection.request("GET", FILM_PATH)
+        answer = connection.getresponse()
+        assert answer.status == 200 and len(answer.read()) == len(film) and answer.getheader("Content-Range") is None
+    finally:
+        connection.close()
+        server.close()
+
+
+def readme_names_the_film_licence(readme: str) -> bool:
+    section = re.split(r"^## ", readme.replace("\r\n", "\n"), flags=re.MULTILINE)
+    licence = [part for part in section if part.startswith("License\n")]
+    # The exception comes directly after the MIT sentence, not at the end of the paragraph (where "that" read as the installer's notices).
+    return (len(licence) == 1 and f"{README_MIT_SENTENCE} {README_FILM_SENTENCE}" in " ".join(licence[0].split())
+            and (ROOT / "site" / "film" / "LICENCE.txt").is_file())
+
+
+def test_the_films_licence_note_is_published_and_the_readme_names_it(soon_site, released_site):
+    assert (SITE / "film" / "LICENCE.txt").read_bytes() == LICENCE_TEXT.encode("utf-8")  # LF only: the attribute below keeps it so
+    for root in (soon_site, released_site):
+        assert (root / "film" / "LICENCE.txt").read_bytes() == LICENCE_TEXT.encode("utf-8"), root
+    assert (SITE / "fonts" / "OFL.txt").is_file()  # the note's relative link
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert readme_names_the_film_licence(readme)
+    # No line ending may be changed in the film or the note (the film is held to its digest): a rule for the folder.
+    rules = [line.split() for line in (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines() if line.strip() and not line.startswith("#")]
+    assert ["site/film/*", "-text"] in rules, rules
+    # The check can fail: a README without the sentence, with it in another section, and a link to another file.
+    # (The README wraps its lines, so the sentence is found whatever its line breaks are.)
+    wrapped = re.compile(r"\s+".join(re.escape(word) for word in README_FILM_SENTENCE.split()))
+    without = wrapped.sub("", readme)
+    assert without != readme and not readme_names_the_film_licence(without)
+    moved = without + "\n## Elsewhere\n" + README_FILM_SENTENCE + "\n"
+    assert not readme_names_the_film_licence(moved)
+    at_the_end = re.sub(r"(Deno\), which the installer does not contain\.)", lambda found: found[1] + " " + README_FILM_SENTENCE, without, count=1)
+    assert at_the_end != without and not readme_names_the_film_licence(at_the_end)  # in the licence section, but not after the MIT sentence
+    assert not readme_names_the_film_licence(readme.replace("site/film/LICENCE.txt", "site/film/NOTE.txt"))
+    assert not [line for line in rules if line == ["site/film/NOTE", "-text"]]
+
+
+@pytest.mark.parametrize("state", ["soon", "released"])
+def test_the_home_page_says_what_the_film_shows(state, soon_site, released_site):
+    out = soon_site if state == "soon" else released_site
+    page = built_pages(out)["index"]
+    text = text_of(page)
+    assert FILM_CAPTION in text and FILM_SUMMARY in text
+    details = re.search(r'<details class="film-text">(.*?)</details>', page, re.DOTALL)[1]
+    lines = [" ".join(unescape(re.sub(r"<[^>]+>", "", item)).split()) for item in re.findall(r"<li>(.*?)</li>", details, re.DOTALL)]
+    assert lines == FILM_LINES, lines  # the five lines, word for word and in order
+    # After the list, inside the same <details>: where the film's licence is said, with a link to the note (an exception to the MIT
+    # licence that the footer's "Licence (MIT)" would otherwise leave unsaid).
+    note = re.search(r"</ol>\s*<p>(.*?)</p>\s*$", details, re.DOTALL)
+    assert note and " ".join(unescape(re.sub(r"<[^>]+>", "", note[1])).split()) == f"{FILM_LICENCE_LINE} {FILM_LICENCE_LINK}", details[-300:]
+    assert [(a["href"], t) for t, a in tags_of(note[1]) if t == "a"] == [("/film/LICENCE.txt", "a")]
+    assert (soon_site / "film" / "LICENCE.txt").is_file() and (out / "film" / "LICENCE.txt").is_file()  # and the link leads to a file
+    video = [a for t, a in tags_of(page) if t == "video"]
+    assert len(video) == 1 and video[0]["aria-label"] == FILM_LABEL
+    figure = re.search(r'<figure class="film-player" id="film">(.*?)</figure>', page, re.DOTALL)[1]
+    assert FILM_CAPTION in text_of(figure) and "<video" in figure and "<details" in figure
+    # The slot near the end of the route is gone, in either state: no "Coming soon" and no heading of it is left on the page.
+    assert "Coming soon" not in text and "coming soon" not in text.lower() and "The whole route in a short film" not in text
+    assert "id=\"sf\"" not in page and "film-slot" not in page.lower()
+    # The check can fail: a changed line, a missing line and the old words are each told apart.
+    assert [line.replace("214", "215") for line in FILM_LINES] != lines
+    assert FILM_LINES[:-1] != lines and "Coming soon" in text_of("<p>Coming soon</p>")
+
+
+# ---- the film beside the headline, in the browser ----------------------------------------------------------------------------
+
+# What the page's headline and the gap above the map were on main (d54ca75), read in Edge before the first edit of this task. At 1000
+# px and under both are kept as they were; above it the headline is smaller (and the gap is the 148 px the labels above the map need).
+BASELINE_HEADLINE = {1000: "54px", 800: "43.2px", 390: "36.66px", 320: "32px"}
+BASELINE_GAP = {1100: "48px", 1000: "48px", 800: "48px", 390: "40px"}
+BASELINE_WIDE_HEADLINE = {1280: 69.12, 1440: 72.0}
+
+FILM_PROBE = """
+var one = function (s) { return document.querySelector(s); };
+var box = function (e) { if (!e) return null; var b = e.getBoundingClientRect(); return {left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height}; };
+var button = one('.btn-film'), words = one('.hero-copy > div'), film = one('.film-player'), map = one('.hero-map');
+var tags = Array.prototype.map.call(document.querySelectorAll('.node-tag'), function (e) { return e.getBoundingClientRect().top; });
+return {
+  words: box(words), line: box(one('.hero-line')), film: box(film), frame: box(one('.film-frame')), video: box(one('video')), copy: box(one('.hero-copy')),
+  map: box(map), summary: box(one('.film-text summary')), button: box(button), buttonShown: !!button && getComputedStyle(button).display !== 'none',
+  buttonHref: button ? button.getAttribute('href') : null, target: document.getElementById('film') === film,
+  order: [words.compareDocumentPosition(film) & 4, film.compareDocumentPosition(map) & 4],
+  phrase: {display: getComputedStyle(one('.hero-line em')).display, boxes: one('.hero-line em').getClientRects().length},
+  fit: getComputedStyle(one('video')).objectFit, open: one('.film-text').open, licenceLink: box(one('.film-text p a')),
+  marker: {display: getComputedStyle(one('.film-text summary')).display, type: getComputedStyle(one('.film-text summary')).listStyleType},
+  fontSize: getComputedStyle(one('.hero-line')).fontSize, gap: getComputedStyle(map).marginTop, tags: tags,
+  vw: innerWidth, vh: innerHeight, scroll: [document.documentElement.scrollWidth, document.body.scrollWidth]
+};
+"""
+
+# The ring on the focused element (or on the frame round the player, whose edge clips what is drawn outside the video): for each
+# candidate, its outline's width and style, and which clipping ancestor (or the edge of the screen) its outline reaches outside of.
+RING_PROBE = """
+var e = document.activeElement, rings = [];
+if (!e) return null;
+var candidates = [e], frame = e.closest ? e.closest('.film-frame') : null;
+if (frame) candidates.push(frame);
+candidates.forEach(function (c) {
+  var cs = getComputedStyle(c), width = parseFloat(cs.outlineWidth) || 0;
+  if (cs.outlineStyle === 'none' || width < 2) return;
+  var r = c.getBoundingClientRect(), grow = width + (parseFloat(cs.outlineOffset) || 0), clipped = [];
+  var drawn = {left: r.left - grow, right: r.right + grow, top: r.top - grow, bottom: r.bottom + grow};
+  for (var a = c.parentElement; a; a = a.parentElement) {
+    var as = getComputedStyle(a);
+    if (as.overflowX === 'visible' && as.overflowY === 'visible') continue;
+    var ar = a.getBoundingClientRect();
+    if (drawn.left < ar.left - 0.5 || drawn.right > ar.right + 0.5 || drawn.top < ar.top - 0.5 || drawn.bottom > ar.bottom + 0.5) clipped.push(a.tagName.toLowerCase() + '.' + a.className);
+  }
+  if (drawn.left < 0 || drawn.right > innerWidth) clipped.push('the edge of the screen');
+  rings.push({element: c.tagName.toLowerCase() + '.' + c.className, style: cs.outlineStyle, width: width, clipped: clipped});
+});
+return {active: e.tagName, rings: rings};
+"""
+
+
+def ring_problems(found: dict | None, what: str) -> list[str]:
+    """The focused thing shows a ring of at least 2 px (the page's own is 3), and at least one ring of it is not clipped."""
+    if not found or not found["rings"]:
+        return [f"{what}: no ring is drawn on {found and found['active']}"]
+    if not any(ring["style"] == "solid" and not ring["clipped"] for ring in found["rings"]):
+        return [f"{what}: every ring is clipped or not solid: {found['rings']}"]
+    return []
+
+
+def tab_until(edge, tag: str, limit: int = 40) -> int:
+    """Presses the Tab key until the focused element is a ``tag``; the number of presses."""
+    for pressed in range(1, limit + 1):
+        edge.press_tab()
+        if edge.execute("return document.activeElement ? document.activeElement.tagName : ''") == tag:
+            return pressed
+    raise AssertionError(f"the Tab key did not reach a <{tag}> in {limit} presses")
+
+
+def film_layout_problems(m: dict, width: int, wide: bool) -> list[str]:
+    problems = []
+    frame = m["frame"]
+    if abs(frame["width"] / frame["height"] - 16 / 9) > 0.02:
+        problems.append(f"the film's frame is {frame['width']:.0f} x {frame['height']:.0f}, not 16:9")
+    if m["order"] != [4, 4]:
+        problems.append(f"the order of reading is not the words, the film, the map ({m['order']})")
+    if max(m["scroll"]) > m["vw"]:
+        problems.append(f"the page scrolls sideways ({m['scroll']} in {m['vw']})")
+    if m["summary"]["height"] < 43.5:
+        problems.append(f"the summary is {m['summary']['height']:.1f} px high")
+    # Each part of the film is compared with the screen itself: the hero clips what is too wide, so the document never grows sideways
+    # for it, and the "scrolls sideways" check above cannot see a cut-off player or list.
+    for name in ("frame", "film", "summary"):
+        if m[name]["left"] < -0.5 or m[name]["right"] > m["vw"] + 0.5:
+            problems.append(f"the {name} reaches past the edge of the screen ({m[name]['left']:.0f} to {m[name]['right']:.0f} of {m['vw']})")
+    # Full screen keeps the video's own `object-fit: contain` unless the page overrides it, and `cover` would cut the picture's edges
+    # (a 16:10 laptop, a phone held sideways), where its words are drawn: the page must not set it.
+    if m["fit"] != "contain":
+        problems.append(f"the video's object-fit is {m['fit']!r}, not 'contain': full screen would crop the picture")
+    # The list shows whether it is open or closed (the browser's own marker, kept in the text's colour), and its licence line's link is
+    # as tall as the page's other lone links when it can be seen.
+    marker = "disclosure-open" if m["open"] else "disclosure-closed"
+    if m["marker"] != {"display": "list-item", "type": marker}:
+        problems.append(f"the summary draws no marker for its state ({m['marker']}, wanted list-item and {marker})")
+    if m["open"] and (not m["licenceLink"] or m["licenceLink"]["height"] < 43.5):
+        problems.append(f"the licence link is missing or under 44 px high ({m['licenceLink']})")
+    if wide:
+        if m["film"]["left"] < m["words"]["right"] - 0.5:
+            problems.append("the film is not right of the words")
+        if not m["frame"]["top"] < m["vh"]:
+            problems.append("the film does not start on the first screen")
+        if m["buttonShown"]:
+            problems.append("the Watch the film button is shown beside the film")
+    else:
+        if m["film"]["top"] < m["words"]["bottom"] - 0.5 or m["film"]["bottom"] > m["map"]["top"] + 0.5:
+            problems.append("the film is not between the words and the map")
+        if not (m["buttonShown"] and m["button"]["height"] >= 43.5 and m["buttonHref"] == "#film" and m["target"]):
+            problems.append(f"the Watch the film button is missing, small or leads nowhere ({m['button']}, {m['buttonHref']})")
+    return problems
+
+
+def test_the_film_sits_beside_the_headline_and_under_it_on_a_phone(browser, served, tmp_path, soon_site):
+    server = served["soon"]
+    looked = 0
+    for width, height in [(1280, 800), (1440, 900)]:
+        load(browser, server, "index", width, height, "dark")
+        m = browser.execute(FILM_PROBE)
+        assert film_layout_problems(m, width, wide=True) == [], (width, m)
+        assert float(m["fontSize"].removesuffix("px")) < BASELINE_WIDE_HEADLINE[width], (width, m["fontSize"])  # the smaller headline
+        # The phrase "into text notes." is one line box and stays "inline" (white-space: nowrap keeps it whole). Not inline-block: in
+        # Windows' forced colours the backing drawn behind such a box covered the bottom of "your laptop," on the line above.
+        assert m["phrase"] == {"display": "inline", "boxes": 1}, (width, m["phrase"])
+        assert m["gap"] == "148px", (width, m["gap"])  # what clears the labels above the map
+        assert min(m["tags"]) - m["copy"]["bottom"] >= 24, (width, min(m["tags"]), m["copy"]["bottom"])
+        looked += 1
+        # With the list open the words beside it stay where they are, nothing scrolls sideways, and the labels are still clear.
+        before = browser.execute(FILM_PROBE)
+        browser.execute("document.querySelector('.film-text').open = true")
+        after = browser.execute(FILM_PROBE)
+        assert (after["line"]["left"], after["line"]["top"]) == (before["line"]["left"], before["line"]["top"]), width
+        assert after["film"]["height"] > before["film"]["height"] + 100, (width, "the list did not open")
+        assert max(after["scroll"]) <= after["vw"] and min(after["tags"]) - after["copy"]["bottom"] >= 24, (width, after)
+        assert after["open"] is True and film_layout_problems(after, width, wide=True) == [], (width, "the list open", after)
+        # The frame keeps 16:9 before and after the cover arrives: without the cover nothing in the frame changes.
+        browser.execute("document.querySelector('video').removeAttribute('poster')")
+        bare = browser.execute(FILM_PROBE)
+        assert bare["frame"] == after["frame"], (width, bare["frame"], after["frame"])
+    for width, height in [(1000, 800), (800, 1000), (390, 844), (360, 740), (320, 568)]:
+        load(browser, server, "index", width, height, "light")
+        m = browser.execute(FILM_PROBE)
+        assert film_layout_problems(m, width, wide=False) == [], (width, m)
+        if width in BASELINE_HEADLINE:
+            assert m["fontSize"] == BASELINE_HEADLINE[width], (width, m["fontSize"])  # today's, in one column
+        before = browser.execute(FILM_PROBE)
+        browser.execute("document.querySelector('.film-text').open = true")
+        after = browser.execute(FILM_PROBE)
+        assert film_layout_problems(after, width, wide=False) == [], (width, "the list open", after)
+        assert (after["line"]["left"], after["line"]["top"]) == (before["line"]["left"], before["line"]["top"]), width
+        # The button leads to the film: a real press, and the film is the page's target.
+        load(browser, server, "index", width, height, "light")
+        browser.click(".btn-film")
+        assert browser.execute("return [location.hash, document.querySelector(':target') === document.querySelector('.film-player')]") == ["#film", True], width
+        looked += 1
+    assert looked == 7
+    # The check can fire: a frame made wider than the screen is found by the film's own edges, though the page does not scroll
+    # sideways for it (the hero clips it), and each other fault of the function is found on its own too.
+    load(browser, server, "index", 390, 844, "light")
+    browser.execute("document.querySelector('.film-frame').style.width = '150%'")
+    planted = browser.execute(FILM_PROBE)
+    assert max(planted["scroll"]) <= planted["vw"], planted["scroll"]
+    assert any("frame reaches past the edge" in p for p in film_layout_problems(planted, 390, wide=False)), planted["frame"]
+    load(browser, server, "index", 390, 844, "light")
+    clean = browser.execute(FILM_PROBE)
+    assert film_layout_problems(clean, 390, wide=False) == []
+    base = film_layout_problems({**clean, "frame": {**clean["frame"], "width": clean["vw"] / 2, "height": clean["vw"] / 2}}, 390, wide=False)
+    assert any("not 16:9" in p for p in base)
+    assert any("object-fit" in p for p in film_layout_problems({**clean, "fit": "cover"}, 390, wide=False))
+    assert any("marker" in p for p in film_layout_problems({**clean, "marker": {"display": "inline-flex", "type": "disc"}}, 390, wide=False))
+    # At 1001 px, the first width of two columns (the narrowest column the phrase has to fit), it is whole, inline, and fits the screen.
+    load(browser, server, "index", 1001, 800, "dark")
+    m = browser.execute(FILM_PROBE)
+    assert m["phrase"] == {"display": "inline", "boxes": 1}, m["phrase"]  # (inline, not inline-block: see the reason above)
+    assert film_layout_problems(m, 1001, wide=True) == [], m
+    for width in BASELINE_GAP:
+        load(browser, server, "index", width, 900, "light")
+        assert browser.execute(FILM_PROBE)["gap"] == BASELINE_GAP[width], width  # the gap above the map is today's from 761 to 1100 px and at 760 and under
+    # Reached by the Tab key, the player and the summary each show the page's ring, and it is not clipped by the frame.
+    for width, height in [(1280, 800), (390, 844)]:
+        load(browser, server, "index", width, height, "dark")
+        tab_until(browser, "VIDEO")
+        found = browser.execute(RING_PROBE)
+        assert ring_problems(found, "the player") == [] and found["active"] == "VIDEO", (width, found)
+        assert any(ring["width"] >= 2 and ring["element"].startswith("div.film-frame") for ring in found["rings"]), found  # drawn on the frame
+        tab_until(browser, "SUMMARY")
+        found = browser.execute(RING_PROBE)
+        assert ring_problems(found, "the summary") == [] and found["active"] == "SUMMARY", (width, found)
+    # The check can fire: a copy of the page whose frame has no ring of its own leaves the video's, which its frame clips.
+    planted = tmp_path / "planted-ring"
+    shutil.copytree(soon_site, planted)
+    css = planted / "styles.css"
+    css.write_text(css.read_text(encoding="utf-8") + "\n.film-frame:has(video:focus-visible) { outline: none !important; }\n"
+                   ".film-player video:focus-visible { outline: 3px solid var(--accent-text) !important; outline-offset: 3px !important; }\n", encoding="utf-8")
+    fault = SiteServer(planted, HEADERS)
+    try:
+        load(browser, fault, "index", 1280, 800, "dark")
+        tab_until(browser, "VIDEO")
+        problems = ring_problems(browser.execute(RING_PROBE), "the player")
+        assert problems and "clipped" in problems[0], problems
+    finally:
+        fault.close()
+    # A browser that does not know :has() (the page's ring for the frame is then never drawn): the video keeps the page's own ring, drawn
+    # inside its edge, which its frame does not clip. The copy's condition is made false to be that browser.
+    without_has = tmp_path / "no-has"
+    shutil.copytree(soon_site, without_has)
+    css = without_has / "styles.css"
+    css.write_text(swap(css.read_text(encoding="utf-8"), "@supports selector(:has(*))", "@supports (not (display: grid))"), encoding="utf-8")
+    older = SiteServer(without_has, HEADERS)
+    try:
+        load(browser, older, "index", 1280, 800, "dark")
+        tab_until(browser, "VIDEO")
+        found = browser.execute(RING_PROBE)
+        assert ring_problems(found, "the player") == [], found
+        assert [ring["element"] for ring in found["rings"]] == ["video."] and found["rings"][0]["width"] >= 2, found  # the video's, no frame ring
+    finally:
+        older.close()
+
+
+# Pressed play, as a person would (muted, as a browser requires of a play that no press started). The answer is the clock twice, the
+# picture's size and the length; or that the play was refused, or that nothing happened in 12 seconds (a source the page's rules refuse
+# leaves the promise waiting).
+PLAY_PROBE = """
+var done = arguments[arguments.length - 1], video = document.querySelector('video'), over = false;
+var finish = function (answer) { if (!over) { over = true; done(answer); } };
+setTimeout(function () { finish({stalled: true, ready: video.readyState, network: video.networkState, error: video.error ? video.error.code : null}); }, 12000);
+video.muted = true;
+video.play().then(function () {
+  var begun = Date.now();
+  var wait = function () {
+    if (video.currentTime > 0.5 || Date.now() - begun > 8000) {
+      var first = video.currentTime;
+      setTimeout(function () {
+        finish({first: first, second: video.currentTime, width: video.videoWidth, height: video.videoHeight, duration: video.duration,
+                error: video.error ? video.error.code : null});
+      }, 800);
+    } else { setTimeout(wait, 100); }
+  };
+  wait();
+}, function (error) { finish({rejected: String(error && error.name), error: video.error ? video.error.code : null}); });
+"""
+
+
+def what_the_browser_did(edge) -> dict:
+    """The requests (with the answers' status) and the browser's own messages since the logs were last read."""
+    requests, statuses, console = [], [], []
+    for entry in edge.log("performance"):
+        message = json.loads(entry["message"])["message"]
+        if message["method"] == "Network.requestWillBeSent":
+            requests.append(message["params"]["request"]["url"])
+        elif message["method"] == "Network.responseReceived":
+            statuses.append((message["params"]["response"]["url"], message["params"]["response"]["status"]))
+    console = [(entry["level"], entry["message"]) for entry in edge.log("browser")]
+    return {"requests": requests, "statuses": statuses, "console": console}
+
+
+def test_the_film_plays_when_asked_and_only_under_the_pages_own_rules(browser, soon_site, tmp_path):
+    server = SiteServer(soon_site, HEADERS)
+    try:
+        seen = load(browser, server, "index", 1280, 800, "dark")
+        time.sleep(1.5)  # a fetch the page had started would be under way by now
+        later = what_the_browser_did(browser)
+        film = [url for url in seen["requests"] + later["requests"] if url.endswith(FILM_PATH)]
+        assert film == [] and FILM_PATH not in server.requests, (film, server.requests)  # nothing is fetched for the film before play
+        assert COVER_PATH in server.requests  # the cover picture is: it is what the frame shows
+        # Played by a person (the test mutes it, as a browser requires of a play with no press), it plays, from this site only.
+        result = browser.execute_async(PLAY_PROBE)
+        assert "rejected" not in result and "stalled" not in result and result["error"] is None, result
+        assert browser_problems(seen, server, "index") == []  # the browser said nothing against the film when the page loaded
+        assert result["first"] >= 0.5 and result["second"] > result["first"], result  # the clock moves
+        assert result["width"] == 1920 and result["height"] == 1080 and 66 <= result["duration"] <= 67, result
+        after = what_the_browser_did(browser)
+        # (Edge's own player controls are drawn from data: pictures, which are inside the page and ask no one.)
+        asked = [url for url in after["requests"] if not url.startswith("data:")]
+        assert FILM_PATH in server.requests and asked, after
+        assert all(url.startswith(server.origin + "/") for url in asked), asked  # only this site was asked
+        assert any(url.endswith(FILM_PATH) and status in (200, 206) for url, status in after["statuses"]), after["statuses"]
+        assert [m for level, m in after["console"] if level in ("SEVERE", "WARNING")] == [], after["console"]
+    finally:
+        server.close()
+    # The check can fire: with preload="auto" planted the browser does ask for the film at once.
+    planted = tmp_path / "preload-auto"
+    shutil.copytree(soon_site, planted)
+    page = planted / "index.html"
+    page.write_text(swap(page.read_text(encoding="utf-8"), 'preload="none"', 'preload="auto"'), encoding="utf-8", newline="\n")
+    eager = SiteServer(planted, HEADERS)
+    try:
+        load(browser, eager, "index", 1280, 800, "dark")
+        for _ in range(50):
+            if FILM_PATH in eager.requests:
+                break
+            time.sleep(0.1)
+        assert FILM_PATH in eager.requests, "the browser did not ask for the film, so 'nothing is fetched' proved nothing"
+    finally:
+        eager.close()
+    # Without media-src in the page's rules the same play fails, and the browser names the rule.
+    csp = HEADERS["Content-Security-Policy"]
+    without = {**HEADERS, "Content-Security-Policy": csp.replace(" media-src 'self';", "")}
+    assert without["Content-Security-Policy"] != csp and "media-src" not in without["Content-Security-Policy"]
+    refused = SiteServer(soon_site, without)
+    try:
+        seen = load(browser, refused, "index", 1280, 800, "dark")
+        result = browser.execute_async(PLAY_PROBE)
+        assert (result.get("rejected") or result.get("stalled") or result["error"]) and "first" not in result, result  # it did not play
+        # The browser names the rule when the page loads (it looks for the film's source then, though it fetches nothing), and never
+        # asked for the film.
+        said = [message for level, message in seen["console"] if level == "SEVERE" and "Content Security Policy" in message]
+        assert len(said) == 1 and "media-src" in said[0] and FILM_PATH in said[0], seen["console"]
+        assert FILM_PATH not in refused.requests
+    finally:
+        refused.close()
+
+
+def test_the_phone_check_finds_a_covered_line_in_the_open_list(browser, served):
+    """A line of the open list is measured by the phone check, and a box laid over it is found (the closed list is not measured)."""
+    load(browser, served["soon"], "index", 390, 844, "light")
+    closed = phone_probe(browser)
+    browser.execute("document.querySelector('.film-text').open = true")
+    clean = phone_probe(browser)
+    assert clean["measured"] == closed["measured"] + 7 and phone_problems(clean) == [], clean
+    browser.execute(
+        "var li = document.querySelector('.film-text li'), b = li.getBoundingClientRect(), c = document.createElement('div');"
+        "c.id = 'planted-cover'; c.style.cssText = 'position:absolute;z-index:5;background:#c00;left:' + b.left + 'px;top:' + (b.top + scrollY) + 'px;"
+        "width:' + b.width + 'px;height:' + b.height + 'px'; document.body.appendChild(c);")
+    covered = phone_probe(browser)
+    assert any("covered by div" in problem and "li" in problem for problem in phone_problems(covered)), covered
 
