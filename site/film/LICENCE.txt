@@ -1,0 +1,11 @@
+The film "Two Fridays", its cover picture and its share picture (the files in this folder)
+Copyright (c) 2026 Ariel Maningas. All rights reserved.
+
+They are not under the MIT License that covers the code of Transcript Shelf.
+You may watch the film here, link to this site, and show the share picture with a link to it.
+Please ask before you copy the film elsewhere, change it or use a part of it.
+
+Music: made with Eleven Music (ElevenLabs) for this film, under ElevenLabs' terms. It may not be taken out of the film and
+used on its own.
+Sound effects: from Pixabay, under the Pixabay Content License.
+Typeface: IBM Plex, under the SIL Open Font License 1.1 (../fonts/OFL.txt).

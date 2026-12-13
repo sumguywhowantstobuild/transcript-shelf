@@ -52,7 +52,8 @@ engine, a phone, Windows notifications, the installer on a real PC) is listed wi
 - [Changelog](CHANGELOG.md)
 
 ## License
-Transcript Shelf is released under the MIT License: see [LICENSE](LICENSE). The installer also carries the licence texts of the
+Transcript Shelf is released under the MIT License: see [LICENSE](LICENSE). The film on the website, its pictures and its music are
+not under that license: see [site/film/LICENCE.txt](site/film/LICENCE.txt). The installer also carries the licence texts of the
 open-source software inside it (Qt and PySide6, Python, PyYAML and the rest), in `licences\` and `THIRD-PARTY-NOTICES.txt` in
 the program folder; the notices also name what Transcript Shelf downloads or asks you to install (the speech engine, FFmpeg,
 yt-dlp, Git, Deno), which the installer does not contain.

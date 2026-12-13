@@ -6,6 +6,17 @@
 <title>Transcript Shelf: from phone or laptop into text notes</title>
 <meta name="description" content="A free, open-source Windows app in early preview that turns the videos you save into text notes on your laptop, from a link, a file or your Android phone.">
 <link rel="canonical" href="https://transcript-shelf.arielmaningas.com/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Transcript Shelf">
+<meta property="og:title" content="Transcript Shelf: from phone or laptop into text notes">
+<meta property="og:description" content="A free, open-source Windows app in early preview that turns the videos you save into text notes on your laptop, from a link, a file or your Android phone.">
+<meta property="og:url" content="https://transcript-shelf.arielmaningas.com/">
+<meta property="og:image" content="https://transcript-shelf.arielmaningas.com/film/share-1.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Transcript Shelf, free for Windows: four books leaning on a kitchen counter beside a jar and an onion.">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/styles.css">
 </head>
@@ -34,14 +45,33 @@
   <section class="hero" aria-labelledby="title">
     <div class="wrap">
       <div class="hero-copy">
-        <h1 id="title">Transcript Shelf</h1>
-        <p class="hero-line">From your phone or your laptop, <em>into text notes.</em></p>
-        <p class="hero-sub">Turns the videos you save into text notes in a folder on your laptop. Paste a link or drop a video file on the laptop, or share from your Android phone.</p>
-        <div class="hero-actions">
-          <a class="btn" href="/download/">Go to the download page <span class="arrow" aria-hidden="true">&rarr;</span></a>
-          <a class="btn btn-ghost" href="#route">Follow the route <span class="arrow" aria-hidden="true">&darr;</span></a>
+        <div>
+          <h1 id="title">Transcript Shelf</h1>
+          <p class="hero-line">From your phone or your laptop, <em>into text notes.</em></p>
+          <p class="hero-sub">Turns the videos you save into text notes in a folder on your laptop. Paste a link or drop a video file on the laptop, or share from your Android phone.</p>
+          <div class="hero-actions">
+            <a class="btn" href="/download/">Go to the download page <span class="arrow" aria-hidden="true">&rarr;</span></a>
+            <a class="btn btn-ghost btn-film" href="#film"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" focusable="false"><path d="M4 2.2v13.6c0 .8.9 1.3 1.6.9l10.6-6.8c.6-.4.6-1.4 0-1.8L5.6 1.3C4.9.9 4 1.4 4 2.2z" fill="currentColor"/></svg>Watch the film <span class="len">66 sec</span></a>
+            <a class="btn btn-ghost" href="#route">Follow the route <span class="arrow" aria-hidden="true">&darr;</span></a>
+          </div>
+          <p class="preview-note"><strong>Early preview: unsigned.</strong> Windows will warn you. <a href="/download/#windows">See what it shows before you download</a>.</p>
         </div>
-        <p class="preview-note"><strong>Early preview: unsigned.</strong> Windows will warn you. <a href="/download/#windows">See what it shows before you download</a>.</p>
+
+        <!-- The film: nothing is fetched for it until it is played (preload none), and it comes from this site only (media-src 'self') -->
+        <figure class="film-player" id="film">
+          <div class="film-frame"><video controls preload="none" playsinline width="1920" height="1080" poster="/film/cover-1.png" aria-label="Two Fridays, a 66-second film about Transcript Shelf"><source src="/film/two-fridays-1.mp4" type="video/mp4"></video></div>
+          <figcaption>Two Fridays. 66 seconds, music, no speech.</figcaption>
+          <details class="film-text"><summary>What happens in the film</summary>
+            <ol>
+              <li>Sunday: someone saves a cooking video, a pork sinigang recipe, for later.</li>
+              <li>Friday: they can't find it among 214 saved videos. The pot boils over, and dinner is instant noodles again.</li>
+              <li>Monday: the video comes up again, and they share it to Transcript Shelf. The laptop writes down what it says and files it in their own folder.</li>
+              <li>Next Friday: the note is right there. They cook from it step by step, from the onion to the kangkong, and dinner's on.</li>
+              <li>The last picture says: Transcript Shelf, free for Windows, transcript-shelf.arielmaningas.com.</li>
+            </ol>
+            <p>The film, its pictures and its music are not under the code's licence. <a href="/film/LICENCE.txt">What you may do with them</a></p>
+          </details>
+        </figure>
       </div>
 
       <figure class="hero-map">
@@ -292,22 +322,6 @@
           <p class="fig-note">FFmpeg and Deno you install yourself, with a <code>winget</code> command the app shows you; the app doesn't run it.</p>
         </div>
         <span class="marker" aria-hidden="true"><span>&#10003;</span></span>
-      </section>
-
-      <!-- Film slot -->
-      <section class="stop" aria-labelledby="sf">
-        <span class="marker" aria-hidden="true">&#9654;</span>
-        <h2 id="sf">The whole route in a short film</h2>
-        <div class="film">
-          <div class="film-cover" role="img" aria-label="The cover of a short film that is not made yet: one line from a phone or laptop to your folder, with a play symbol.">
-            <span class="film-end l" aria-hidden="true"></span>
-            <span class="film-end r" aria-hidden="true"></span>
-            <span class="film-word l" aria-hidden="true">Phone or laptop</span>
-            <span class="film-word r" aria-hidden="true">Your folder</span>
-            <span class="play-btn" aria-hidden="true"></span>
-          </div>
-          <p class="film-label"><span>Short film: from phone or laptop to your folder</span><span>Coming soon</span></p>
-        </div>
       </section>
 
       <!-- End of the line -->

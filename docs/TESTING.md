@@ -56,9 +56,10 @@ A run makes the tag itself, last of its checks (after the build, the inspection 
 moved or deleted), then a draft pre-release whose text is that version's section of `CHANGELOG.md` (wrapped lines joined; a
 relative link, an empty section or a line that reads as the withdrawn mark turns the pull request red before the merge, through
 `test_the_projects_own_changelog_gives_notes_for_its_version`). A tag that was already there is used again only if it names
-exactly that commit. What happens after the draft depends on a repository variable, the switch. It is unset today, so a release
-stops at the draft, as it always did, and publishing it is a person's click after `scripts/release_guard.py verify`. Set to the
-word `on`, as below, a merge to `main` that changes the app's version starts the release by itself (`.github/workflows/ship.yml`
+exactly that commit. What happens after the draft depends on a repository variable, the switch. It has been `on` since 2026-12-12;
+without it a release stops at the draft, as it always did, and publishing it is a person's click after
+`scripts/release_guard.py verify`. Set to the word `on`, as below, a merge to `main` that changes the app's version starts the
+release by itself (`.github/workflows/ship.yml`
 wakes when CI's run on `main` finishes, asks the guard, and holds only the right to start workflows), and the same run's
 `publish` job makes the draft public as a pre-release after checking its files once more (the build's digest, the sidecar, GitHub's
 own digests, the tag, both statements), reads it back, and starts the download page's build. A version whose tag already existed
@@ -131,6 +132,22 @@ never skipped) when it is missing:
 
 `test_axe_finds_no_violation_on_any_page_at_either_size_in_either_theme` prints one line per page, size and theme with axe's
 violations, incomplete (needs a person's eye) and skipped (did not apply) counts; run it with `-rP` to see them.
+
+**The film.** The home page holds one video, `site/film/two-fridays-1.mp4`, with its cover (`cover-1.png`), the share picture the
+three public pages name (`share-1.png`) and `LICENCE.txt` beside it (the film and its music are not under the MIT licence). The
+build publishes that one file because it is that path with that SHA-256 (`FILM` in `scripts/site_build.py`), never as a kind of
+file: any other video, and the same name with other bytes, stop the build, and a page may hold one `<video>` in one shape only
+(native controls, `preload="none"`, no autoplay, the film as its one source and the cover as its poster). The page's rules let
+media in from the site itself (`media-src 'self'`) and from nowhere else, and nothing is fetched for the film until the person
+presses play (the cover picture aside); `test_the_film_plays_when_asked_and_only_under_the_pages_own_rules` shows both, and that the
+check fires. To replace the film: put the new file in `site/film/` under a new number in its name (a cache or a chat app never shows
+an old file under the new page), put the new digest in `FILM` and in `tests/test_site.py` (the film's digest constant there), change the names in the
+page and in the tests, and remove the old file. The cover and the share picture change with the film: each gets a new number in its
+name too (only the film is held to its digest by the build, so a new picture under an old name would pass), the names in
+`scripts/site_build.py` and on the three pages, and the two pictures' digests in
+`test_the_films_pictures_have_the_sizes_the_page_names`. The film is kept byte for byte by `.gitattributes` (`site/film/* -text`). The test
+server answers a request for a piece of a picture or of the film with that piece, as the live host does (iPhones play a video only
+from a host that sends pieces); the live check after a merge asks for `Range: bytes=0-1` and expects 206 with a strong `ETag`.
 
 ### Putting the page online
 

@@ -21,6 +21,8 @@ fingerprint shown as "coming soon". With a release, the build
 Any refusal stops the build, and leaves no output at all: not an older build, not a half-made one. The output replaces the
 folder only when every page is written. Every page and the stylesheet are also read for anything that runs or loads from
 another place (a script, an event handler, an address in a source, a font or an import), and any such thing stops the build.
+The one exception to "no video" is the film: the file ``film/two-fridays-1.mp4`` is published because it is that path with that
+digest (never as a kind of file), and a page may hold one ``<video>`` in one shape of tag only (see ``video_problems``).
 It uses only Python's own library and ``release_guard.py``.
 
 The newest release is read from GitHub when the build runs, so a withdrawal (a line in the release's notes) takes the release
@@ -32,6 +34,7 @@ Exit status: 0 built, 1 refused (the reason on stderr), 2 not understood.
 """
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -77,6 +80,16 @@ SITEMAP_NAME = "sitemap.xml"
 # is read by a search engine and never loaded, so it is the one ``<link>`` (beside the stylesheet and the icon) a page may hold.
 SITE_URL = "https://transcript-shelf.arielmaningas.com"
 CANONICAL_LINKS = {f"{SITE_URL}/", f"{SITE_URL}/download/", f"{SITE_URL}/guide/"}
+# The one video: a video is an active kind of file the page's rules now let in (``media-src 'self'``), so .mp4 is not on the list above.
+# The film is published because it is this path with this digest, as the sitemap is published by its name; any other .mp4, the right
+# name with other bytes, and any other video type stay refused. A new film is a new number in its name, the new digest here and in
+# tests/test_site.py, and the old file removed (docs/TESTING.md).
+FILM = {"film/two-fridays-1.mp4": "a35239a1ac7b2def7771638521cfc5f684104db7bee3f5a081f3c9f9d1f3b09b"}
+FILM_COVER = "/film/cover-1.png"  # the only poster a <video> may name
+# What a share tag (Open Graph, Twitter) may name: the site's own three pages, and this one picture. A crawler fetches it; a person never
+# follows it, so the picture is named in full, as the canonical links are.
+SHARE_PICTURE = f"{SITE_URL}/film/share-1.png"
+SHARE_PICTURES = {"og:image", "og:image:url", "og:image:secure_url", "twitter:image", "twitter:image:src"}
 PUBLISHED_NAMES = {"_headers"}
 # Never published: release.json is read by the build; the other two only pin the tool the upload job installs (Task 8).
 SOURCE_ONLY = {"release.json", "package.json", "package-lock.json"}
@@ -240,16 +253,23 @@ def fill(text: str, released: bool, values: dict, name: str) -> str:
 
 
 FORBIDDEN_TAGS = {"script", "iframe", "frame", "frameset", "object", "embed", "applet", "form", "base", "style", "noscript", "audio",
-                  "video", "track"}
+                  "track"}  # "video" is judged by video_problems: the one shape of it that the film needs
 LOADING_ATTRIBUTES = {"src", "srcset", "poster", "data", "action", "formaction", "ping", "manifest", "background", "longdesc"}
+# What a <video> may carry. Nothing that starts the film (autoplay, a src of its own), repeats it (loop), or fetches it early.
+VIDEO_ATTRIBUTES = {"controls", "preload", "playsinline", "width", "height", "poster", "aria-label", "class", "id"}
 
 
 class _Reader(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.tags: list[tuple[str, dict]] = []
+        self.repeated: list[str] = []
 
     def handle_starttag(self, tag, attrs):
+        # Python's reader keeps the last of two equal attributes and a browser the first, so a rule that read this tag's attributes
+        # could pass what the browser would take differently: a tag that names an attribute twice is refused (html_problems).
+        names = [key for key, _ in attrs]
+        self.repeated += [f"<{tag}> names {name} twice" for name in sorted(set(names)) if names.count(name) > 1]
         self.tags.append((tag, {key: (value or "") for key, value in attrs}))
 
     handle_startendtag = handle_starttag
@@ -259,15 +279,69 @@ def allowed_link(address: str) -> bool:
     return any(pattern.fullmatch(address) for pattern in ALLOWED_LINKS)
 
 
-def html_problems(text: str) -> list[str]:
-    """What a page (or an SVG) would run or load from anywhere else, or link to outside the short list of allowed addresses."""
+def video_problems(tags: list[tuple[str, dict]], page: bool) -> list[str]:
+    """What is wrong with the video on a page, which may hold one only, in one shape only: native controls, nothing fetched until
+    it is played, the film's cover as its poster, and the film (by its path in ``FILM``) as its one source. Anything that starts it,
+    repeats it, fetches it early or names another file is refused. In an SVG (``page`` false) there is no video and no source. A
+    ``<picture>``'s ``<source srcset>`` is no video's source and is judged as any other address."""
+    videos = [attrs for tag, attrs in tags if tag == "video"]
+    sources = [attrs for tag, attrs in tags if tag == "source" and "src" in attrs]
+    problems = []
+    if not page:
+        if videos:
+            problems.append("<video> is not allowed in an SVG")
+        if any(tag == "source" for tag, _ in tags):
+            problems.append("<source> is not allowed in an SVG")
+        return problems
+    if len(videos) > 1:
+        problems.append("more than one <video> on a page")
+    for attrs in videos:
+        problems += [f"<video {name}> is not allowed" for name in sorted(set(attrs) - VIDEO_ATTRIBUTES)]
+        if "controls" not in attrs:
+            problems.append("<video> has no controls")
+        if attrs.get("preload") != "none":
+            problems.append(f"<video preload={attrs.get('preload')!r}> is not 'none': the film is fetched only when it is played")
+        if attrs.get("poster") != FILM_COVER:
+            problems.append(f"<video poster={attrs.get('poster', '')[:80]!r}> is not the film's cover")
+    for attrs in sources:
+        if not (attrs["src"].startswith("/") and attrs["src"][1:] in FILM):
+            problems.append(f"<source src={attrs['src'][:80]!r}> is not the film of the site")
+        if attrs.get("type") != "video/mp4":
+            problems.append(f"<source type={attrs.get('type')!r}> is not video/mp4")
+    if len(sources) != (1 if videos else 0):
+        problems.append(f"{len(sources)} <source src> beside {len(videos)} <video>: a video holds exactly one, and a page with none holds none")
+    return problems
+
+
+def meta_problems(attrs: dict) -> list[str]:
+    """A ``<meta>`` may name an address only if it is one of the site's own three pages or its share picture, and a share tag (read by
+    its ``property`` or ``name``, in any letter case) names that picture or page whatever its value looks like: a value such as
+    ``/\\other.example/x.png`` does not start like an address and still leads a crawler to another site."""
+    content = attrs.get("content", "").strip()
+    names = {attrs.get(key, "").strip().lower() for key in ("property", "name")}
+    problems = []
+    if _ADDRESS.match(content) and content not in CANONICAL_LINKS and content != SHARE_PICTURE:
+        problems.append(f"<meta content={content[:80]!r}> names an address that is not one of the site's own pages or its share picture")
+    if "og:url" in names and content not in CANONICAL_LINKS:
+        problems.append(f"<meta og:url> is {content[:80]!r}, not one of the site's own three pages")
+    for name in sorted(names & SHARE_PICTURES):
+        if content != SHARE_PICTURE:
+            problems.append(f"<meta {name}> is {content[:80]!r}, not the site's share picture")
+    return problems
+
+
+def html_problems(text: str, page: bool = True) -> list[str]:
+    """What a page (or an SVG, with ``page`` false) would run or load from anywhere else, or link to outside the short list of allowed
+    addresses."""
     reader = _Reader()
     reader.feed(text)
     reader.close()
-    problems = []
+    problems = list(reader.repeated) + video_problems(reader.tags, page)
     for tag, attrs in reader.tags:
         if tag in FORBIDDEN_TAGS:
             problems.append(f"<{tag}> is not allowed")
+        if tag == "meta":
+            problems += meta_problems(attrs)
         if tag == "meta" and "http-equiv" in attrs:
             problems.append("<meta http-equiv> is not allowed")
         canonical = tag == "link" and attrs.get("rel", "").lower() == "canonical"
@@ -360,6 +434,11 @@ def _site_files(site: Path) -> list[Path]:
     for path in files:
         if (path.name in SOURCE_ONLY or path.name == SITEMAP_NAME) and path.parent == site:
             continue
+        film = path.relative_to(site).as_posix()
+        if film in FILM:  # the one video: that path, and those bytes (read in full)
+            if hashlib.sha256(path.read_bytes()).hexdigest() != FILM[film]:
+                raise Refused(f"the film {film} is not the file the build knows by that name: its SHA-256 differs")
+            continue
         if path.suffix.lower() not in PUBLISHED_SUFFIXES and path.name not in PUBLISHED_NAMES:
             raise Refused(f"the site holds a file the build does not publish: {path.relative_to(site).as_posix()}")
     return files
@@ -409,7 +488,8 @@ def build(site: str | Path, out: str | Path, *, token: str | None = None, transp
                     target.write_text(text, encoding="utf-8", newline="\n")
                 else:
                     if path.suffix.lower() in (".css", ".svg"):
-                        problems = (css_problems if path.suffix.lower() == ".css" else html_problems)(path.read_text(encoding="utf-8"))
+                        text = path.read_text(encoding="utf-8")
+                        problems = css_problems(text) if path.suffix.lower() == ".css" else html_problems(text, page=False)
                     elif path.name == SITEMAP_NAME:
                         problems = sitemap_problems(path.read_bytes())
                     else:
