@@ -2341,7 +2341,7 @@ def test_board_screenshots_in_both_themes(qtbot, qapp, tmp_path, box, clock, wal
     assert abs(brightness["filled"] - QColor(t["win"]).lightness()) <= 2  # the body is the theme's window colour
 # ---- Now, on the written-post route ------------------------------------------------------------------------------
 
-POST_DETAIL = "Text as given by X's embed; may be cut short."
+POST_DETAIL = "saving the post's words"
 
 
 def chip_names(window):

@@ -54,7 +54,7 @@ from transcript_shelf.commit import (
 from transcript_shelf.deleted import FILE as DELETED_LIST
 from transcript_shelf.deleted import ListNotUpdated, find_deleted, read_deleted, take_off
 from transcript_shelf.download import (
-    NoVideo, StepFailed, VideoInfo, check_length, fetch_info, probe_duration, update_ytdlp,
+    NoVideo, StepFailed, VideoInfo, check_length, fetch_info, post_pages, probe_duration, update_ytdlp,
 )
 from transcript_shelf.download import download as download_audio
 from transcript_shelf.gate import WorkerGate
@@ -69,7 +69,7 @@ from transcript_shelf.proc import Result, run
 from transcript_shelf.repo import find_by_url, find_existing, note_path, repo_problem, write_new
 from transcript_shelf.settings import LiveSettings, Settings
 from transcript_shelf.startup import Tools
-from transcript_shelf.xpost import XPostError, fetch_post, post_title, status_id
+from transcript_shelf.xpost import XPostError, fetch_post, looks_cut, post_title, status_id, whole_text
 
 _IDLE_SECONDS = 0.2
 SUBTITLES_NAME = "subtitles.srt"  # the helper's short lines, beside ``captions.srt`` (the tool never imports the helper)
@@ -479,14 +479,34 @@ def _words_of_post(info: VideoInfo, pasted: str, ctx: Context) -> str | None:
     """The words of the X post a video came from, or None. X is asked only about an X status link: the one yt-dlp
     reports, else the pasted one, else nothing is sent (a Broadcast, a Space, or a redirect from another site, whose
     address may hold a private token). The video route never fails because of the embed service, so whatever goes
-    wrong here (a failed call, a strange answer, a bug) leaves the words out."""
+    wrong with it (a failed call, a strange answer, a bug) leaves the words out; a long post whose whole words can't be had
+    keeps the preview (``_whole_words``)."""
     asked = next((url for url in (info.page_url, pasted) if status_id(url) is not None), None)
     if asked is None:
         return None
     try:
-        return fetch_post(asked, ctx.get_json).text or None
+        return _whole_words(fetch_post(asked, ctx.get_json).text, asked, ctx) or None
     except Exception:
         return None
+
+
+MAY_BE_CUT = ("Only X's preview of this post could be read, so its words may be cut short here. "
+              "The post's own page has the whole of it.")
+
+
+def _whole_words(preview: str, url: str, ctx: Context) -> str:
+    """The post's whole words. The embed's (``preview``) are all of a short post; when they look cut, yt-dlp is asked for
+    X's own answer, which holds the rest. When that gives nothing, the preview is kept with a last line that says so.
+    Never fails the link: whatever goes wrong here leaves the preview and that line."""
+    if not looks_cut(preview):
+        return preview
+    try:
+        whole = whole_text(post_pages(ctx.tools, url), status_id(url))
+    except Exception:
+        whole = None
+    if whole is None:
+        return f"{preview}\n{MAY_BE_CUT}"
+    return whole or preview  # "": the post is not a long one, its author wrote the ellipsis
 
 
 POST_UNREADABLE = "This X post can't be read (deleted, protected, or X refused)."
@@ -510,6 +530,7 @@ def _file_post(item: Item, ctx: Context, step: Callable[..., None], sid: str) ->
         post = fetch_post(item.url, ctx.get_json)
     except XPostError:
         raise StepFailed("details", POST_UNREADABLE) from None
+    post = replace(post, text=_whole_words(post.text, item.url, ctx))
     title = post_title(post)
     ctx.on_info(title, "x")
     today = ctx.today()

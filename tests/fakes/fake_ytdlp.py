@@ -16,6 +16,7 @@ FAKE_YTDLP_FAIL_FOR     a text; a link containing it behaves as in ``fail`` mode
 FAKE_YTDLP_LIVE_FOR     a text; a link containing it behaves as in ``live`` mode
 FAKE_YTDLP_ID_FROM_URL  when set, the video id is the last part of the link (one fake, many videos)
 FAKE_YTDLP_STDERR       the text a failing call writes to stderr (nothing otherwise), as UTF-8
+FAKE_YTDLP_PAGES        what a call with --dump-pages prints (yt-dlp's page dump) before it ends as the mode says
 FAKE_YTDLP_FAIL_TIMES   with FAKE_YTDLP_COUNTER (a file this script keeps, counting the calls other than -U):
                         the first N calls behave as in ``fail`` mode, the later ones as FAKE_YTDLP_MODE says
 """
@@ -56,6 +57,10 @@ def main(argv: list[str]) -> int:
         counter.write_text(str(calls_so_far + 1), encoding="utf-8")
         if calls_so_far < int(os.environ["FAKE_YTDLP_FAIL_TIMES"]):
             mode = "fail"
+    if "--dump-pages" in argv:
+        print(os.environ.get("FAKE_YTDLP_PAGES", ""), flush=True)
+        if mode == "ok":
+            return 0
     if mode == "fail":
         sys.stderr.buffer.write(os.environ.get("FAKE_YTDLP_STDERR", "").encode("utf-8"))
         sys.stderr.buffer.flush()

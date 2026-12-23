@@ -7,10 +7,14 @@ so it is never kept or shown as html: it is read with ``html.parser`` and only t
 and ``<style>`` and every comment, tag and attribute are dropped). What this module hands on is plain text; the
 note writer escapes it again before it goes into a file (``note.escape_body``).
 
-The embed may cut a long post short, and it answers nothing for a deleted or protected post: both are reasons the
-caller words in plain English, never X's own text.
+The embed cuts a long post (over 280 characters) short and ends it with an ellipsis (``looks_cut``). The whole text is in
+the answer yt-dlp gets from X for the same post, which yt-dlp itself drops; ``whole_text`` reads it out of yt-dlp's page
+dump. The embed answers nothing for a deleted or protected post. What went wrong is worded by the caller in plain
+English, never in X's own text.
 """
 
+import base64
+import json
 import re
 import urllib.parse
 from collections.abc import Callable
@@ -25,8 +29,10 @@ HTML_MAX = 200_000  # characters of embed html read; a real embed is under 2 000
 POSTED_MAX = 100  # the date text ("March 21, 2006") is cut here
 AUTHOR_MAX = 200  # X names are 50 characters; the cut is for a hostile answer
 TITLE_MAX = 80  # the title is cut at the last space before this many characters
+DUMP_LINE_MAX = 4_000_000  # characters of one line of yt-dlp's page dump; X's answer for one post is a few thousand
 READ_MESSAGE = "This X post can't be read."
 _AUTHOR_LINK_PREFIXES = ("https://x.com/", "https://twitter.com/")
+_TRAILING_LINKS = ("https://t.co/", "pic.twitter.com/", "pic.x.com/")  # what the embed puts after a cut post's ellipsis
 
 # The only shapes of an X post address: ``x.com`` or ``twitter.com`` (with ``www.`` or ``mobile.`` at most), then
 # ``/<name>/status/<digits>`` or ``/i/web/status/<digits>``, then nothing, or ``/``, ``?`` or ``#`` and whatever
@@ -87,6 +93,57 @@ def fetch_post(url: str, get: Callable[[str], object] = net.get_json) -> XPost:
     if not (isinstance(author_url, str) and author_url.startswith(_AUTHOR_LINK_PREFIXES)):
         author_url = ""
     return XPost(text, author, author_url, posted)
+
+
+def looks_cut(text: str) -> bool:
+    """Whether the embed's words look cut short: they end with an ellipsis, or with one and the post's links after it.
+    (An author may end a post that way too, so this is a reason to look for the whole text, never proof.)"""
+    words = text.split()
+    while words and words[-1].startswith(_TRAILING_LINKS):
+        words.pop()
+    return bool(words) and words[-1].endswith("…")
+
+
+def whole_text(dump: str, sid: str) -> str | None:
+    """The whole words of the long post ``sid``, from what yt-dlp prints with ``--dump-pages``: each answer it got is one
+    line of base64. ``""`` when X does not mark the post as long and X's own short text ends with an ellipsis too: its author
+    wrote it, and the embed's words are all of it. (X cuts a long post's short text with no ellipsis; the embed adds one.)
+    None when the dump does not tell: no answer for this post, or not in the shape known. Only the answer's own post counts,
+    by its id, so a quoted post is never taken for it. The text is plain text, cleaned as the embed's is."""
+    for line in dump.splitlines():
+        post = _dumped_post(line.strip())
+        if post is None or post.get("rest_id") != sid:
+            continue
+        if post.get("note_tweet") is None:
+            short = _at(post, "legacy", "full_text")
+            return "" if isinstance(short, str) and looks_cut(short) else None
+        text = _at(post, "note_tweet", "note_tweet_results", "result", "text")
+        if not isinstance(text, str):
+            return None
+        lines = map(clean_line, text.replace("\r\n", "\n").split("\n"))
+        return "\n".join(lines).strip()[:TEXT_MAX].rstrip() or None
+    return None
+
+
+def _dumped_post(line: str) -> dict | None:
+    """The post in one line of the page dump, or None for any other line. X puts some posts one level deeper."""
+    if not line or len(line) > DUMP_LINE_MAX:
+        return None
+    try:
+        answer = json.loads(base64.b64decode(line, validate=True))
+    except (ValueError, RecursionError):  # not base64, not UTF-8 or not JSON: one of yt-dlp's own lines
+        return None
+    result = _at(answer, "data", "tweetResult", "result")
+    inner = _at(result, "tweet")
+    post = inner if isinstance(inner, dict) else result
+    return post if isinstance(post, dict) else None
+
+
+def _at(value: object, *keys: str) -> object:
+    """The value under ``keys``, one inside the other; None as soon as one is missing or is not an object."""
+    for key in keys:
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
 
 
 def post_title(post: XPost) -> str:
