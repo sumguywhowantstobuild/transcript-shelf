@@ -1,6 +1,21 @@
 # Changelog
 All notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [0.3.2] - Unreleased
+
+A small update to the early preview, so it is a pre-release too. Long X posts are now saved whole. The installer is
+still not signed, as for 0.3.1.
+
+### Fixed
+- A long X post is saved with all its words. Before, a post over about 280 characters was cut short and ended in "…".
+  This also covers the words saved with an X video.
+- When only X's shortened preview of a post can be read, the note now says that its words may be cut short and that the
+  post's own page has the whole of it.
+
+Notes you already have stay as they are. To replace one that was cut short, add its link again: the app says it is
+already filed. Press **Read**, then **Delete…**, and add the link once more; in a study library, then choose
+**File it anyway**.
+
 ## [0.3.1] - Unreleased
 
 A small update to the early preview, so it is a pre-release too. By default, closing the window no longer stops

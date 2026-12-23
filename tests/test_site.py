@@ -1167,6 +1167,8 @@ SAID = {
         "Start on your laptop", "Start on your phone", "Both meet on your laptop",
         "The route never passes through a server of the app's maker, because there isn't one",
         "Every place the app contacts",
+        "YouTube, TikTok, Instagram, Facebook, X and the others yt-dlp reads: to download that video, or to read that X post.",
+        "Only for an X post, with or without a video, to read its words.",
         "There is no server run by the app's maker, no analytics counting how you use it, and no account to sign up for to paste links or drop files.",
         "For personal study of videos you're allowed to watch, keeping to each site's rules.",
         "Windows only.",
