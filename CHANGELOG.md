@@ -1,6 +1,23 @@
 # Changelog
 All notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [0.3.3] - Unreleased
+
+A small update to the early preview, so it is a pre-release too. X Articles are now saved in full. The installer is
+still not signed, as for 0.3.2.
+
+### Added
+- An X Article is saved with all its text, its headings, lists, quotes and code. Share the post it came with, or paste
+  the article's address when it has the author's name in it. An address that starts with x.com/i/article can't be read.
+  Pictures, videos, quoted posts and the addresses behind links are not saved.
+- **Open link** on the rows under Needs you opens the link in your browser.
+
+### Fixed
+- A link to an X Article the app can't read now says so, instead of saying that the video may be private or removed.
+- A title or a piece of code made to run as a command in the Obsidian plugin Templater is now saved so that it can't.
+
+To save an article that failed before, press **Retry** on its row under Needs you.
+
 ## [0.3.2] - Unreleased
 
 A small update to the early preview, so it is a pre-release too. Long X posts are now saved whole. The installer is

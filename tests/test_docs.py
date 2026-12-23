@@ -593,7 +593,7 @@ def test_the_0_2_0_entry_stays_unreleased_and_says_what_is_unsigned():
 def test_the_prd_names_this_release_and_what_comes_later():
     """The PRD's releases: the public preview is an unsigned installer from GitHub's releases and the download page, and the
     section names the first one (0.2.0); a signed installer and a winget listing come later, and the page claims neither until
-    they are true. (Which release is this one, and that it stays a pre-release, is ``test_the_prd_names_0_3_2_as_this_release_and_a_pre_release``.)"""
+    they are true. (Which release is this one, and that it stays a pre-release, is ``test_the_prd_names_0_3_3_as_this_release_and_a_pre_release``.)"""
     text = (ROOT / "docs" / "PRD.md").read_text(encoding="utf-8")
     start = text.index("\n## Releases\n")
     following = re.search(r"\n## ", text[start + 1:])
@@ -608,21 +608,40 @@ def test_the_prd_names_this_release_and_what_comes_later():
 
 # ---- the 0.3.0 release documents --------------------------------------------------------------------------------------
 
-def test_the_newest_changelog_entry_is_the_apps_version_and_says_long_x_posts_are_whole():
-    """The changelog's first entry is the version ``_version.py`` holds (0.3.2), above 0.3.1, 0.3.0, 0.2.0 and 0.1.0, and
-    stays "Unreleased" until the release is promoted, when its date is written in the same place. It says in plain words
-    that a long X post is now saved whole, what a note says when only the preview could be read, and how to replace a note
-    that was cut short."""
+def test_the_newest_changelog_entry_is_the_apps_version_and_says_x_articles_are_saved():
+    """The changelog's first entry is the version ``_version.py`` holds (0.3.3), above 0.3.2, 0.3.1, 0.3.0, 0.2.0 and 0.1.0,
+    and stays "Unreleased" until the release is promoted, when its date is written in the same place. It says in plain words
+    that an X Article is saved in full, what is left out, which address can't be read, and how to save one that failed
+    before. The buttons it names are the app's own."""
     from transcript_shelf import _version
 
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     headings = re.findall(r"^## \[([^\]]+)\]", text, re.MULTILINE)
-    assert headings[:5] == ["0.3.2", "0.3.1", "0.3.0", "0.2.0", "0.1.0"] and headings[0] == _version.__version__
+    assert headings[:6] == ["0.3.3", "0.3.2", "0.3.1", "0.3.0", "0.2.0", "0.1.0"] and headings[0] == _version.__version__
+    section = changelog_section("0.3.3")
+    assert re.match(r"\n## \[0\.3\.3\] - (?:Unreleased|20\d\d-[01]\d-[0-3]\d)\n", section)
+    assert re.findall(r"^### (\w+)", section, re.MULTILINE) == ["Added", "Fixed"]
+    flat = re.sub(r"\s+", " ", section)
+    for piece in ("pre-release", "not signed", "X Articles are now saved in full", "x.com/i/article can't be read",
+                  "Pictures, videos, quoted posts and the addresses behind links are not saved", "Needs you", "Templater"):
+        assert piece in flat, piece
+    window = (ROOT / "src" / "transcript_shelf" / "window.py").read_text(encoding="utf-8")
+    assert re.findall(r"\*\*([^*]+)\*\*", flat) == ["Open link", "Retry"]
+    for name, words in (("openLinkButton", "Open link"), ("retryButton", "Retry")):
+        assert f'_outlined_button("{name}", "{words}"' in window
+    assert "ask claude" not in flat.lower()
+    assert not re.search(r"\b(?:TODO|TBD|XXX)\b", section)
+
+
+def test_the_0_3_2_changelog_entry_says_long_x_posts_are_whole():
+    """The 0.3.2 entry stays "Unreleased" until a promotion writes its date in the same place. It says in plain words that a
+    long X post is saved whole, what a note says when only the preview could be read, and how to replace a note that was
+    cut short."""
     section = changelog_section("0.3.2")
     assert re.match(r"\n## \[0\.3\.2\] - (?:Unreleased|20\d\d-[01]\d-[0-3]\d)\n", section)
     assert re.findall(r"^### (\w+)", section, re.MULTILINE) == ["Fixed"]
     flat = re.sub(r"\s+", " ", section)
-    for piece in ("pre-release", "not signed", "X post", "may be cut short", "**File it anyway**"):
+    for piece in ("pre-release", "not signed", "Long X posts are now saved whole", "may be cut short", "**File it anyway**"):
         assert piece in flat, piece
     assert "ask claude" not in flat.lower()
     assert not re.search(r"\b(?:TODO|TBD|XXX)\b", section)
@@ -702,18 +721,18 @@ def test_the_0_3_0_entry_says_what_the_code_does_about_obsidian_copy_folder_and_
     assert "two minutes" in "only if it is at most two minutes old"
 
 
-def test_the_prd_names_0_3_2_as_this_release_and_a_pre_release():
-    """The PRD's releases: 0.3.2 is this release and stays a pre-release (a public preview, not promoted), with long X posts
-    saved whole as what is new; 0.3.1, 0.3.0 and 0.2.0 are earlier previews, no longer "this release"."""
+def test_the_prd_names_0_3_3_as_this_release_and_a_pre_release():
+    """The PRD's releases: 0.3.3 is this release and stays a pre-release (a public preview, not promoted), with X Articles
+    saved in full as what is new; 0.3.2, 0.3.1, 0.3.0 and 0.2.0 are earlier previews, no longer "this release"."""
     text = (ROOT / "docs" / "PRD.md").read_text(encoding="utf-8")
     start = text.index("\n## Releases\n")
     following = re.search(r"\n## ", text[start + 1:])
     section = text[start:start + 1 + following.start()] if following else text[start:]
     items = [re.sub(r"\s+", " ", item) for item in re.split(r"\n(?=- )", section) if item.startswith("- ")]
     this = [item for item in items if "(this release)" in item]
-    assert len(this) == 1 and this[0].startswith("- **0.3.2") and "pre-release" in this[0] and "public preview" in this[0]
-    assert "long X posts are now saved whole" in this[0]
-    for version in ("0.3.1", "0.3.0", "0.2.0"):
+    assert len(this) == 1 and this[0].startswith("- **0.3.3") and "pre-release" in this[0] and "public preview" in this[0]
+    assert "X Articles are now saved in full" in this[0]
+    for version in ("0.3.2", "0.3.1", "0.3.0", "0.2.0"):
         earlier = [item for item in items if item.startswith(f"- **{version}")]
         assert len(earlier) == 1 and "this release" not in earlier[0] and "earlier" in earlier[0], version
         assert "preview" in earlier[0] and "unsigned" in earlier[0] and "pre-release" in earlier[0], version
