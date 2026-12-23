@@ -9,8 +9,8 @@ note writer escapes it again before it goes into a file (``note.escape_body``).
 
 The embed cuts a long post (over 280 characters) short and ends it with an ellipsis (``looks_cut``). The whole text is in
 the answer yt-dlp gets from X for the same post, which yt-dlp itself drops; ``whole_text`` reads it out of yt-dlp's page
-dump. The embed answers nothing for a deleted or protected post. What went wrong is worded by the caller in plain
-English, never in X's own text.
+dump, and ``previewed_link`` reads there that a post yt-dlp fails on only previews a link. The embed answers nothing for a
+deleted or protected post. What went wrong is worded by the caller in plain English, never in X's own text.
 """
 
 import base64
@@ -123,6 +123,45 @@ def whole_text(dump: str, sid: str) -> str | None:
         lines = map(clean_line, text.replace("\r\n", "\n").split("\n"))
         return "\n".join(lines).strip()[:TEXT_MAX].rstrip() or None
     return None
+
+
+def previewed_link(dump: str, sid: str) -> str | None:
+    """The address a link preview leads to ("" when it isn't given), when X's own answer for the post ``sid``, in
+    yt-dlp's page dump, shows such a preview and no video, in the post or in the one it quotes. None when there is a video or
+    the dump does not tell. The address is a stranger's text: the caller checks it."""
+    for line in dump.splitlines():
+        post = _dumped_post(line.strip())
+        if post is None or post.get("rest_id") != sid:
+            continue
+        card = _at(post, "card", "legacy", "name")
+        if not isinstance(card, str) or card.split(":")[-1] not in ("summary", "summary_large_image"):
+            return None
+        quoted = _at(post, "quoted_status_result", "result")
+        inner = _at(quoted, "tweet")
+        if not (_has_no_video(post) and _has_no_video(inner if isinstance(inner, dict) else quoted)):
+            return None
+        return _expanded(post, _at(post, "card", "legacy", "url"))
+    return None
+
+
+def _expanded(post: dict, short: object) -> str:
+    """The whole address behind the post's link ``short`` (``https://t.co/...``), or "". A long post keeps its links with
+    its long text."""
+    for given in (_at(post, "legacy", "entities", "urls"),
+                  _at(post, "note_tweet", "note_tweet_results", "result", "entity_set", "urls")):
+        for link in given if isinstance(given, list) else []:
+            address = _at(link, "expanded_url")
+            if isinstance(short, str) and _at(link, "url") == short and isinstance(address, str):
+                return address
+    return ""
+
+
+def _has_no_video(post: object) -> bool:
+    """Whether the post's media are pictures at most (X calls a video ``video`` or ``animated_gif``)."""
+    media = _at(post, "legacy", "extended_entities", "media")
+    if media is None:
+        return _at(post, "legacy", "extended_entities") is None
+    return isinstance(media, list) and all(_at(item, "type") == "photo" for item in media)
 
 
 def _dumped_post(line: str) -> dict | None:

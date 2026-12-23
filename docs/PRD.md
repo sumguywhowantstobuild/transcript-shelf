@@ -82,7 +82,8 @@ Approved by Ariel 2026-11-09. ✅ works today · 🔨 planned · ❓ a gap waiti
 6. Paste links at the laptop, with tags if I like. ✅
 7. Know it is working: which step, how far along, how long it has taken. 🔨
 8. Be told when everything is done or something needs me, while doing something else. 🔨
-9. Save a written X post: kept as its words and author, nothing to transcribe. An X Article is kept as its title,
+9. Save a written X post: kept as its words and author, nothing to transcribe, also when it links to a web page (a
+   post that links to a YouTube video gives that video's transcript). An X Article is kept as its title,
    author and whole text, with its headings, lists, quotes and code; its pictures, videos and quoted posts are left
    out. An article that can't be read says so and waits under Needs you. 🔨
 10. Send links without the window, from a command or an automation. 🔨
