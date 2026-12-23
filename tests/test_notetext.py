@@ -9,9 +9,12 @@ import pytest
 
 from transcript_shelf import notetext
 from transcript_shelf.download import VideoInfo
-from transcript_shelf.note import clean_line, escape_body, note_rel, render_note, render_post_note
+from transcript_shelf.note import (
+    clean_line, escape_body, note_rel, render_article_note, render_note, render_post_note,
+)
 from transcript_shelf.notetext import Block, NoteText, note_text, plain_text
 from transcript_shelf.paragraphs import Paragraph, format_time
+from transcript_shelf.xarticle import Article, Piece
 from transcript_shelf.xpost import XPost
 
 TODAY = date(2026, 10, 29)
@@ -176,6 +179,120 @@ def test_one_text_for_the_screen_copy_and_save(tmp_path):
     assert "\n" not in exported.replace("\r\n", "")  # no bare line feed anywhere
     stray = NoteText("t", "", "other", (Block("", "a\rb\r\nc"),))  # a raw block with other line ends is made uniform
     assert notetext.export_text(stray) == "t\r\n\r\na\r\nb\r\nc"
+
+
+# ---- an X Article ------------------------------------------------------------------------------------------------------
+
+ARTICLE_LINK = "https://x.com/someone/status/1234567890123"
+
+
+def article(*pieces: tuple[str, str], incomplete=False) -> str:
+    return render_article_note(Article("MU title", "MU author", "November 30, 2026", tuple(Piece(*p) for p in pieces),
+                                       incomplete), "1234567890123", [], TODAY, ARTICLE_LINK)
+
+
+def read_article(tmp_path, text: str) -> NoteText:
+    note = note_text(write(tmp_path, text, "x", "2026-10-29-mu-title-1234567890123.md"))
+    assert note is not None
+    return note
+
+
+EVERY_KIND = [("text", "MU 1. intro *bold*"), ("heading", "MU part (one)"), ("subheading", "MU small #part"), ("bullet", "MU a_b"),
+              ("bullet", "- MU dash"), ("number", "MU first"), ("number", "2. MU second"), ("quote", "> MU said"),
+              ("quote", "MU again"), ("code", "x = 1\n    y = [2]"), ("number", "MU new list"), ("text", "## not a heading")]
+
+
+def test_an_article_note_reads_back_as_its_words(tmp_path):
+    note = read_article(tmp_path, article(*EVERY_KIND, incomplete=True))
+    assert note.blocks == (
+        Block("", "Posted: November 30, 2026"),
+        Block("", "MU 1. intro *bold*"),
+        Block("", "MU part (one)", "heading"),
+        Block("", "MU small #part", "subheading"),
+        Block("", "MU a_b", "item", "•"),
+        Block("", "- MU dash", "item", "•"),
+        Block("", "MU first", "item", "1."),
+        Block("", "2. MU second", "item", "2."),
+        Block("", "> MU said", "quote", ">"),
+        Block("", "MU again", "quote", ">"),
+        Block("", "x = 1\n    y = [2]", "code"),
+        Block("", "MU new list", "item", "1."),
+        Block("", "## not a heading"),
+        Block("", "A part of this article couldn't be read, so it is missing here. The article's own page has it."),
+    )
+    assert not note.timed
+    assert Block("", "words") == Block("", "words", "", "")  # a block with no kind is the one every other note gives
+
+
+def test_code_with_blank_lines_is_one_block(tmp_path):
+    code = "def a():\n    return 1\n\n\n# ## not a heading\n```\n- not an item\n\n1. not a number\n```\n\nend"
+    note = read_article(tmp_path, article(("text", "MU before"), ("code", code), ("text", "MU after")))
+    assert note.blocks[1:] == (Block("", "MU before"), Block("", code, "code"), Block("", "MU after"))
+    two = read_article(tmp_path, article(("code", "a\n\nb"), ("code", "c")))
+    assert two.blocks[1:] == (Block("", "a\n\nb", "code"), Block("", "c", "code"))
+
+
+def test_a_fence_that_never_closes_swallows_nothing(tmp_path):
+    text = article(("text", "MU before"), ("code", "a\n\nb"), ("heading", "MU part"))
+    opened = text.replace("b\n```\n", "b\n")
+    assert opened != text
+    assert read_article(tmp_path, opened).blocks[1:] == (
+        Block("", "MU before"), Block("", "```\na"), Block("", "b"), Block("", "MU part", "heading"))
+    # a shorter fence does not close a longer one
+    longer = text.replace("```\na", "````\na")
+    assert read_article(tmp_path, longer).blocks[2:4] == (Block("", "````\na"), Block("", "b\n```"))
+
+
+@pytest.mark.parametrize("line", [
+    "#### MU four", "##MU no space", "##  MU two spaces", "## MU **bold**", "- MU *lean*", "-  MU two spaces", "* MU star",
+    "+ MU plus", "2. MU starts at two", "01. MU zero", "1) MU bracket", "> MU [l](https://e.invalid/)", ">MU no space",
+    "- MU one\n2. MU two", "1. MU one\n1. MU one again", "- MU one\nMU more", "## MU a\n## MU b", "> MU a\n> MU b",
+    "```python\nMU named\n```", "~~~\nMU tildes\n~~~", "````\nMU longer than it need be\n````", "```\nMU code\n```\nMU more",
+    "```\n```", "```\n<% MU %>\n```", "```\n\tMU a tab\n```", "MU words\n```\nMU code\n```", "- ", "## ", " - MU indented",
+])
+def test_a_marker_line_that_is_not_the_writers_stays_raw(tmp_path, line):
+    text = article(("text", "MU before"), ("text", "MU here"), ("text", "MU after")).replace("MU here", line)
+    assert read_article(tmp_path, text).blocks[1:] == (
+        Block("", "MU before"), Block("", line), Block("", "MU after"))
+
+
+def test_code_the_writer_would_have_trimmed_stays_raw(tmp_path):
+    text = article(("text", "MU before"), ("text", "MU here")).replace("MU here", "```\n\nMU code\n```")
+    assert read_article(tmp_path, text).blocks[1:] == (
+        Block("", "MU before"), Block("", "```"), Block("", "MU code\n```"))
+
+
+def test_copy_and_save_give_marks_and_no_markdown(tmp_path):
+    note = read_article(tmp_path, article(*EVERY_KIND))
+    body = """Posted: November 30, 2026
+
+MU 1. intro *bold*
+
+MU part (one)
+
+MU small #part
+
+• MU a_b
+• - MU dash
+
+1. MU first
+2. 2. MU second
+
+> > MU said
+
+> MU again
+
+x = 1
+    y = [2]
+
+1. MU new list
+
+## not a heading"""
+    assert notetext.body_text(note) == body
+    assert plain_text(note) == f"MU title\nSource: {ARTICLE_LINK}\n\n{body}"
+    assert notetext.export_text(note) == plain_text(note).replace("\n", "\r\n")
+    empty = NoteText("MU title", "", "x", ())
+    assert plain_text(empty) == "MU title"
 
 
 # ---- a note that is not shown -----------------------------------------------------------------------------------------
