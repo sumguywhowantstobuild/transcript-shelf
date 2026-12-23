@@ -116,21 +116,24 @@ The privacy words name every one, as the code does (checked on `plan-3-release` 
 
 | Place | When | Code |
 |---|---|---|
-| The video's own site (YouTube, TikTok, Instagram, Facebook, X, others yt-dlp reads) | each link added, to download that video, or to read that X post | `src/transcript_shelf/download.py:44-50`, `377-385` |
-| X's embed service (`publish.x.com`) | an X post, with or without a video, to read its words | `src/transcript_shelf/xpost.py:65-67`, `worker.py:488`, `530` |
-| GitHub: yt-dlp's own update | once each time the app starts | `src/transcript_shelf/worker.py:804`, `download.py:108-116` |
+| The video's own site (YouTube, TikTok, Instagram, Facebook, X, others yt-dlp reads) | each link added, to download that video, or to read that X post | `src/transcript_shelf/download.py:46-52`, `385-393` |
+| X's embed service (`publish.x.com`) | an X post, with or without a video, to read its words | `src/transcript_shelf/xpost.py:65-67`, `worker.py:504`, `546` |
+| X itself (`api.x.com`) | the app's own call: only for a link that leads to an X Article, to read its text, with no account. yt-dlp asks the same address about any X link | `src/transcript_shelf/net.py:227-250`, `worker.py:580` |
+| GitHub: yt-dlp's own update | once each time the app starts | `src/transcript_shelf/worker.py:882`, `download.py:121-130` |
 | GitHub: yt-dlp and its checksums | first setup's Programs step | `src/transcript_shelf/setup_steps.py:66-67`, `224` |
 | GitHub: the engine's standalone Python | first setup of the speech engine | `src/transcript_shelf/engine_setup.py:78-81` |
 | The Python package index (pip's default: `pypi.org`, `files.pythonhosted.org`) | first setup of the speech engine, hash-pinned | `src/transcript_shelf/engine_setup.py:787-789` |
 | Hugging Face, at a pinned revision | first setup: the speech model, about 0.5 GB | `src/transcript_shelf/engine_setup.py:58-59`, `91-98` |
 | NVIDIA | first setup, only with an NVIDIA graphics card | `src/transcript_shelf/engine_setup.py:82-85`, `100` |
-| GitHub: Transcript Shelf's newest release | only when "Check for a new version" is pressed, with no key | `src/transcript_shelf/net.py:39`, `243-246`; `settings_screen.py:766-767` |
-| GitHub, with the person's own key: their phone inbox | only if they set up the phone | `src/transcript_shelf/net.py:30`, `inbox.py` |
+| GitHub: Transcript Shelf's newest release | only when "Check for a new version" is pressed, with no key | `src/transcript_shelf/net.py:42`, `294-297`; `settings_screen.py:766-767` |
+| GitHub, with the person's own key: their phone inbox | only if they set up the phone | `src/transcript_shelf/net.py:33`, `inbox.py` |
 | GitHub: the person's own backup repository, where the notes themselves are pushed | only with a study library and a backup | `src/transcript_shelf/commit.py:52-55` |
 
 Amended 2026-12-23: the two rows about X said less than the app does.
 
-GitHub's release files and Hugging Face's files come from the download servers they hand off to (`net.py:61-62`). The app's own calls (`net.py`) use HTTPS and a fixed User-Agent holding nothing personal; yt-dlp presents itself as a browser to the video sites (`download.py:46`), and pip and git use their own. There is no analytics, no account and no server of the maker's. FFmpeg and Deno are installed by the person with a
+Amended 2026-12-23: X Articles are read from `api.x.com`.
+
+GitHub's release files and Hugging Face's files come from the download servers they hand off to (`net.py:78-79`). The app's own calls (`net.py`) use HTTPS and a fixed User-Agent holding nothing personal; yt-dlp presents itself as a browser to the video sites (`download.py:48`), and pip and git use their own. There is no analytics, no account and no server of the maker's. FFmpeg and Deno are installed by the person with a
 `winget` command the app shows (`setup_screen.py:1593-1594`); the app does not run it. If a change adds a place the app
 contacts, this table and the page change with it.
 

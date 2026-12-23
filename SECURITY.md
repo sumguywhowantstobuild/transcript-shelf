@@ -33,6 +33,10 @@ a study library, which pushes them to your own private repository.
 
 - **The video sites** (YouTube, TikTok, Facebook, Instagram, X), through yt-dlp, to get the video or post you asked for.
 - **X's embed service**, `publish.x.com`: only for an X post, with or without a video, to read its words.
+- **X itself**, `api.x.com`: the app's own call goes there only for a link that leads to an X Article, to read its text.
+  It asks the way X's own page does for a visitor who isn't signed in: with the public key that page sends for everyone,
+  and a visitor pass it asks X for each time and doesn't keep. No account is used. yt-dlp asks the same address about
+  any X link.
 - **yt-dlp's own update**: each time the app starts working, yt-dlp checks GitHub for a newer version of itself and
   updates itself if there is one.
 - **The speech engine's setup**: its Python runtime from GitHub, its packages from PyPI, the speech model from Hugging

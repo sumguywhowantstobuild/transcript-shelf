@@ -162,6 +162,10 @@ What goes wrong:
    date, tags, review mark `new`. No download, no engine; it takes a second or two (a long post, a few more).
 4. **A post with a video** is transcribed as usual, and its words go above the transcript (my call: they are free to
    get and often say what the video is about).
+5. **An X Article** (added 2026-12-23): a post whose link leads to an article, or the article's own address with the
+   author's name in it. The note is filed under `x` with the article's whole text: title, author, date, headings, lists,
+   quotes, code and tables, and each picture's caption. Pictures, videos, quoted posts, dividers, bold, italic and the
+   addresses behind links are left out. X is asked the way its own page asks for a visitor who isn't signed in.
 
 What goes wrong:
 - **A deleted post, a protected account or a post X won't embed:** fails at step `details`: `This X post can't be read
@@ -174,6 +178,12 @@ What goes wrong:
 - **Threads:** only the shared post, not the whole thread (Ariel's pick, 2026-11-06: words and author).
 - **A written or photo-only post from Facebook or Instagram:** not covered (Ariel named X only). It fails at step
   `download`: `No video in this post; only X's written posts are saved as text.`
+- **An article X does not give** (or a post that only links to someone's article): fails at step `details`: `This link
+  leads to an X Article the app couldn't read. Open the link to read it on X.` No note is made, and `retry` tries again.
+  An article over 300,000 characters fails the same way; it is never cut.
+- **An address that starts with `x.com/i/article`** carries the article's own number, which X can't be asked by: `This
+  link leads to an X Article, but the app can't read this kind of link. Share the post the article came with instead.`
+- **A part of an article of a kind the app doesn't know:** the article is saved, and a last line says a part is missing.
 
 ## Batch 3: the gaps (tasks 17, 22, 23)
 
@@ -371,6 +381,8 @@ Approved by Ariel 2026-11-10, drawn the same way.
   review mark, and the post's words. A post with a video puts its words above the transcript. A long one is saved
   whole (since 2026-12-23); if only X's preview could be read, a line after its words says they may be cut short. A
   post that can't be read makes no note and fails as written in task 9. On the board it runs as Get post, File.
+  An X Article (since 2026-12-23) runs the same way: the article's title, then author, link and date, and its whole
+  text with its headings, lists, quotes and code.
 - **From a command (10):** `transcriber add <link> [tags]` puts a link in the line and returns at once, open window or
   not; `--file <list>` adds one link per line. `transcriber run <links>` does the work and waits, for an automation that
   needs the result, and refuses while the window is open so two never work at once. Answers match the window's replies.

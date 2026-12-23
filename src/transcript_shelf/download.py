@@ -25,6 +25,8 @@ REMOVED_MESSAGE = "Could not download that video: it was removed or is private."
 LOGIN_MESSAGE = "Could not download that video: it needs a login."
 SITE_CHANGED_MESSAGE = "Could not download that video: the site changed; try again tomorrow."
 NO_VIDEO_MESSAGE = "No video in this post; only X's written posts are saved as text."
+# True of an article X does not give and of a post that only links to someone's article.
+ARTICLE_UNREADABLE = "This link leads to an X Article the app couldn't read. Open the link to read it on X."
 RETRY_WAIT_SECONDS = 5  # TikTok passes a 503 now and then; one more try after this wait is enough
 DOWNLOAD_STALL_SECONDS = 300  # a download that shows no progress for this long is stopped
 STALL_MESSAGE = "No new data for 5 minutes, so the download was stopped."
@@ -72,6 +74,11 @@ class StepFailed(Exception):
 class NoVideo(StepFailed):
     """yt-dlp found no video in the post (``fetch_info`` only). The worker may still save an X post as text; for
     any other link it is an ordinary download failure."""
+
+
+class LinksToArticle(StepFailed):
+    """yt-dlp followed a link to an X Article, which it cannot read (``fetch_info`` only). The worker reads the article
+    of an X post itself; for any other link it is a failure that says so."""
 
 
 @dataclass(frozen=True)
@@ -318,6 +325,7 @@ _REASONS = [
 ]
 _LINK_IN_TEXT = re.compile(r"https?://\S+", re.IGNORECASE)
 _HTTP_5XX = re.compile(r"http error 5\d\d", re.IGNORECASE)
+_UNSUPPORTED = re.compile(r"\s*error:\s*(?:\[[^\]\n]*\]\s*)?unsupported url:\s*(\S+)", re.IGNORECASE)
 # What yt-dlp puts before its message on a line: "ERROR: " or "WARNING: ", the extractor in brackets ("[youtube]",
 # "[youtube:tab]") and the video id ("abc123:"). The id is part of a stranger's link, so it is never read.
 _LINE_PREFIX = re.compile(r"\s*(?:(?:error|warning):\s*)?\[[^\]\n]*\]\s*(?:[^\s:]+:(?=\s|$))?", re.IGNORECASE)
@@ -487,10 +495,22 @@ def _start_ytdlp(tools: Tools, command: list[str]) -> Result:
         raise StepFailed("download", FAILED_MESSAGE) from None
 
 
+def _links_to_article(stderr: str) -> bool:
+    """Whether an ``ERROR:`` line says yt-dlp was sent to the address of an X Article. Read from the lines as they are:
+    ``download_reason`` blanks every link before it looks."""
+    from transcript_shelf import xarticle  # its note writer reads this module, so it is imported late
+
+    addresses = (found[1] for found in map(_UNSUPPORTED.match, stderr.splitlines()) if found)
+    return any(xarticle.post_id(url) is not None or xarticle.is_entity_link(url) for url in addresses)
+
+
 def _checked(result: Result) -> Result:
     """The answer when yt-dlp exited 0; otherwise the download failed, for the reason its error text gives
-    (``NoVideo`` when that reason is that the post holds no video)."""
+    (``NoVideo`` when that reason is that the post holds no video, ``LinksToArticle`` when yt-dlp was sent to an X
+    Article)."""
     if result.code != 0:
+        if _links_to_article(result.err):
+            raise LinksToArticle("details", ARTICLE_UNREADABLE)
         reason = download_reason(result.err)
         raise (NoVideo if reason == NO_VIDEO_MESSAGE else StepFailed)("download", reason)
     return result

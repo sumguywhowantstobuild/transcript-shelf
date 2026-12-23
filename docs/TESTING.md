@@ -196,7 +196,7 @@ tests that prove it. Every name is a real test; `grep "def test_<name>" tests` f
 | 6 Paste links with tags | `test_topic_tag`, `test_add_box_adds_and_replies_number`, `test_add_box_refuses_non_link` |
 | 7 Know it is working (step, progress, time) | `test_now_shows_step_progress_from_box`, `test_progress_line_names_the_device` |
 | 8 Told while doing something else | `test_notify_on_empty_and_on_new_need_only`, `test_no_notify_when_window_active` |
-| 9 Save a written X post | `test_posted_is_the_links_text_with_inner_markup_dropped`, `test_markdown_in_post_escaped_in_note` |
+| 9 Save a written X post or an X Article | `test_posted_is_the_links_text_with_inner_markup_dropped`, `test_markdown_in_post_escaped_in_note`, `test_an_article_shared_as_a_post_is_filed`, `test_a_hostile_article_makes_only_the_five_shapes`, `test_an_article_x_does_not_give_says_so_and_retries` |
 | 10 Send links from a command or automation | `test_add_returns_0_and_window_refreshes`, `test_run_exit_1_when_one_fails`, `test_run_refused_while_window_open_exit_3` |
 | 11 Catch up the backlog once (`add --file`) | `test_add_file_skips_blank_and_reports_bad_lines_exit_2`, `test_add_file_reads_utf8_with_a_byte_order_mark_and_windows_line_endings`, `test_add_file_too_long_refused` |
 | 12 A link fails: why, retry or clear (one or all) | `test_download_reason_private`, `test_download_reason_login`, `test_retry_one_requeues_and_reuses_audio`, `test_retry_all_and_clear_all` |
@@ -327,7 +327,8 @@ account with no such entry (the copy then makes its own, to be deleted afterward
 10. **Dropped file:** drag a short video file onto the window. *See:* it is filed; dropping a folder says "Drop one
     video or audio file, not a folder."
 11. **A written X post:** paste a post that has only words. *See:* a note with the author, the date and the words, and
-    no subtitles button.
+    no subtitles button. Then paste a post that shares an X Article. *See:* a note with the article's title, author,
+    date and whole text (headings, lists, quotes and code; no pictures), and its last words are the ones on X's page.
 
 ### C. Long and awkward cases
 

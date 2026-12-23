@@ -6,6 +6,9 @@ Errors come back as ``NetError`` with a message in plain words; the server's own
 ``github`` is the one call that can carry the laptop key. It goes only to ``https://api.github.com`` (the address is one
 constant: no setting, environment variable or argument changes the host or the scheme, and the path is checked against an
 allow-list), never follows a redirect, sends the key only in ``Authorization`` and says nothing of it in an error.
+
+``x_article`` reads one X Article, as X's own page does for a visitor who isn't signed in. Its two calls go only to
+``https://api.x.com`` (one constant; the one thing passed in is the post's number, digits only) and follow no redirect.
 """
 
 import http.client
@@ -17,7 +20,7 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from transcript_shelf import _version
 
@@ -38,6 +41,20 @@ _KEY = re.compile(r"[A-Za-z0-9_.\-]{1,255}", re.ASCII)
 _PATH_LIMIT = 2048
 RELEASES_PATH = "/repos/sumguywhowantstobuild/transcript-shelf/releases/latest"
 _VERSION = re.compile(r"v?(\d+)\.(\d+)\.(\d+)", re.ASCII)
+
+# The only place X's address is written; as for GitHub's, nothing changes it.
+_X_ORIGIN = "https://api.x.com"
+# X's web key: X's own page sends this one for every visitor who isn't signed in. It is public, not a secret, and names
+# no person or account. The visitor pass X answers it with is asked for each article, held for that read and no longer.
+_X_WEB_KEY = ("AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs="
+              "1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA")
+_X_PASS_PATH = "/1.1/guest/activate.json"
+_X_ARTICLE_PATH = "/graphql/cdlQRFp3jA0rkHZOQqZM7Q/ArticleByTweetId?variables="  # X's page's name for the read
+_X_LIMIT = 4 * 1024 * 1024  # an article's answer: about 480,000 Chinese characters
+_X_POST = re.compile(r"[0-9]{1,20}", re.ASCII)
+_X_PASS = re.compile(r"[0-9]{1,30}", re.ASCII)
+X_REDIRECT_REFUSED = "X sent the request somewhere else, so it was refused."
+X_REFUSED = "X did not give an answer this can use."
 
 
 class NetError(Exception):
@@ -156,7 +173,7 @@ class Response:
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    """Never follow a redirect: the answer is then the 3xx itself, which ``github`` refuses."""
+    """Never follow a redirect: the answer is then the 3xx itself, which ``_ask`` refuses."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -195,8 +212,49 @@ def github(method: str, path: str, key: str | None = None, body=None) -> Respons
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_tls_context()), _NoRedirects)
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    status, raw, answered = _ask(request, _JSON_LIMIT, REDIRECT_REFUSED)
+    parsed = None
+    if raw:
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            if 200 <= status < 300:
+                raise NetError("The server's answer could not be read.") from None
+    return Response(status, parsed, answered)
+
+
+def x_article(post_id: str) -> object:
+    """X's answer about the article of post ``post_id``, parsed: a visitor pass is asked for, then the article with it.
+    ValueError when ``post_id`` is not 1 to 20 digits (nothing is sent); NetError (fixed words, never the key, the pass or
+    X's text) for everything else that goes wrong. Nothing about the address, the key or the TLS policy can be passed in."""
+    if not isinstance(post_id, str) or _X_POST.fullmatch(post_id) is None:
+        raise ValueError("not the number of a post")
+    headers = {"User-Agent": USER_AGENT, "Authorization": f"Bearer {_X_WEB_KEY}"}
+    answer = _x_json(urllib.request.Request(_X_ORIGIN + _X_PASS_PATH, data=b"", headers=headers, method="POST"))
+    visitor = answer.get("guest_token") if isinstance(answer, dict) else None
+    if not isinstance(visitor, str) or _X_PASS.fullmatch(visitor) is None:  # checked before it goes into a header
+        raise NetError(X_REFUSED)
+    variables = quote(json.dumps({"restId": post_id}, separators=(",", ":")), safe="")
+    return _x_json(urllib.request.Request(_X_ORIGIN + _X_ARTICLE_PATH + variables,
+                                          headers=headers | {"x-guest-token": visitor}, method="GET"))
+
+
+def _x_json(request: urllib.request.Request) -> object:
+    status, raw, _ = _ask(request, _X_LIMIT, X_REDIRECT_REFUSED)
+    if status != 200:
+        raise NetError(X_REFUSED, status)
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError):  # RecursionError: nested too deep to read
+        raise NetError("The server's answer could not be read.") from None
+
+
+def _ask(request: urllib.request.Request, limit: int, redirected: str) -> tuple[int, bytes, dict[str, str]]:
+    """Send ``request`` following no redirect: the status, the body (at most ``limit`` bytes) and the headers, their
+    names in lower case. A 4xx or 5xx is an answer; a redirect (``redirected`` is its words), a longer body or no
+    answer is a NetError."""
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_tls_context()), _NoRedirects)
     try:
         try:
             reply = opener.open(request, timeout=TIMEOUT_SECONDS)
@@ -206,23 +264,16 @@ def github(method: str, path: str, key: str | None = None, body=None) -> Respons
             status = reply.status
         with reply:
             if 300 <= status < 400:
-                raise NetError(REDIRECT_REFUSED, status)
-            raw = reply.read(_JSON_LIMIT + 1)
+                raise NetError(redirected, status)
+            raw = reply.read(limit + 1)
             answered = {name.lower(): value for name, value in reply.headers.items()}
     except NetError:
         raise
     except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError):
         raise NetError("The connection to the server failed.") from None
-    if len(raw) > _JSON_LIMIT:
+    if len(raw) > limit:
         raise NetError("The server's answer was too big.")
-    parsed = None
-    if raw:
-        try:
-            parsed = json.loads(raw)
-        except ValueError:
-            if 200 <= status < 300:
-                raise NetError("The server's answer could not be read.") from None
-    return Response(status, parsed, answered)
+    return status, raw, answered
 
 
 @dataclass(frozen=True)

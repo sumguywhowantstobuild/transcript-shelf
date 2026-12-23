@@ -1169,6 +1169,7 @@ SAID = {
         "Every place the app contacts",
         "YouTube, TikTok, Instagram, Facebook, X and the others yt-dlp reads: to download that video, or to read that X post.",
         "Only for an X post, with or without a video, to read its words.",
+        "The app's own call: only for a link that leads to an X Article, to read its text, with no account. yt-dlp asks the same address about any X link.",
         "There is no server run by the app's maker, no analytics counting how you use it, and no account to sign up for to paste links or drop files.",
         "For personal study of videos you're allowed to watch, keeping to each site's rules.",
         "Windows only.",
@@ -1252,12 +1253,13 @@ def test_pages_say_what_the_design_says(state, soon_site, released_site):
             assert line in drawn[key], f"{line!r} is not in the approved drawing of {key}"
             checked += 1
     assert checked == sum(len(v) for v in SAID.values()) and checked >= 60
-    # Five stops, each said once; the table of places lists the eleven the design names.
+    # Five stops, each said once; the table of places lists the twelve the design names.
     landing = built_pages(out)["index"]
     rows = re.findall(r'<th scope="row">', landing)
-    assert len(rows) == 11, len(rows)
-    for place in ("YouTube, TikTok, Instagram, Facebook, X", "publish.x.com", "pypi.org", "files.pythonhosted.org", "huggingface.co",
-                  "developer.download.nvidia.com", "Check for a new version", "your own backup repository"):
+    assert len(rows) == 12, len(rows)
+    for place in ("YouTube, TikTok, Instagram, Facebook, X", "publish.x.com", "X itself api.x.com", "pypi.org",
+                  "files.pythonhosted.org", "huggingface.co", "developer.download.nvidia.com", "Check for a new version",
+                  "your own backup repository"):
         assert place in pages["index"], place
     # The line the design's drawing marked as a made-up sample is gone, and so is a claim the page cannot back.
     for text in pages.values():
