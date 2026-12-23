@@ -1,12 +1,14 @@
 """The transcript note: front matter, body, file name.
 
-Titles, creators and caption text come from strangers. Three rules keep them harmless:
+Titles, creators, caption text and articles come from strangers. Three rules keep them harmless:
 
 * Front matter text is one quoted YAML line (``yaml_text``) made only of characters YAML accepts; line
   breaks become spaces and control characters are removed, so a value can never spill onto another line.
 * Body text is escaped for literal display (``escape_body``): every character Markdown or Obsidian gives a
   meaning is backslash-escaped, ``& < >`` become entities, and the text is one line, so a pasted caption
   cannot become an image, link, HTML, wikilink, heading, list, table, callout, embed, math or hidden comment.
+  The one exception is an article's code, written as it is inside a fence (``_code_blocks``): the fence alone keeps it
+  harmless, so it has no language name, is longer than any run of backticks in the code, and never holds ``<%``.
 * The only live links are the tool's own: the source link and the YouTube times. Their addresses go through
   ``safe_url`` (or are built from the video id by ``youtube_time_link``).
 """
@@ -144,7 +146,8 @@ def render_post_note(post: "XPost", status_id: str, tags: list[str], today: date
 
 def render_article_note(article: "Article", post_id: str, tags: list[str], today: date, pasted_url: str) -> str:
     """The note of an X Article: the front matter, title, source and date of a post's note, then the article's pieces.
-    Each marker is the tool's own and every word is escaped. An article with a part that could not be read says so last."""
+    Each marker is the tool's own and every word outside code is escaped. An article with a part that could not be read says
+    so last."""
     title = clean_line(article.title) or "(untitled)"
     creator = clean_line(article.author) or "(unknown)"
     video_id = clean_line(post_id) or "(unknown)"
@@ -163,11 +166,11 @@ def render_article_note(article: "Article", post_id: str, tags: list[str], today
 
 def _article_blocks(pieces: "tuple[Piece, ...]") -> list[str]:
     """The items of one list are on following lines; a numbered list starts at 1 again after anything else."""
-    blocks: list[str] = []
+    blocks: list[list[str]] = []  # each block's lines, joined once at the end: a list can have tens of thousands
     last, number = "", 0
     for piece in pieces:
         if piece.kind == "code":
-            blocks.extend(_code_blocks(piece.text))
+            blocks.extend([block] for block in _code_blocks(piece.text))
         else:
             if piece.kind == "number":
                 number = number + 1 if last == "number" else 1
@@ -176,11 +179,11 @@ def _article_blocks(pieces: "tuple[Piece, ...]") -> list[str]:
                 mark = _MARKS.get(piece.kind, "")
             line = mark + escape_body(piece.text)
             if piece.kind == last and last in ("bullet", "number"):
-                blocks[-1] += "\n" + line
+                blocks[-1].append(line)
             else:
-                blocks.append(line)
+                blocks.append([line])
         last = piece.kind
-    return blocks
+    return ["\n".join(lines) for lines in blocks]
 
 
 def _code_blocks(code: str) -> list[str]:

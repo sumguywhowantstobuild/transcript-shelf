@@ -959,3 +959,13 @@ def test_the_missing_part_line():
     part = render_article(make_article(incomplete=True))
     assert MISSING_PART not in whole
     assert part == whole + "\n" + MISSING_PART + "\n"
+
+
+def test_a_huge_list_in_an_article_is_written_at_once():
+    # joined item by item, this list took 20 s, and the Read panel writes it again on the window's own thread
+    pieces = tuple(Piece("bullet", "&" * 9 + ("\U0001f600" if n == 0 else "")) for n in range(33_000))
+    started = time.perf_counter()
+    text = render_article_note(Article("MU", "MU", "", pieces, False), "1234567890123", [], date(2026, 12, 23),
+                               "https://x.com/mu/status/1234567890123")
+    assert time.perf_counter() - started < 5
+    assert text.count("\n- &amp;") == 33_000
