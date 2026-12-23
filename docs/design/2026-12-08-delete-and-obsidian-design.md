@@ -1,6 +1,7 @@
 # Delete from the app, open in Obsidian, and the words a stranger needs
 
-**Date:** 2026-12-08. **Status:** approved by Ariel 2026-12-08. **Drawings:** [2026-12-08-delete-and-obsidian/](2026-12-08-delete-and-obsidian/index.html).
+**Status:** Accepted, 2026-12-08. **Drawings:**
+[2026-12-08-delete-and-obsidian/](2026-12-08-delete-and-obsidian/index.html).
 
 **Amends:**
 - [2026-11-09-task-steps-design.md](2026-11-09-task-steps-design.md): task 23 "delete a transcript I don't want",
@@ -35,7 +36,7 @@ differently:
 
 ## Decisions
 
-Each decision gives options and a pick. Ariel approves or changes the picks.
+Each decision gives the options, with the one we chose marked as the pick.
 
 ### D1. Where Delete lives
 
@@ -247,16 +248,8 @@ its name, not beside it.
 - Removing a video from GitHub's history.
 - Registering the folder as an Obsidian vault for the person.
 
-## Review
+## Details settled last
 
-One review by a fresh Opus 5.5 at high, 2026-12-08: 13 findings (2 high, 9 medium, 2 low), all fixed in one round
-(edits saved before a delete; the Deleted reply kept and the push after a delete silent; link and dropped-file notes
-told apart by id; Bring back my note found by front matter in the history, with words for none; no id read from file
-names; renames matched by front matter; buttons act on the five notes named; the row's Open note falls back to
-Windows' app; the deleted-list notice says what to do; reply words for every failure, run off the window's thread;
-the phone page's done line only when shares can arrive; filed notes never called "added by hand"; smaller words).
-The re-check of those fixes left three, which Ariel approved with the design ("Approve with fixes", 2026-12-08):
-the dropped-file confirm says "until your next add, drop or delete"; renames are matched by front matter in the plan
-too; "Bring back the last saved copy" refuses a link and says when there is none.
-
-**Approved by Ariel, 2026-12-08**, with every pick as recommended.
+- The dropped-file confirm says "until your next add, drop or delete".
+- Renames are matched by front matter.
+- "Bring back the last saved copy" refuses a link, and says when there is none.

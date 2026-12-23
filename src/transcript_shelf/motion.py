@@ -1,7 +1,7 @@
-"""Motion for the first-time setup screen (Task 16c): whether Windows' animation effects are on, and the animations the screen
-uses (a part fading in and rising, a tick popping, a track sliding, a ring turning). Steps open and fold at once: a row
-growing by hundreds of pixels moved in uneven steps on a 165 Hz screen, since Qt steps a widget animation on its own clock,
-not the screen's (Ariel's re-check, 2026-12-02); the motions left move a few pixels.
+"""Motion for the first-time setup screen: whether Windows' animation effects are on, and the animations the screen uses (a
+part fading in and rising, a tick popping, a track sliding, a ring turning). Steps open and fold at once: a row growing by
+hundreds of pixels moved in uneven steps on a 165 Hz screen, since Qt steps a widget animation on its own clock, not the
+screen's; the motions left move a few pixels.
 
 All of it runs on the Qt main thread with Qt's own animation classes, eased out, and nothing waits on it: an animation stops at
 its end (every effect removed, every size released) the moment its widget is clicked, given focus by the person, or hidden, or

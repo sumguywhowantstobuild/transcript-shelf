@@ -102,7 +102,7 @@ def test_find_existing_ignores_a_half_written_temporary_file(tmp_path):
     assert find_existing(tmp_path, "youtube", "abc123") is None
 
 
-# -- find_by_url (Task 10): a note filed under a link whose details could not be read ---------------------------
+# -- find_by_url: a note filed under a link whose details could not be read -------------------------------------
 
 
 def dead_link_note(repo: Path, url: str, video_id: str = "file-aaaaaaaaaaaa", platform: str = "facebook") -> Path:
@@ -232,8 +232,8 @@ def test_write_new_leftover_temp_linked_to_the_note_does_not_change_it(tmp_path)
 
 
 def test_write_new_never_deletes_or_truncates_somebody_elses_temporary_file(tmp_path, monkeypatch):
-    """Review finding 8: the temporary name is fresh and made exclusively; a file under any name it could have is untouched,
-    including the old predictable one, and only the file this call made is removed."""
+    """The temporary name is fresh and made exclusively; a file under any name it could have is untouched, including the old
+    predictable one, and only the file this call made is removed."""
     path = tmp_path / "youtube" / "n.md"
     path.parent.mkdir()
     others = {path.with_name(f"n.md.tmp-{os.getpid()}"): b"somebody's data", path.with_name("n.md.tmp-t0"): b"a synced copy",
@@ -300,7 +300,7 @@ def test_repo_subfolder_refused(tmp_path):
 
 
 def test_repo_without_marker_refused(tmp_path):
-    # A git repo's top folder that is not a transcripts repo (a notes hub, say): no marker file in it.
+    # A git repo's top folder that is not a transcripts repo (a private notes repository, say): no marker file in it.
     other = git_init(tmp_path / "notes", marker=False)
     (other / "_meta").mkdir()
     (other / "_meta" / "schema.md").write_text("not transcripts\n", encoding="utf-8")
@@ -352,7 +352,7 @@ def test_unwritable_folder_refused(tmp_path, monkeypatch):
 
 
 def test_a_refused_write_with_ransomware_protection_on_names_it(tmp_path, monkeypatch):
-    """Task 19 live check: Windows' Controlled folder access blocked the installed app in Documents (Defender event 1123)."""
+    """Windows' Controlled folder access blocked the installed app in Documents (Defender event 1123)."""
     repo = git_init(tmp_path / "transcripts")
     real_open = open
 
@@ -374,7 +374,7 @@ def _windows_block(file, mode="r", *args, **kwargs):
 
 
 def test_the_protections_real_refusal_not_found_in_a_folder_that_is_there_names_it(tmp_path, monkeypatch):
-    """Task 19 live re-run: the notice said only "cannot be written to" because the block comes back as file-not-found."""
+    """The notice once said only "cannot be written to", because the block comes back as file-not-found."""
     repo = git_init(tmp_path / "transcripts")
     real_open = open
 
@@ -642,7 +642,7 @@ def test_a_note_with_windows_line_ends_and_a_byte_order_mark_is_read(tmp_path):
     assert existing_tags(tmp_path) == ["crlf"]
 
 
-# -- Task 22, half 1: folder mode (no git), the probes, the marker, note_path ------------------------------------------
+# -- folder mode (no git), the probes, the marker, note_path -----------------------------------------------------------
 
 NO_LINKS = ("Notes can't be saved on this drive (it doesn't support the way the tool saves files safely). "
             "Pick a folder on your main drive.")

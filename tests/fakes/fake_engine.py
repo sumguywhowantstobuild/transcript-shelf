@@ -10,7 +10,7 @@ FAKE_ENGINE_MODE    ok (default)  prints a few progress lines and writes ``capti
                     rubbish       prints lines that are not progress for ever (20 s at most, then exit 9)
                     repeat        prints the same ``at`` for ever (20 s at most, then exit 9)
                     orphan        starts a program that keeps stdout open for a minute (its pid goes to the file
-                                  named by FAKE_ENGINE_PIDFILE), then exits 0 at once: like Task 1's ``fake_stall``
+                                  named by FAKE_ENGINE_PIDFILE), then exits 0 at once: like ``orphan`` in ``fake_stall.py``
                     nocaptions    exit 0 and no file
                     text          ``captions.srt`` holds FAKE_ENGINE_SRT, exit 0
                     badbytes      ``captions.srt`` is not UTF-8, exit 0

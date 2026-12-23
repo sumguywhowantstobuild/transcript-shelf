@@ -114,10 +114,10 @@ class Context:
     # Set by the window when the app is going down (Quit now, or quitting while idle): from then on no link is taken
     # and what a link in hand ends with (its programs end with the process) is neither failed nor finished.
     quitting: threading.Event | None = None
-    # Notes a person deleted or changed by hand, found at start and after each batch (Task 12).
+    # Notes a person deleted or changed by hand, found at start and after each batch.
     on_hand_changes: Callable[[HandChanges], None] = _ignore
     on_deleted_list: Callable[[str | None], None] = _ignore  # why deleted.json cannot be read, or None when it can
-    # The window's hold on the worker (Task 22): while it is paused no link is taken, and it cannot be paused while a link runs.
+    # The window's hold on the worker: while it is paused no link is taken, and it cannot be paused while a link runs.
     gate: WorkerGate | None = None
     on_device: Callable[[str], None] = _ignore  # the device ("gpu" or "cpu") the link now starting will transcribe on
 
@@ -233,7 +233,7 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
 
 
 def _same_speech(cues: list[Cue]) -> Callable[[bytes], bool]:
-    """The check the caption store runs on the helper's ``subtitles.srt`` before it is filed (Task 24b, design 2026-11-26
+    """The check the caption store runs on the helper's ``subtitles.srt`` before it is filed (design 2026-11-26
     section 3): no more than ``MAX_BYTES``, strict UTF-8, accepted by ``parse_srt``, and holding the same speech as the long
     captions the run already read (``cues``): all the cues' texts joined, with every run of white space removed, are equal.
     So a short file missing a cue or a cue's words is refused. Anything that goes wrong is a refusal."""
@@ -619,7 +619,7 @@ def _check_and_write(ctx: Context, step: Callable[..., None], rel: str, text: st
     if folder_mode:
         return  # no outbox row: nothing in a folder is ever committed
     # In the same step as the write, so a note on disk has its row. (A crash between the two lines leaves one
-    # note uncommitted but safe; parked in the design amendment.)
+    # note uncommitted but safe: a known gap.)
     ctx.line.outbox_add(rel, hashlib.sha256(text.encode("utf-8")).hexdigest())
 
 

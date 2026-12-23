@@ -11,7 +11,7 @@ requires-python = ">=3.14"
 # ones (pytest, pytest-qt) are in requirements-dev.txt.
 dependencies = ["PySide6-Essentials==6.12.0", "PyYAML==6.0.4"]
 
-# The command for automations and sessions (a source install has it too; the installer's own is Task 18's).
+# The command for automations and sessions (a source install has it too; the installer brings its own tshelf.exe).
 [project.scripts]
 tshelf = "transcript_shelf.cli:main"
 

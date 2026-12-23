@@ -72,7 +72,7 @@ def test_in_progress_retried_once(db):
     messages = second.recover()
     waiting = second.snapshot().waiting
     assert [(i.url, i.state, i.interrupted) for i in waiting] == [("https://a", "waiting", 1)]
-    assert messages == []  # a restart is said by the window, with the link's title (Task 9); only a second stop here
+    assert messages == []  # a restart is said by the window, with the link's title; only a second stop here
     item = second.next(); second.set_step(item.id, "transcribe")  # in progress again, then the tool stops again
     second.close()
 
@@ -333,9 +333,9 @@ def test_outbox_is_shared_by_the_window_thread_and_the_worker_thread(db):
     store.close()
 
 
-# -- Task 7: schema version 2, the filed table, the meta table ------------------------------------------
+# -- schema version 2, the filed table, the meta table --------------------------------------------------
 
-# The file as every Transcript Shelf before Task 7 made it (copied here: the tests must not follow the code under test).
+# The file as Transcript Shelf made it before schema version 2 (copied here: the tests must not follow the code under test).
 V1_LINKS = """
 CREATE TABLE links (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -411,7 +411,7 @@ def test_migration_from_v1_keeps_every_link_and_outbox_row(db):
 def test_a_migrated_file_works_as_the_line(db):
     make_v1(db)
     store = LineStore(db)
-    assert store.recover() == []  # the running link runs again once; the window says so (Task 9), not recover
+    assert store.recover() == []  # the running link runs again once; the window says so, not recover
     assert [i.url for i in store.snapshot().waiting] == ["https://waiting", "https://kept-audio", "https://running"]
     [failed] = store.snapshot().failed
     assert (failed.url, failed.step, failed.message, failed.run_dir, failed.attempts, failed.interrupted) == (
@@ -559,7 +559,7 @@ def test_recover_says_it_in_the_words_of_the_needs_you_list(db):
     first.add("https://a", ""); first.next()
     first.close()
     second = LineStore(db)
-    assert second.recover() == []  # the first stop is said by the window, with the link's title (Task 9)
+    assert second.recover() == []  # the first stop is said by the window, with the link's title
     second.next()
     second.close()
     third = LineStore(db)
@@ -631,7 +631,7 @@ def test_remove_clear_and_retry_are_shared_by_the_window_thread_and_the_worker_t
     store.close()
 
 
-# -- Task 22, half 1: the filing folder on filed rows (schema version 3) --------------------------------------------
+# -- the filing folder on filed rows (schema version 3) -------------------------------------------------------------
 
 # The file as Transcript Shelf made it at version 2 (copied here: the test must not follow the code under test).
 V2_SCHEMA = [
@@ -746,7 +746,7 @@ def test_a_migration_with_a_folder_that_fails_changes_nothing(db, tmp_path):
     assert [row[1] for row in raw_read(db, "PRAGMA table_info(filed)")] == ["rel", "title", "platform", "tags", "filed_at"]
 
 
-# ---- fix round (finding 14): the failed row's kind and device are stored with it, in the version 3 migration --------------
+# ---- the failed row's kind and device are stored with it, in the version 3 migration --------------------------------------
 
 def test_the_failure_kind_and_device_survive_a_restart(db):
     first = LineStore(db)
@@ -803,7 +803,7 @@ def test_a_version_2_file_gets_the_two_columns_in_the_same_migration_to_version_
     assert raw_read(db, "PRAGMA user_version") == [(5,)]  # version 2 goes to 3 and to 4 in the one migration
 
 
-# ---- fix round 2: the version 3 file the build before the fix left (the folder column, no failure columns) ---------------
+# ---- the version 3 file an earlier build left (the folder column, no failure columns) ------------------------------------
 
 PREFIX_V3_SCHEMA = [
     """CREATE TABLE links (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, topic TEXT NOT NULL,
@@ -911,7 +911,7 @@ def test_a_migration_that_fails_does_not_leave_the_new_columns_behind(db, tmp_pa
     assert "failure" not in {row[1] for row in raw_read(db, "PRAGMA table_info(links)")}
 
 
-# ---- the phone inbox's receipts (Task 14) ----------------------------------------------------------------------------------
+# ---- the phone inbox's receipts --------------------------------------------------------------------------------------------
 
 def test_add_from_inbox_adds_a_phone_link_and_one_receipt(db):
     store = LineStore(db)
@@ -1014,7 +1014,7 @@ def test_has_receipt_and_received_since_are_read_from_another_thread(db):
     store.close()
 
 
-# ---- Task 24, half 2: the filing id and the captions result on filed rows (schema version 5) --------------------------------
+# ---- the filing id and the captions result on filed rows (schema version 5) -------------------------------------------------
 
 # The file as Transcript Shelf made it at version 4 (copied here: the test must not follow the code under test).
 V4_SCHEMA = [

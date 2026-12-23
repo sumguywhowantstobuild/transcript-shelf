@@ -717,7 +717,7 @@ def test_a_guide_that_cannot_be_opened_says_so(make, link, error):
     assert text_of(page, "phoneReply") == "› The guide could not be opened."
 
 
-# ---- the fixed addresses the guides and the update link open (plan 3, Task 9) ---------------------------------------------
+# ---- the fixed addresses the guides and the update link open --------------------------------------------------------------
 
 UPDATE_PAGE = "https://transcript-shelf.arielmaningas.com/download/"
 # The four buttons of Phone setup and Renew keys, in the order they are pressed below, then the shortcut's import link (behind
@@ -919,7 +919,7 @@ def route(link, home, canary, inbox=INBOX, key=True):
         credential.delete()
 
 
-# ---- Plan 4 Task 7 (design D10): the first box, a saved key, five counted steps ----------------------------------------
+# ---- the first box, a saved key, five counted steps --------------------------------------------------------------------
 
 def test_this_laptop_links_the_guide_for_the_inbox_and_the_laptop_key(make, link, home, canary):
     route(link, home, canary, "", key=False)

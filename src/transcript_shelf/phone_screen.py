@@ -40,17 +40,17 @@ from transcript_shelf.settings_screen import (
 )
 from transcript_shelf.window import NARROW_BELOW, _draw_tick, _FlowLayout, _label, _link_button, _set_property, _Tick
 
-# The phone guide on GitHub (``docs/PHONE.md``, written by Task 21), at the anchor of each section the buttons name (a test
-# keeps the six anchors and the file's headings together). The repository is the one the release check reads
-# (``net.RELEASES_PATH``; a test keeps the two together).
+# The phone guide on GitHub (``docs/PHONE.md``), at the anchor of each section the buttons name (a test keeps the six
+# anchors and the file's headings together). The repository is the one the release check reads (``net.RELEASES_PATH``; a
+# test keeps the two together).
 GUIDE_ADDRESS = "https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/docs/PHONE.md"
-# The first four are the steps' own buttons (by position); the last two are THIS LAPTOP's "How to make these" (design D10).
+# The first four are the steps' own buttons (by position); the last two are THIS LAPTOP's "How to make these".
 GUIDE_SECTIONS = ("making-the-phone-key", "installing-http-shortcuts", "importing-the-shortcut", "renewing-keys",
                   "making-the-inbox", "making-the-laptop-key")
 SHORTCUT_FILE = "phone/send-to-transcript-shelf.json"
 # The import link for the shortcut is published only once the repository is public; while it was private the file was sent to
-# the phone by hand (the phone try). The repository went public on 2026-12-07 (plan 3, Task 12b), so the button opens the
-# guide's import section; False brings back the by-hand path.
+# the phone by hand. The repository went public on 2026-12-07, so the button opens the guide's import section; False brings
+# back the by-hand path.
 REPO_IS_PUBLIC = True
 STEPS_KEY = "phone_setup_done"  # the line's meta key: "1,3,5", the steps of Phone setup ticked by hand
 _PRIVATE_NOTE = "Send this file to the phone yourself (for example by email), then open it with HTTP Shortcuts."
@@ -60,7 +60,7 @@ _BAD_DATE = "The expiry date must look like YYYY-MM-DD."
 _NO_ROUTE = "Save the inbox name and laptop key above first."
 _NO_ROUTE_RENEW = "Save the inbox name and laptop key first."
 
-# (title, where, text) of the six steps of Phone setup, as the approved canvas words them.
+# (title, where, text) of the six steps of Phone setup, as the design words them.
 PHONE_STEPS = (
     ("Make the phone key", "PHONE'S BROWSER",
      "Signed in to GitHub: a key for the inbox only, with Issues read and write, lasting 366 days. GitHub shows it once."),
@@ -564,7 +564,7 @@ class PhonePage(_Page):
         self._marks: dict[int, _StepMark] = {}
         self._toggles: dict[int, QPushButton] = {}
         for number, (title, where, text) in enumerate(PHONE_STEPS, start=1):
-            # Step 6 ticks itself when a share arrives and is not counted: it carries the OPTIONAL tag (design D10).
+            # Step 6 ticks itself when a share arrives and is not counted: it carries the OPTIONAL tag.
             row, mark, body = self._step_row(number, title, where, last=number == 6, optional=number == 6)
             self._marks[number] = mark
             words = _text(f"phoneText{number}", muted=True)
@@ -759,8 +759,8 @@ class PhonePage(_Page):
         ui.plain(self.phoneKeyStatus,
                  "A laptop key is saved on this laptop." if self._key_saved else "No laptop key saved yet.")
         _tone(self.phoneKeyStatus, "ok" if self._key_saved else "")  # a saved key is said in green (drawing 17)
-        # Design D10: a saved key shows as dots in the placeholder only (the field stays empty, so nothing is ever sent
-        # from it), and the first box's "make these first" line goes once a key is saved.
+        # A saved key shows as dots in the placeholder only (the field stays empty, so nothing is ever sent from it),
+        # and the first box's "make these first" line goes once a key is saved.
         self.phoneKey.setPlaceholderText(KEY_SAVED_PLACEHOLDER if self._key_saved else KEY_PLACEHOLDER)
         self.phoneLaptopIntro.setVisible(not self._key_saved)
         self.phoneLaptopGuide.setVisible(not self._key_saved)
@@ -849,7 +849,7 @@ class PhonePage(_Page):
             if number in self._toggles:
                 ui.plain(self._toggles[number], "Done" if done else "Mark done")
                 _set_property(self._toggles[number], "tone", "ok" if done else "")
-        count = len(self._done)  # steps 1 to 5; step 6 is optional and ticks itself (design D10)
+        count = len(self._done)  # steps 1 to 5; step 6 is optional and ticks itself
         # (how long it takes is said until the last step is ticked: at 5 of 5 nothing is left to take it)
         ui.plain(self.phoneProgress, f"{count} of 5 done" + ("" if count == 5 else " · about 10 minutes, Android"))
         if count == 5:

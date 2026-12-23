@@ -552,7 +552,7 @@ def test_the_key_field_is_masked_and_hidden_until_replace_key(make):
 
 
 def test_no_inbox_means_credential_manager_is_not_asked(make, monkeypatch, canary):
-    # Review finding 23 (outside the fix): with no phone inbox, opening Settings never asks Credential Manager about a key.
+    # With no phone inbox, opening Settings never asks Credential Manager about a key.
     credential.save(canary)  # (the test's own target) a key is there, so only "not asked" explains the no-key words
     asked = []
     real_exists = credential.exists
@@ -908,8 +908,8 @@ def test_the_backup_probe_runs_in_the_transcripts_repo(make, qtbot, github, tmp_
 
 
 def test_the_backup_test_uses_the_folder_the_worker_uses_not_the_one_just_saved(make, qtbot, github, tmp_path):
-    """Review finding R2-4: after a Save of another folder the worker still files into the old one until the next start,
-    so Test probes there (the folder the app is working in), and reports about that repository."""
+    """After a Save of another folder the worker still files into the old one until the next start, so Test probes there
+    (the folder the app is working in), and reports about that repository."""
     active, saved = tmp_path / "active", tmp_path / "saved-for-next-start"
     active.mkdir()
     saved.mkdir()
@@ -968,8 +968,8 @@ def test_save_tells_the_worker_what_it_wrote(make, home, bg):
     screen.wordAdd.click()
     screen.themeChoice.setCurrentText("Light")
     screen.saveButton.click()
-    # the words and the theme at once; a GitHub address once it has been connected as the library's origin (Task 21f), which
-    # is a job on the background thread
+    # the words and the theme at once; a GitHub address once it has been connected as the library's origin, which is a job
+    # on the background thread
     assert told[0] == {"TRANSCRIPTS_REMOTE": "", "THEME": "Light",
                        "WORD_LIST": "Obsidian."}  # the old address goes at once
     assert bg.submit(lambda: None).wait(10)
@@ -986,10 +986,10 @@ def test_a_cleared_backup_address_is_told_as_an_empty_address(make):
 
 
 def test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the_saved_one(make, home, tmp_path, bg):
-    """Review finding 11 (Task 16c): while the saved folder and the folder the running worker files into are not the same
-    (a folder saved for the next start, or changed in this very Save), the address belongs to the saved folder's library.
-    Telling it to the worker would send the active library's history to a destination approved for another. The address is
-    still written for the next start; the words are still told; a control with one folder shows the address is told then."""
+    """While the saved folder and the folder the running worker files into are not the same (a folder saved for the next
+    start, or changed in this very Save), the address belongs to the saved folder's library. Telling it to the worker would
+    send the active library's history to a destination chosen for another. The address is still written for the next start;
+    the words are still told; a control with one folder shows the address is told then."""
     active, saved, other = tmp_path / "active", tmp_path / "saved-for-next-start", tmp_path / "other"
     for folder in (active, saved, other):
         folder.mkdir()
@@ -1027,7 +1027,7 @@ def test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the
 
 
 def test_the_saved_folder_is_worked_out_the_way_the_settings_loader_does_it(make, home, tmp_path, monkeypatch, bg):
-    """Review L1: a relative TRANSCRIPTS_PATH is read from the working folder (the loader's own rule), so the same folder
+    """A relative TRANSCRIPTS_PATH is read from the working folder (the loader's own rule), so the same folder
     typed relative is the worker's folder and the address is told; a %VARIABLE% is not expanded by the loader, so it is a
     folder of its own under the working folder, never the worker's, and the address is held back. (An expanding rule here
     would see the two as one and send one library's history to an address chosen for another.)"""
@@ -1127,8 +1127,8 @@ def test_programs_found_are_listed_after_a_check_on_the_background_thread(make, 
 
 
 def test_a_long_program_path_stays_on_one_line_with_the_whole_path_in_its_tip(make, qtbot):
-    # A path with no spaces cannot wrap: it ran past the panel's edge and was cut mid-letter (Task 12, against the
-    # approved Settings drawing, which ends a long path with "...").
+    # A path with no spaces cannot wrap: it ran past the panel's edge and was cut mid-letter (the design's drawing
+    # ends a long path with "...").
     long_path = ("C:\\Users\\MU-person\\AppData\\Local\\Microsoft\\WinGet\\Packages\\"
                  "Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-8.0-full_build\\bin\\ffmpeg.EXE")
     table = dict(PROGRAMS_OK, ffmpeg=long_path)
@@ -1440,8 +1440,8 @@ def test_the_help_notice_buttons_still_open_the_settings_file(window_for):
 
 
 def test_the_settings_file_opens_in_notepad_by_its_full_path(tmp_path, monkeypatch):
-    """The notes opener refuses settings.env (seen in the Task 19 live check: the button never worked), so the file goes to
-    Windows' own Notepad, named by its full path, and nothing else is opened that way."""
+    """The notes opener refuses settings.env (through it, the button never worked), so the file goes to Windows' own
+    Notepad, named by its full path, and nothing else is opened that way."""
     from conftest import REAL_OPEN_SETTINGS_FILE
 
     from transcript_shelf import opener, proc
@@ -1474,7 +1474,7 @@ def test_a_settings_file_that_cannot_be_opened_says_so(window_for):
     assert window.replyLine.text() == "› The settings file could not be opened."
 
 
-# ---- Task 22, half 1: folder mode in Settings -------------------------------------------------------------------------
+# ---- folder mode in Settings ------------------------------------------------------------------------------------------
 
 def test_folder_mode_backup_controls_hidden(make, qtbot, home):
     from transcript_shelf.settings import file_stamp
@@ -1535,7 +1535,7 @@ def test_explicit_path_kept_through_settings_save(make, home, tmp_path):
     assert f"TRANSCRIPTS_PATH={default}" in read_file(home)  # written down: no later change of the default moves it
 
 
-# ---- Task 22, half 1: the inbox guard is the window's, shared by every Settings screen (disposition R1-1) ------------
+# ---- the inbox guard is the window's, shared by every Settings screen ------------------------------------------------
 
 def test_a_key_check_still_out_when_settings_closes_never_stores_a_key(make, qtbot, github, canary):
     credential.save(canary)
@@ -1617,7 +1617,7 @@ def test_a_reopened_screen_reads_the_key_status_afresh(make, qtbot, github, cana
 
 
 def test_editing_the_inbox_never_waits_for_a_credential_write(make, qtbot, github, canary, monkeypatch):
-    """The window thread's edit handler must not wait on a lock held while Credential Manager is slow (finding 5)."""
+    """The window thread's edit handler must not wait on a lock held while Credential Manager is slow."""
     release = threading.Event()
     entered = threading.Event()
     real = credential.save
@@ -1640,7 +1640,7 @@ def test_editing_the_inbox_never_waits_for_a_credential_write(make, qtbot, githu
     assert waited < 1.0
 
 
-# ---- Task 22, half 2: the speech engine's device ---------------------------------------------------------------------------
+# ---- the speech engine's device --------------------------------------------------------------------------------------------
 
 class WritingSwitch(FakeSwitch):
     """The fake switch that, as the real one does at its step 3, writes ENGINE_DEVICE into the settings file."""
@@ -1753,8 +1753,8 @@ def test_switching_to_the_device_it_has_changes_nothing(make, switching, home):
 
 
 def test_the_mismatch_notices_repair_is_a_switch_not_a_no_op(make, qtbot, switching, home):
-    """Finding 15: the settings say the graphics card, the engine on disk is the processor's (the start check blocks with the
-    mismatch notice, which says to switch in Settings). Choosing the graphics card must start the switch."""
+    """The settings say the graphics card, the engine on disk is the processor's (the start check blocks with the mismatch
+    notice, which says to switch in Settings). Choosing the graphics card must start the switch."""
     from test_engine_setup import make_engine_for
 
     from transcript_shelf.engine_setup import engine_problem
@@ -1873,7 +1873,7 @@ def test_the_device_row_texts_are_the_tools_own_words(make, switching):
         assert words in texts
 
 
-# ---- Task 21f (live check L4): a saved backup address becomes the library's origin --------------------------------------
+# ---- a saved backup address becomes the library's origin ----------------------------------------------------------------
 
 OTHER = "https://github.com/someone/other.invalid.git"
 CLEAR = {"TRANSCRIPTS_REMOTE": ""}  # what Save tells the worker at once when the address changes: the old one is taken away
@@ -2126,7 +2126,7 @@ def test_a_newer_address_is_the_one_connected_when_two_saves_overlap(make, bg, g
     assert push_addresses(converted) == [OTHER] and told.published == [{"TRANSCRIPTS_REMOTE": OTHER}]
 
 
-# ---- Task 21f, review round: the same change, held to what the review found ------------------------------------------------
+# ---- connecting the address: the marker, a folder or mode changed meanwhile, a newer Save, a retry -------------------------
 
 def test_a_marker_that_was_never_committed_is_not_a_library(make, bg, github, tmp_path, git_env):
     copied = library_at(tmp_path / "copied", commit_marker=False)  # a repository with a copied marker file, never committed

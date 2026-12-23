@@ -605,7 +605,7 @@ def test_probe_duration(tools, tmp_path, monkeypatch):
 
 
 def test_a_probe_that_hangs_is_stopped_and_gives_no_length(tools, tmp_path, monkeypatch):
-    assert download_module._PROBE_SECONDS == 30  # the agreed limit
+    assert download_module._PROBE_SECONDS == 30  # the real limit, before the test shortens it
     monkeypatch.setattr(download_module, "_PROBE_SECONDS", 1)
     monkeypatch.setenv("FAKE_FFPROBE_SLEEP", "30")
     started = time.monotonic()
@@ -618,12 +618,12 @@ def test_probe_duration_with_a_missing_program(tmp_path):
     assert probe_duration(gone, tmp_path / "a.mp3") is None
 
 
-# --- Task 6a: the downloaded sound must be about as long as the video ----------------------------
+# --- the downloaded sound must be about as long as the video -------------------------------------
 
 # (video seconds, sound seconds, does the check refuse it): the allowed gap is max(5 s, 15 % of the video), and a
 # gap exactly that big is still allowed.
 LENGTH_CASES = [
-    (68, 120, True),     # Ariel's TikTok: a 2 minute song for a 68 s video
+    (68, 120, True),     # a real TikTok: a 2 minute song for a 68 s video
     (68, 68, False), (68, 72, False), (68, 64, False),
     (20, 25, False), (20, 26, True), (20, 15, False), (20, 14, True),   # short video: the 5 s floor decides
     (33, 38, False), (33, 39, True),                                    # 15 % is 4.95 s, so the floor is still 5
@@ -676,7 +676,7 @@ def test_a_sound_of_the_wrong_length_fails_the_download_step_with_the_agreed_wor
     assert check_length(68, 72) is None
 
 
-# --- Task 4: clearer failures and the one retry --------------------------------------------------
+# --- clearer failures and the one retry ----------------------------------------------------------
 # The sample texts below are yt-dlp 2026.10.26's own wording (its source files are named beside each phrase
 # table in download.py); the five-hundreds one is the shape a real "Unable to download webpage" error has.
 
@@ -760,7 +760,7 @@ def test_download_reason_login(stderr):
     # a page that came back but would not parse is the site's doing, not the network's (no colon after the note)
     "ERROR: [TikTok] 7696244076152229151: Unable to download API page (caused by JSONDecodeError('Expecting "
     "value: line 1 column 1 (char 0)'))" + BUG_REPORT,
-    # the review's case: a video id that holds a reason's word is not text yt-dlp said
+    # a video id that holds a reason's word is not text yt-dlp said
     "ERROR: [youtube] abcloginxyz: Unable to extract player response" + BUG_REPORT,
     "ERROR: [youtube] abcloginxyz: Unable to extract player response",
 ])

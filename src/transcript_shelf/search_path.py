@@ -1,4 +1,4 @@
-"""The saved search path, seen without a restart (Task 16b).
+"""The saved search path, seen without a restart.
 
 A running program keeps the ``PATH`` it started with. A program installed after the tool opened (winget puts FFmpeg, Git or Deno
 in a place it adds to the saved ``Path`` in the registry) is therefore not found until the tool is opened again. ``refresh``

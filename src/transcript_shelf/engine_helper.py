@@ -512,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _self_check(device: str) -> int:
-    """Task 3's contract: 0 when the engine imports, the model loads on the device the tool named and one block of zeros
+    """The exit code: 0 when the engine imports, the model loads on the device the tool named and one block of zeros
     (30 s of silence through the model's own feature extractor) encodes; 30 for any failure on the way."""
     try:
         import numpy

@@ -1,4 +1,4 @@
-"""Task 9: the tray, the notifications, the close question and carrying on.
+"""The tray, the notifications, the close question and carrying on.
 
 The pure parts (the tray's state and status line, when a notification is due and its words) are tested without Qt;
 the window's close question and its tray are tested offscreen with the tray's pop-up and the question's box replaced
@@ -495,7 +495,7 @@ def settings_closing_to(tmp_path, close_to: str) -> Settings:
 
 class Rig:
     """A window with a tray attached, the close question and the pop-up replaced by recorders. ``close_to`` is the
-    setting in force: "quit" (the Task 9 behaviour most tests here are of: an idle close quits, a busy one asks),
+    setting in force: "quit" (the behaviour most tests here are of: an idle close quits, a busy one asks),
     "tray" (closing keeps the app running in the tray), or None (no settings could be read)."""
 
     def __init__(self, qtbot, tmp_path, line, blocked=False, close_to: str | None = "quit"):
@@ -1412,7 +1412,7 @@ def test_no_readable_settings_means_the_tray_default(qtbot, tmp_path):
     assert_kept_running(rig)
 
 
-def test_the_quit_setting_keeps_the_task_9_behaviour(qtbot, tmp_path):
+def test_with_close_set_to_quit_closing_quits_without_a_popup(qtbot, tmp_path):
     rig = Rig(qtbot, tmp_path, MemoryLine(), close_to="quit")
     rig.window.close()
     assert rig.quits == [1] and rig.popups == []
@@ -1449,8 +1449,8 @@ def test_the_app_ending_with_the_window_in_the_tray_is_a_clean_close(qtbot, tmp_
 
 @pytest.mark.parametrize("busy", [False, True])
 def test_a_close_while_windows_ends_the_session_quits_cleanly_without_hiding_or_asking(tray_rig, monkeypatch, busy):
-    """Review finding F1: Qt closes each visible window when Windows shuts down or signs out, and a window that ignores
-    its close cancels it; so then the window quits (the running link put back, the close marked clean)."""
+    """Qt closes each visible window when Windows shuts down or signs out, and a window that ignores its close cancels
+    it; so then the window quits (the running link put back, the close marked clean)."""
     if busy:
         run_one(tray_rig.line)
     monkeypatch.setattr(QApplication, "isSavingSession", lambda self: True)

@@ -1,12 +1,12 @@
-"""The title of a Facebook or Instagram post (Task 21f, live check finding L1).
+"""The title of a Facebook or Instagram post.
 
 Facebook gives the whole caption as the title, the view and reaction counts in front and the uploader behind; Instagram
 gives ``Video by <account>`` for every reel. The first line of yt-dlp's ``description`` is the better title when it has
 words in it. Other platforms keep the title yt-dlp gave.
 
-The samples have the shapes of six real posts from the live check (2026-12-02): the extractor fields, the count formats,
+The samples have the shapes of six real posts read on 2026-12-02: the extractor fields, the count formats,
 the line breaks, the mentions and hashtags, the emoji and the cuts wanted. Their words, names and accounts are made up
-(``MU-``), so no real post or person is named here; the real samples stay in the live-check record.
+(``MU-``), so no real post or person is named here.
 """
 
 import json
@@ -146,7 +146,7 @@ def test_the_uploader_is_taken_off_the_end_only_when_it_is_the_whole_last_part()
 
 
 def test_only_the_uploader_field_is_compared_not_the_channel_the_creator_falls_back_to():
-    """Review finding 10: ``VideoInfo.creator`` falls back to ``channel`` then ``creator``; the cut compares the uploader
+    """``VideoInfo.creator`` falls back to ``channel`` then ``creator``; the cut compares the uploader
     field itself, so a title that ends in the channel's name keeps it when the post has no uploader."""
     only_channel = parse_metadata(line("Facebook", "1K views | Words here | MU-Channel", None, None, "MU-Channel"))
     assert only_channel.title == "Words here | MU-Channel" and only_channel.creator == "MU-Channel"

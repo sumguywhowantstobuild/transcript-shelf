@@ -62,7 +62,7 @@ def read_ico(data: bytes) -> dict[int, QImage]:
 
 
 def drawn_tray(size: int, shade: str) -> QImage:
-    """The approved tray drawing ``tray-<size>-<shade>.svg``, painted rect by rect on whole pixels."""
+    """The tray drawing ``tray-<size>-<shade>.svg``, painted rect by rect on whole pixels."""
     image = QImage(size, size, QImage.Format.Format_ARGB32)
     image.fill(Qt.GlobalColor.transparent)
     ns = {"svg": "http://www.w3.org/2000/svg"}
@@ -147,7 +147,7 @@ def test_the_window_icon_is_the_tile_at_every_size(qapp):
 @pytest.mark.parametrize("size", [16, 20, 24])
 @pytest.mark.parametrize("light_taskbar", [False, True])
 def test_the_tray_mark_follows_the_taskbar_theme(size, light_taskbar, qapp):
-    """Idle, the tray is the approved drawing for that size and that taskbar's shade, pixel for pixel."""
+    """Idle, the tray is the drawing for that size and that taskbar's shade, pixel for pixel."""
     shade = "light" if light_taskbar else "dark"
     image = tray.icon_pixmap("idle", size, light_taskbar).toImage()
     assert not same(image, drawn_tray(size, shade))

@@ -1,5 +1,5 @@
-"""The focus ring shows on a button only when focus came from the keyboard (Ariel's re-check, 2026-12-02: the amber outline on
-a clicked setup row, and on the row focused when the window opens, read as a stray highlight). Like a browser's
+"""The focus ring shows on a button only when focus came from the keyboard (the amber outline on a clicked setup row,
+and on the row focused when the window opens, reads as a stray highlight). Like a browser's
 ``:focus-visible``: Tab, Backtab and shortcuts show it; a click never does; focus moved by the program shows it only when the
 last thing the person did was a key press. Text fields keep their focus border on a click (it marks where typing goes)."""
 

@@ -1,4 +1,4 @@
-"""Proves the window toolkit installs and runs headless, so CI can test the window (Task 6) without a screen."""
+"""Proves the window toolkit installs and runs headless, so CI can test the window without a screen."""
 
 import os
 
@@ -11,7 +11,7 @@ def test_qt_runs_offscreen(qtbot):
     assert QApplication.instance().platformName() == "offscreen"
     label = QLabel()
     qtbot.addWidget(label)
-    label.setTextFormat(Qt.TextFormat.PlainText)  # outside text is always plain (the plan's rule)
+    label.setTextFormat(Qt.TextFormat.PlainText)  # outside text is always plain
     label.setText("<b>not bold</b>")
     label.show()
     assert label.isVisible()

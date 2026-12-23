@@ -7,8 +7,7 @@ the tray icon shows, ``Watcher`` turns what the line does between two looks into
 (the box asked when the tray's Quit, or a close with the Quit setting, comes while links run or wait). ``window.py`` owns
 what closing, hiding and quitting do; this module imports nothing from it.
 
-The words are the approved canvases' (``Notify`` and ``Carry``); the places they differ from the frozen connection are
-named in the builder's report.
+The words are the design drawings' (``Notify`` and ``Carry``).
 """
 
 import ctypes

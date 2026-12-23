@@ -169,8 +169,8 @@ def installs_without_the_binary_only_flag(docs: dict[str, str]) -> list[str]:
 
 
 def test_every_pinned_install_the_guides_give_is_hashed_and_binary_only():
-    """The Global Constraints: every pinned file is installed with ``--require-hashes --only-binary=:all:`` (a source build
-    would run a package's own code on the person's machine). Reviewer 2's finding 5: TESTING.md's command had dropped it."""
+    """Every pinned file is installed with ``--require-hashes --only-binary=:all:`` (a source build would run a package's
+    own code on the person's machine), TESTING.md's command included."""
     docs = read_docs()
     assert len(hashed_installs(docs)) >= 3 and {name for name, _ in hashed_installs(docs)} >= {"README.md", "SETUP.md", "TESTING.md"}
     assert installs_without_the_binary_only_flag(docs) == []
@@ -188,7 +188,7 @@ def test_a_pinned_install_without_the_flag_is_caught():
 
 
 def test_the_guides_say_the_installer_also_refuses_while_a_run_is_working():
-    """End-of-plan review, F2: a running ``tshelf run`` holds the app's mutex like the window, so the installer refuses
+    """A running ``tshelf run`` holds the app's mutex like the window, so the installer refuses
     underneath it too. SETUP.md and UPKEEP.md each say so where they say the installer refuses, and say a quick ``add``
     does not hold it."""
     for name in ("SETUP.md", "UPKEEP.md"):
@@ -200,7 +200,7 @@ def test_the_guides_say_the_installer_also_refuses_while_a_run_is_working():
 
 
 def test_setup_describes_the_kept_captions_as_the_code_does():
-    """Review finding F4 (worker.py's ``_keep_captions``): the short lines are made when the note is filed; when they fail their
+    """As worker.py's ``_keep_captions`` does it: the short lines are made when the note is filed; when they fail their
     check, the engine's long captions (about 30 seconds each) are kept instead, saved under their own label. The guide must
     not say the button makes the short lines from the captions."""
     text = " ".join((ROOT / "docs" / "SETUP.md").read_text(encoding="utf-8").split())
@@ -215,7 +215,7 @@ def test_every_relative_link_and_anchor_between_the_docs_resolves():
     assert broken_links_in({path: path.read_text(encoding="utf-8") for path in DOCS}, minimum=11) == {}
 
 
-# ---- the guides a stranger reads from the download page (plan 3 Task 6) --------------------------------------------------
+# ---- the guides a stranger reads from the download page ------------------------------------------------------------------
 
 GUIDES = [ROOT / "README.md", ROOT / "docs" / "SETUP.md", ROOT / "docs" / "PHONE.md", ROOT / "docs" / "UPKEEP.md"]
 PAGE = "https://transcript-shelf.arielmaningas.com/"
@@ -301,7 +301,7 @@ def test_guides_make_no_absolute_privacy_promise_and_the_first_two_carry_the_bac
 
 
 def test_the_setup_guide_tells_the_two_windows_blocks_apart_and_allows_only_this_file():
-    """Ariel, 2026-12-05: say how to let this one app through Windows Security without its warning. Only per-file ways are
+    """The guide says how to let this one app through Windows Security without its warning. Only per-file ways are
     given (Run anyway, Unblock in the file's Properties, Allow on device in Protection history, each after the fingerprint
     matches); the guide never tells a reader to switch SmartScreen off or to add an exclusion, and says Smart App Control
     has no per-app allow."""
@@ -700,11 +700,11 @@ def test_the_guides_say_nothing_that_was_only_true_while_0_2_0_was_the_only_rele
 
 
 def test_the_0_3_0_entry_says_what_the_code_does_about_obsidian_copy_folder_and_the_backup_check():
-    """Three lines of the 0.3.0 entry were wrong or missing when the review read them against the code: the Filed today header had
-    Open in Obsidian already (what is new on the board is the row's Open note, and in Read the button), Read's Copy folder was not
-    listed. The backup check's promise says "a few minutes", not the code's two: the two minutes run from the end of the check (after
-    GitHub's answer and up to a minute of ls-remote) to the gate's read, and the push can follow the read by up to a minute more, so
-    the review of 2026-12-09 measured about four at worst (SECURITY and UPKEEP say the same)."""
+    """Three lines of the 0.3.0 entry are held to the code: the Filed today header had Open in Obsidian already (what is new
+    on the board is the row's Open note, and in Read the button), Read's Copy folder is listed, and the backup check's promise
+    says "a few minutes", not the code's two: the two minutes run from the end of the check (after GitHub's answer and up to a
+    minute of ls-remote) to the gate's read, and the push can follow the read by up to a minute more: about four at worst,
+    measured on 2026-12-09 (SECURITY and UPKEEP say the same)."""
     from transcript_shelf import commit
 
     assert commit.PRIVATE_ANSWER_SECONDS == 120  # if this grows, "a few minutes" below needs looking at again

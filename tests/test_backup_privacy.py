@@ -359,8 +359,8 @@ def commit_file(repo, name):
 
 
 def test_the_private_answer_allows_one_push_and_the_next_push_asks_github_again(settings, repo, bare):
-    """Was ``..._is_not_re_asked_for_each_push_in_one_run``: the answer used to stand for the whole session, so one check
-    served every push (a backup made public meanwhile kept receiving them). Now a push uses the answer up: one check per push."""
+    """A push uses the answer up: one check per push. An answer that stood for the whole session would let one check serve
+    every push, and a backup made public meanwhile would keep receiving them."""
     github = FakeGitHub({("GET", REPO_PATH): MISSING})
     gate = gate_for(github)
     spy = pushing_git(repo, bare)
@@ -414,7 +414,7 @@ def test_asking_and_not_pushing_does_not_use_the_private_answer_up(settings, rep
 
 
 def test_a_private_answer_kept_by_an_idle_ask_is_not_used_for_a_push_after_two_minutes(settings, repo, bare):
-    """The review's scenario: the app starts in sync, an idle ask stores "private", the repository is made public later, and a
+    """The app starts in sync, an idle ask stores "private", the repository is made public later, and a
     note is filed. The stored answer is too old by then, so the push asks again and is refused."""
     github = FakeGitHub({("GET", REPO_PATH): MISSING})
     clock = Clock()
@@ -765,7 +765,7 @@ def test_ls_remote_failure_text_is_never_shown(settings, repo, bare):
     assert "SECRET-TOKEN-TEXT" not in result.message and result.state == "pending"
 
 
-# ---- Task 22 fix round, finding 9: a verdict is only as old as the address it was asked about ---------------------------
+# ---- a verdict is only as old as the address it was asked about ---------------------------------------------------------
 
 def test_starting_a_check_for_another_address_drops_the_first_ones_cached_answer():
     import threading

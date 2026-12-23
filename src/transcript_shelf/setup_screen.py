@@ -1,5 +1,4 @@
-"""First setup: the screen that takes the board's place on the first open and from Settings (Task 16 the screens; Task 16c made it
-one calm list).
+"""First setup: the screen that takes the board's place on the first open and from Settings.
 
 ``SetupScreen`` is one list in two groups, one step open at a time: the needed steps first (Speech engine, Transcripts folder,
 Programs), then Try one link, Phone inbox and Shortcut under "WHEN YOU WANT THEM". A row is a head (the step's tick, its name and
@@ -8,7 +7,7 @@ chosen inside the Transcripts folder step; it is saved at once and every step ch
 kept when the window closes: Programs, Engine and Folder by their checks (so a step that breaks later shows again), the others by
 marks on the line. Reopened from Settings once setup is done, the mode is text only and the screen saves nothing of it.
 
-What each step does is the logic half's (``setup_steps``, given as ``steps``; its default is imported inside the default, so
+What each step does is in the setup logic (``setup_steps``, given as ``steps``; its default is imported inside the default, so
 this module does not import it): the screen only asks, shows the answer in plain words and keeps no state of its own beyond what
 is on screen. Threads: only the Qt main thread touches a widget. The engine setup runs on its own thread (``steps.start_engine``)
 and the screen reads its ``EngineRun`` on its own timer; every other outside call (the step checks, nvidia-smi, git, PowerShell,
@@ -79,7 +78,7 @@ _NOT_CHECKED = "Could not check just now. Try again."
 _NO_SETTINGS = "The settings file could not be read. Fix the problem in the notice first."
 _UNEXPECTED = "That could not be done because of an unexpected problem. Try again."
 FOLDER_PREPARING = "Preparing the folder…"
-FOLDER_WAITING = "Waiting for the yt-dlp download to finish, then preparing the folder…"  # plan 4 design D11
+FOLDER_WAITING = "Waiting for the yt-dlp download to finish, then preparing the folder…"
 _LINK_START = re.compile(r"https?://", re.IGNORECASE | re.ASCII)
 _ENGINE_STAGES = {"python": "Unpacking", "packages": "Installing", "libs": "Unpacking", "model": "Installing",
                   "self-check": "Checking with a test clip", "swap": "Installing", "done": "Checking with a test clip"}
@@ -525,7 +524,7 @@ class SetupScreen(QWidget):
         self._setting_device = False
         # the folder step
         self._folder_busy = False
-        self._folder_waiting = False  # its job is queued behind the yt-dlp download (design D11)
+        self._folder_waiting = False  # its job is queued behind the yt-dlp download
         self._folder_started = threading.Event()
         self._folder_refused = False  # the last folder job did not pass: the field shows a folder that is not in use
         self._folder_submitted: str | None = None  # the folder (as ``folder_key``) the last job was asked to prepare
@@ -1194,7 +1193,7 @@ class SetupScreen(QWidget):
         elif found is not None and self._mode_unverified:
             # The file is readable again after it could not be read (repaired while setup was open): the choice shows the file's
             # mode before this look counts, unless a test link has locked the mode. A readable file that is edited by hand is not
-            # followed (parked: the screen is not told of it).
+            # followed (a known gap: the screen is not told of it).
             self._mode_unverified = False
             if not self._mode_locked():
                 self._mode_value = found.settings.keep_as
@@ -1301,7 +1300,7 @@ class SetupScreen(QWidget):
 
     def _open_row(self, row_key: str) -> None:
         # Rows open and fold at once, whatever Windows' animation setting: a row growing by hundreds of pixels moved in uneven
-        # steps on a 165 Hz screen, since Qt steps a widget animation on its own clock (Ariel's re-check, 2026-12-02).
+        # steps on a 165 Hz screen, since Qt steps a widget animation on its own clock.
         self._rows[row_key].body.show()
         self._ensure_pending = True
         self._ensure_timer.start(0)
@@ -1849,8 +1848,8 @@ class SetupScreen(QWidget):
         if self.focusWidget() is self.folderUse:
             self._leave_focus("folder")  # (a button that goes off gives its focus away: it stays in this step)
         self.folderUse.setEnabled(False)
-        # Design D11: background jobs run one at a time, so behind a running yt-dlp download this job waits; the step says
-        # so until the job itself starts (``started`` is set on the job's thread and read here on the timer).
+        # Background jobs run one at a time, so behind a running yt-dlp download this job waits; the step says so until
+        # the job itself starts (``started`` is set on the job's thread and read here on the timer).
         started = threading.Event()
         self._folder_started = started
         self._folder_waiting = "ytdlp" in self._pending
@@ -2206,7 +2205,7 @@ class SetupScreen(QWidget):
 
 @dataclasses.dataclass(frozen=True)
 class _Plain:
-    """A result made here when a job itself broke (the step's own results come from the logic half)."""
+    """A result made here when a job itself broke (the step's own results come from ``setup_steps``)."""
 
     ok: bool
     message: str

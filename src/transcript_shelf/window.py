@@ -914,7 +914,7 @@ class MainWindow(QMainWindow):
         self._reply_again_file: str | None = None  # a refused dropped file: File it anyway adds the file again
         self._reply_copy: str | None = None  # the text the reply's Copy folder button puts on the clipboard
         # Bringing a deleted note back: the note's name (the line that says it was deleted) or the video (a link pasted again) the
-        # reply's button acts on, and whether the reply is kept against the worker's later plain replies (design D4).
+        # reply's button acts on, and whether the reply is kept against the worker's later plain replies.
         self._reply_restore_rel: str | None = None
         self._reply_restore_video: tuple[str, str] | None = None
         self._reply_kept = False
@@ -1040,7 +1040,7 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout(self.replyRow)
         row.setContentsMargins(16, 5, 16, 5)
         row.setSpacing(10)
-        # A long reply runs onto a second line; it is never cut with "…" while there is room to show it (plan 4 design).
+        # A long reply runs onto a second line; it is never cut with "…" while there is room to show it.
         self.replyLine = _WrappedLabel("replyLine", theme.mono(12))
         self.replyLine.setProperty("kind", "plain")
         # The line's buttons: Open note, or File it anyway on a deleted video's refusal (``show_reply``), and Read beside Open
@@ -2029,8 +2029,8 @@ class MainWindow(QMainWindow):
         if path is None:
             self.show_reply(Reply("bad", NOT_IN_FOLDER))
             return
-        # Plan 4 design D2: in Obsidian when Obsidian knows the folder (as a vault or inside one); in every other case
-        # (no Obsidian, an unreadable list, a list without it) in Windows' own app for .md files, exactly as before.
+        # In Obsidian when Obsidian knows the folder (as a vault or inside one); in every other case (no Obsidian, an
+        # unreadable list, a list without it) in Windows' own app for .md files, exactly as before.
         self._open(progress.note_target(path, progress.obsidian_knows(self._repo)), "That note could not be opened.")
 
     def _open_obsidian(self) -> None:
@@ -2255,7 +2255,7 @@ class MainWindow(QMainWindow):
         replies = self._box.take_replies()
         if replies:  # the last one, but a refusal with its File it anyway is not lost to plain replies after it
             chosen = next((r for r in reversed(replies) if r.again is not None), replies[-1])
-            if not (self._reply_kept and chosen.again is None):  # the line that says a note was deleted is kept (D4)
+            if not (self._reply_kept and chosen.again is None):  # the line that says a note was deleted is kept
                 self.show_reply(chosen)
         self._poll_jobs()
         self._poll_switch()
@@ -2518,7 +2518,7 @@ class MainWindow(QMainWindow):
             new = {tag for n in notes for tag in n.tags} - known
             if new:
                 self._tags = sorted(known | new)
-        # ``filing_id`` and ``captions`` are the row's own names for the subtitles kept (Task 24, the caption store's half).
+        # ``filing_id`` and ``captions`` are the row's own names for the subtitles kept (``captions_store``).
         shown = [(n.rel, n.title, progress.site_name(n.platform), tuple(n.tags), progress.age_text(now - n.filed_at),
                   n.folder, getattr(n, "filing_id", None), getattr(n, "captions", None)) for n in notes]
         box = self._filed
@@ -2576,7 +2576,7 @@ class MainWindow(QMainWindow):
             layout.addWidget(each, 0, Qt.AlignmentFlag.AlignVCenter)
         return row
 
-    # ---- the tray, the close question and quitting (Task 9) --------------------------------------------------
+    # ---- the tray, the close question and quitting -----------------------------------------------------------
     # The defaults are class attributes, so a window made without ``attach_tray`` (and the first ``_poll`` of the
     # constructor, which runs before it) closes and quits the way it always did.
 

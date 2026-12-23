@@ -1,7 +1,7 @@
-"""Task 19, half B: the bundle and the installer. What can be checked without building: one version number for the
-package, the Windows version resource and the installer; the named mutex Inno's ``AppMutex`` looks for; the bundle's
-folder layout found through ``resources.path``; and the shape of ``installer.iss``, ``build.ps1`` and the spec. The real
-build (PyInstaller, then ISCC) is ``packaging/build.ps1`` and the CI job; the live check runs the installer."""
+"""The bundle and the installer. What can be checked without building: one version number for the package, the Windows
+version resource and the installer; the named mutex Inno's ``AppMutex`` looks for; the bundle's folder layout found
+through ``resources.path``; and the shape of ``installer.iss``, ``build.ps1`` and the spec. The real build (PyInstaller,
+then ISCC) is ``packaging/build.ps1`` and the CI job, which then runs the installer."""
 
 import ast
 import ctypes
@@ -208,8 +208,8 @@ def test_a_mutex_that_cannot_be_created_never_stops_the_app(monkeypatch):
 
 
 def test_the_one_mutex_name_and_its_functions_live_in_a_module_without_qt(tmp_path):
-    """End-of-plan review, F2: the command holds the app's mutex too, and the command loads no Qt, so the name and the
-    functions that make and close it are in ``mutex.py`` (``app.py`` and ``cli.py`` both use them)."""
+    """The command holds the app's mutex too, and the command loads no Qt, so the name and the functions that make and
+    close it are in ``mutex.py`` (``app.py`` and ``cli.py`` both use them)."""
     app_source = (PACKAGE / "app.py").read_text(encoding="utf-8")
     assert not re.search(r"(?m)^APP_MUTEX\s*=", app_source) and "def create_mutex" not in app_source
     code = ("import sys\n"
@@ -312,7 +312,7 @@ def test_the_installer_is_per_user_with_a_stable_id_and_the_planned_folder():
     setup = directives("Setup")
     assert setup["PrivilegesRequired"] == "lowest"
     assert setup["DefaultDirName"] == r"{localappdata}\Programs\Transcript Shelf"
-    # The id every released installer has carried (new with the rename, Task 0c): a different one (even a valid GUID) would
+    # The id every released installer has carried (new with the app's rename): a different one (even a valid GUID) would
     # install beside the old one instead of upgrading it, with two uninstall entries pointing at the same files.
     assert setup["AppId"] == "{{77071219-F937-4B32-8466-11D08C3726E5}"
     assert setup["AppName"] == "Transcript Shelf"
@@ -352,9 +352,9 @@ def test_an_upgrade_clears_only_the_old_library_and_licence_folders_before_copyi
 
 
 def test_the_uninstall_runs_the_cleanup_first_as_the_frozen_connection_says():
-    """End-of-plan review (2026-12-02): the clean-up runs from the windowed program, started in view. A hidden start would
-    hide its Retry/Cancel and "Kept:" boxes (Windows applies the start flag to the first window a program shows), and the
-    uninstaller would wait for a box nobody can see. The one flag is the wait: no ``runhidden``, no ``runminimized``."""
+    """The clean-up runs from the windowed program, started in view. A hidden start would hide its Retry/Cancel and
+    "Kept:" boxes (Windows applies the start flag to the first window a program shows), and the uninstaller would wait for
+    a box nobody can see. The one flag is the wait: no ``runhidden``, no ``runminimized``."""
     entries = section_entries("UninstallRun")
     assert len(entries) == 1
     (entry,) = entries
@@ -366,7 +366,7 @@ def test_the_uninstall_runs_the_cleanup_first_as_the_frozen_connection_says():
 
 
 def test_the_path_entry_is_added_once_and_only_that_entry_is_removed():
-    """The pascal code is only compiled by Inno, so this reads its shape; the live check (plan, Step 5) runs it."""
+    """The pascal code is only compiled by Inno, so this reads its shape; the CI job that installs the app runs it."""
     code = ISS.read_text(encoding="utf-8").partition("[Code]")[2]
     assert "[Code]" in ISS.read_text(encoding="utf-8")
     assert "HKCU" in code and "'Environment'" in code and "'Path'" in code
@@ -391,7 +391,7 @@ def test_the_look_is_one_marked_block_and_nothing_else_names_the_wizard_style():
         assert re.search(rf"(?m)^Disable{page}Page=", block), page
 
 
-# ---- the look: Ariel's pick, look C in light and dark (2026-11-27) ------------------------------------------------
+# ---- the look, in light and dark ----------------------------------------------------------------------------------
 
 @pytest.fixture(scope="module")
 def installer_art():
@@ -499,9 +499,8 @@ def test_the_windowed_programs_entry_hands_cleanup_to_the_uninstall_before_any_w
 
 
 def test_the_console_programs_entry_no_longer_cleans_up(tmp_path):
-    """Review finding F6: ``tshelf --cleanup`` typed in a terminal (the install folder is on the person's PATH) must
-    never delete the key, the settings, the line and the engine. The command refuses it in plain words, and never reaches
-    the clean-up."""
+    """``tshelf --cleanup`` typed in a terminal (the install folder is on the person's PATH) must never delete the key,
+    the settings, the line and the engine. The command refuses it in plain words, and never reaches the clean-up."""
     result = sealed_entry_run(tmp_path, PACKAGING / "cli_entry.py", "tshelf.exe", "--cleanup")
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "2 [] False False"

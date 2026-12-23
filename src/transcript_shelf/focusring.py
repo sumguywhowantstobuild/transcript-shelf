@@ -1,6 +1,6 @@
 """The focus ring for the keyboard only: a button shows its focus border when focus came from the keyboard, never after a
-click (Ariel's re-check, 2026-12-02: the amber outline on a clicked setup row, and on the row focused when the window
-opens, read as a stray highlight).
+click (the amber outline on a clicked setup row, or on the row focused when the window opens, reads as a stray
+highlight).
 
 It works like a browser's ``:focus-visible`` (W3C technique C45, which meets WCAG 2.4.7): Tab, Backtab and a shortcut show
 the ring; a click never does; focus moved by the program (a window opening, a finished step handing focus on) shows it
@@ -45,8 +45,8 @@ class _Watcher(QObject):
                 _mark(focused, True)
         elif kind == QEvent.Type.FocusIn and isinstance(watched, QPushButton):
             # Tab and Backtab count only after a key press: Qt also gives those reasons when it hands focus on by itself (a
-            # focused button that hides, as a folding step's does), which after a click is no keyboard (review F1). A real
-            # Tab press has set ``_keyboard`` before focus moves; a shortcut sends no key press here, so it always counts.
+            # focused button that hides, as a folding step's does), which after a click is no keyboard. A real Tab press
+            # has set ``_keyboard`` before focus moves; a shortcut sends no key press here, so it always counts.
             reason = event.reason()
             by_keyboard = reason == Qt.FocusReason.ShortcutFocusReason or (
                 reason != Qt.FocusReason.MouseFocusReason and self._keyboard)

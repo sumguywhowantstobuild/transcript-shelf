@@ -1,4 +1,4 @@
-"""Plan 3 Task 7: the pages (site/) and the build that fills them (scripts/site_build.py).
+"""The pages (site/) and the build that fills them (scripts/site_build.py).
 
 What strangers read before they run an unsigned file: a wrong link or fingerprint sends them something else, and the page
 promises to run nothing and load nothing from elsewhere. So the build takes the release's values from one verified download
@@ -54,7 +54,7 @@ INSTALLER = b"MU-installer bytes " + bytes(range(256)) * 400  # about 100 KB
 OTHER = b"MU-another build of the installer " + bytes(range(255, -1, -1)) * 400
 PAGES = {"index": "index.html", "download": "download/index.html", "guide": "guide/index.html", "not-found": "404.html"}
 
-# The Global Constraints' "The site" line, word for word.
+# The site's response headers, word for word.
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; base-uri 'none'; "
                                "form-action 'none'; frame-ancestors 'none'",
@@ -994,7 +994,7 @@ def test_the_build_writes_nothing_until_everything_passed_and_replaces_an_older_
     assert sorted(p.relative_to(w.out).as_posix() for p in w.out.rglob("*") if p.is_file()) == sorted(
         p.relative_to(w.site).as_posix() for p in w.site.rglob("*")
         if p.is_file() and p.name not in ("release.json", "package.json", "package-lock.json"))
-    # The deploy tool's two files (Task 8) sit in site/ beside release.json, are read by the upload job only, and are never published.
+    # The deploy tool's two files sit in site/ beside release.json, are read by the upload job only, and are never published.
     assert (w.site / "package.json").is_file() and (w.site / "package-lock.json").is_file()
     assert not (w.out / "package.json").exists() and not (w.out / "package-lock.json").exists()
     # The files are the source's, byte for byte, apart from the filled pages.
@@ -1153,7 +1153,7 @@ def test_site_headers_are_exact():
 DRAWN = {"index": DESIGN / "index.html", "download": DESIGN / "download" / "index.html", "guide": DESIGN / "guide" / "index.html",
          "not-found": DESIGN / "404.html"}
 
-# What each page says, from the approved design (docs/design/2026-12-05-download-page-design.md and its drawing), word for word.
+# What each page says, from the design (docs/design/2026-12-05-download-page-design.md and its drawing), word for word.
 SAID = {
     "index": [
         "From your phone or your laptop, into text notes.",
@@ -1220,8 +1220,8 @@ SAID = {
     ],
 }
 
-# The official-source line is not in the approved drawing (it has none; the build added it, and the wording goes to Ariel), so it is
-# pinned here word for word against the built page only, for each state.
+# The official-source line is not in the design's drawing, so it is pinned here word for word against the built page only, for each
+# state.
 OFFICIAL = {
     "soon": "This is the official download page. The first release isn't published yet; when it is, the installer will be on the "
             "project's GitHub releases page and nowhere else.",
@@ -1250,7 +1250,7 @@ def test_pages_say_what_the_design_says(state, soon_site, released_site):
     for key, lines in SAID.items():
         for line in lines:
             assert line in pages[key], (key, line)
-            assert line in drawn[key], f"{line!r} is not in the approved drawing of {key}"
+            assert line in drawn[key], f"{line!r} is not in the drawing of {key}"
             checked += 1
     assert checked == sum(len(v) for v in SAID.values()) and checked >= 60
     # Five stops, each said once; the table of places lists the twelve the design names.
@@ -2280,7 +2280,7 @@ def test_motion_stops_when_the_person_asks_for_less(browser, served):
 
 
 # =============================================================================================================================
-# The launch check's fixes (plan 4, Task 11 Step 1a: launch-check-2026-12-09.md): what a search engine and a slow phone see.
+# What a search engine and a slow phone see.
 # =============================================================================================================================
 
 PUBLIC_PAGES = {"index.html": f"{SITE_URL}/", "download/index.html": f"{SITE_URL}/download/", "guide/index.html": f"{SITE_URL}/guide/"}
@@ -2607,9 +2607,9 @@ def test_every_selector_in_the_stylesheet_matches_something_on_some_page(browser
 
 
 # =============================================================================================================================
-# The route lines at phone width (plan 4, Task 11 Step 3): one rail in one place, the phone's line joins it in one rounded
-# corner, each branch ends at its stop, and the hero's rail turns into the laptop (one rounded corner) and ends there, with no
-# travelling dot. Above 760 px nothing moves.
+# The route lines at phone width: one rail in one place, the phone's line joins it in one rounded corner, each branch ends at
+# its stop, and the hero's rail turns into the laptop (one rounded corner) and ends there, with no travelling dot. Above 760
+# px nothing moves.
 # =============================================================================================================================
 
 # Run in the page (boxes in page coordinates): the hero's and the route's rails, the legend's lines and circle centres, the hero's
@@ -2998,12 +2998,12 @@ def test_the_laptop_width_check_fires_on_a_change_above_760_px(browser, soon_sit
 
 
 # =============================================================================================================================
-# The film on the page (plan "the film on the page", Task 1): one video file, by name and digest, in one shape of tag, beside the
-# headline; and a share picture named by the three public pages. The page still runs no script and loads nothing from elsewhere.
+# The film on the page: one video file, by name and digest, in one shape of tag, beside the headline; and a share picture named
+# by the three public pages. The page still runs no script and loads nothing from elsewhere.
 # =============================================================================================================================
 
 FILM_RELATIVE = "film/two-fridays-1.mp4"
-FILM_DIGEST = "a35239a1ac7b2def7771638521cfc5f684104db7bee3f5a081f3c9f9d1f3b09b"  # the approved film: 1920x1080, 66.3 s, 9,504,454 bytes
+FILM_DIGEST = "a35239a1ac7b2def7771638521cfc5f684104db7bee3f5a081f3c9f9d1f3b09b"  # the film: 1920x1080, 66.3 s, 9,504,454 bytes
 FILM_CAPTION = "Two Fridays. 66 seconds, music, no speech."
 FILM_SUMMARY = "What happens in the film"
 FILM_LABEL = "Two Fridays, a 66-second film about Transcript Shelf"
@@ -3396,8 +3396,8 @@ def test_the_home_page_says_what_the_film_shows(state, soon_site, released_site)
 
 # ---- the film beside the headline, in the browser ----------------------------------------------------------------------------
 
-# What the page's headline and the gap above the map were on main (d54ca75), read in Edge before the first edit of this task. At 1000
-# px and under both are kept as they were; above it the headline is smaller (and the gap is the 148 px the labels above the map need).
+# What the page's headline and the gap above the map were on main (d54ca75), read in Edge before the film was added. At 1000 px and
+# under both are kept as they were; above it the headline is smaller (and the gap is the 148 px the labels above the map need).
 BASELINE_HEADLINE = {1000: "54px", 800: "43.2px", 390: "36.66px", 320: "32px"}
 BASELINE_GAP = {1100: "48px", 1000: "48px", 800: "48px", 390: "40px"}
 BASELINE_WIDE_HEADLINE = {1280: 69.12, 1440: 72.0}

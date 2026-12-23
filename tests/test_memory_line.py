@@ -66,7 +66,7 @@ def test_next_marks_in_progress_and_counts_the_attempt(line):
 
 
 def test_next_only_takes_the_named_waiting_row_and_leaves_the_others(line):
-    """The command's ``run`` files the links it was given and nothing else that waits in the line (Task 17)."""
+    """The command's ``run`` files the links it was given and nothing else that waits in the line."""
     ln = line; ln.add("https://a", ""); ln.add("https://b", ""); ln.add("https://c", "")
     waiting = ln.snapshot().waiting
     taken = ln.next(only=waiting[1].id)
@@ -155,7 +155,7 @@ def test_many_threads_adding_the_same_and_different_links(line):
     assert len(ln.snapshot().waiting) == 50
 
 
-# -- Task 7: the lists and their buttons -----------------------------------------------------------------
+# -- the lists and their buttons -------------------------------------------------------------------------
 
 
 def test_item_takes_the_old_ten_values_and_defaults_the_new_ones():
@@ -389,7 +389,7 @@ def test_meta_keeps_text_by_key(line):
     assert line.meta_get("never-set") is None
 
 
-# ---- round 6's shared change: adding a file item, and "again" (Tasks 10 and 12 build on these) ----------------------
+# ---- adding a file item, and "again" --------------------------------------------------------------------------------
 
 def test_add_file_item_keeps_its_fields_and_is_never_a_repeat(line):
     assert line.add("", "", source="file", file_path="C:/v/a.mp4", file_id="file-0123456789ab") == "added"
@@ -477,7 +477,7 @@ def test_retry_with_again_marks_it_and_plain_retry_does_not(line):
     assert [(i.url, i.again) for i in line.snapshot().waiting] == [("https://a", 1), ("https://b", 0)]
 
 
-# ---- fix round (finding 14): a failed row records what failed and on which device --------------------------------------
+# ---- a failed row records what failed and on which device --------------------------------------------------------------
 
 def engine_failed(ln, url, device="gpu"):
     ln.add(url, "")

@@ -48,7 +48,7 @@ def test_lock_released_can_be_taken_again(tmp_path):
     second.release()
 
 
-# ---- who holds it: a command or the window (Task 17 review finding 11) ---------------------------------------------------
+# ---- who holds it: a command or the window -------------------------------------------------------------------------------
 
 def test_a_command_marks_the_lock_and_clears_it(tmp_path):
     from transcript_shelf import lock
@@ -87,7 +87,7 @@ def test_marking_an_unusable_folder_raises_oserror(tmp_path):
         lock.mark_command(tmp_path / "missing" / "deeper")
 
 
-# ---- the mark is read safely (Task 17 re-check, 2026-11-27: Ariel's pick A) ------------------------------------------------
+# ---- the mark is read safely -----------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("content", [b"someone's own notes\n", b"study-transcriber: a transcriber command holds the lock",
                                      b"study-transcriber: a transcriber command holds the lock\n\n",

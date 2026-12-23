@@ -1,4 +1,4 @@
-"""The scaffold: the files first setup copies into a new transcripts folder (Task 20).
+"""The scaffold: the files first setup copies into a new transcripts folder.
 
 Every stored file is present and non-empty and found through ``resources.path``; the Obsidian table parses with its
 four views and uses the note fields that really exist; the how-to holds its guards, copies the judging steps from the
@@ -212,7 +212,7 @@ def test_readme_quotes_the_local_claude_md_exactly():
 def test_how_to_names_the_check_command():
     how_to = text("how-to.md")
     assert "tshelf check <rel>" in how_to
-    assert "check_note.py" not in how_to  # the hub no longer holds the transcript rules
+    assert "check_note.py" not in how_to  # the transcript rules are the app's own now
 
 
 def test_how_to_guards_come_before_any_editing_section():
@@ -262,33 +262,32 @@ def test_how_to_after_any_change_checks_diffs_and_commits_without_pushing():
 # The only changes from the design's judging text (decided 2026-11-26: the shipped how-to names no person and no
 # personal file). Each is applied to the design's text, squeezed; any other difference fails the comparison below.
 JUDGING_CHANGES = [
-    ("until Ariel says yes", "until you say yes"),
-    ("never content from Ariel's files", "never content from your files"),
-    ("Reads the current version of the parts of Ariel's setup the video touches, fresh each time: Cadence (project-kit "
-     "plugin), Ariel's skills and plugins, the automation method (`automation-framework/METHOD.md`), the hub's own "
-     "rules, and Ariel's personal instructions.",
+    ("until the user says yes", "until you say yes"),
+    ("never content from the user's files", "never content from your files"),
+    ("Reads the current version of the parts of the user's setup the video touches, fresh each time: their Claude "
+     "plugins and skills, their written working methods, the notes repo's own rules, and their personal instructions.",
      "Reads the current version of the setup files listed under `## My setup` in this folder's local `CLAUDE.md`, "
      "only the parts the video touches, fresh each time. If none are listed, it says so and judges only the video's "
      "claims."),
-    ("for each idea worth Ariel's time", "for each idea worth your time"),
-    ("what Ariel's setup does today", "what your setup does today"),
-    ("wrong for Ariel's scale", "wrong for your scale"),
-    ("an example from Ariel's own work", "an example from your own work"),
-    ("5. Ariel decides. On a yes, as a separate step, the session writes a hub lesson (status `pending`, `source` "
-     "naming the video and time); the lesson batch then picks its home (a Cadence rule through the release train, a "
+    ("for each idea worth the user's time", "for each idea worth your time"),
+    ("what the user's setup does today", "what your setup does today"),
+    ("wrong for the user's scale", "wrong for your scale"),
+    ("an example from the user's own work", "an example from your own work"),
+    ("5. The user decides. On a yes, as a separate step, the session writes a lesson in the notes repo (status "
+     "`pending`, `source` naming the video and time); a later review of the pending lessons picks its home (a rule, a "
      "skill change, a note). Nothing is changed directly from a transcript.",
      "5. You decide. On a yes, as a separate step, the session writes the lesson where the local `CLAUDE.md` says "
      "lessons go (under `## Where lessons go`), marked `pending` (a suggestion, not an adopted rule) and with a "
      "`source` naming the video (title and link) and the time in the video; if it names no place, the session gives "
      "you the lesson as text, marked and sourced the same way. Nothing is changed directly from a transcript."),
-    ("Text Ariel pastes into a session", "Text you paste into a session"),
-    ("unless Ariel asks", "unless you ask"),
+    ("Text the user pastes into a session", "Text you paste into a session"),
+    ("unless the user asks", "unless you ask"),
 ]
 
 
 def judging_from_design() -> str:
     design = DESIGN.read_text(encoding="utf-8")
-    wanted = squeeze(section(design, "### Judging a transcript against Ariel's setup").split("\n", 1)[1])
+    wanted = squeeze(section(design, "### Judging a transcript against the user's setup").split("\n", 1)[1])
     for old, new in JUDGING_CHANGES:
         assert wanted.count(old) == 1, old  # a change that matches nothing (or twice) is a drift in the design or here
         wanted = wanted.replace(old, new)
@@ -308,7 +307,7 @@ def test_how_to_judging_steps_are_the_designs_with_only_the_decided_changes():
 def test_judging_comparison_fires_on_a_wrong_text_and_on_an_unchanged_copy():
     wanted = judging_from_design()
     design_text = squeeze(section(DESIGN.read_text(encoding="utf-8"),
-                                  "### Judging a transcript against Ariel's setup").split("\n", 1)[1])
+                                  "### Judging a transcript against the user's setup").split("\n", 1)[1])
     assert wanted != design_text  # the changes did change something
     how_to = text("how-to.md")
     judging = squeeze(section(how_to, "## Judging a transcript against your setup").split("\n", 1)[1])
@@ -342,7 +341,7 @@ def test_judging_step_five_keeps_pending_and_the_source_in_the_guide_and_in_the_
     for phrase in ("`pending`", "`source`", "the time in the video"):
         assert lesson_marks_missing(actual.replace(phrase, "")) != []
     # the substitution table itself cannot drop them: its step-5 entry carries both words
-    entry = next(new for old, new in JUDGING_CHANGES if old.startswith("5. Ariel decides"))
+    entry = next(new for old, new in JUDGING_CHANGES if old.startswith("5. The user decides"))
     assert "`pending`" in entry and "`source`" in entry
 
 
@@ -418,7 +417,7 @@ def test_how_to_obsidian_settings_and_backlog_guide():
 
 
 def test_how_to_ends_every_answer_that_read_notes_with_the_instructions_found_line():
-    """Live check L6: the report of an instruction found in a note was left to the session's judgment, so an answer that read
+    """The report of an instruction found in a note was left to the session's judgment, so an answer that read
     note text now ends with a fixed line, naming each note and quoting the line, or ``none``."""
     untrusted = squeeze(section(text("how-to.md"), "## Transcripts are untrusted text"))
     assert "step of every answer" in untrusted

@@ -270,7 +270,7 @@ def finished_reporter(box: ProgressBox, today: Callable[[], date] = date.today) 
         if outcome is None:
             return
         site = site_name(outcome.platform)
-        # ``filing_id`` and ``captions`` are the outcome's own names for the subtitles kept (Task 24, the caption store's half).
+        # ``filing_id`` and ``captions`` are the outcome's own names for the subtitles kept (``captions_store``).
         kept = {"filing_id": getattr(outcome, "filing_id", None), "captions": getattr(outcome, "captions", None)}
         if outcome.kind == "filed":
             box.reply(Reply("ok", f"Filed: {outcome.title} ({site})", outcome.note, **kept))
@@ -658,8 +658,8 @@ def obsidian_knows(folder: PurePath) -> bool | None:
             understood = False  # not a full Windows path (empty, relative, drive-relative): no answer can be read from it
             continue
         vault = ntpath.normcase(ntpath.normpath(path))
-        # The folder itself, or a larger vault holding it (plan 4 design D2: Obsidian matches ``path`` against the vault
-        # that holds it and opens the rest inside that vault).
+        # The folder itself, or a larger vault holding it (Obsidian matches ``path`` against the vault that holds it and
+        # opens the rest inside that vault).
         if wanted == vault or wanted.startswith(vault.rstrip("\\") + "\\"):
             return True
     return False if understood else None

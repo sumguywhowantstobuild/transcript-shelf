@@ -256,7 +256,7 @@ def test_a_source_inside_a_junction_is_refused(home, tmp_path):
     assert caption_file(home, 1) is None
 
 
-# -- keeping with a check (Task 24b): the bytes are read back through the handle that wrote them, then checked ---------------
+# -- keeping with a check: the bytes are read back through the handle that wrote them, then checked --------------------------
 
 
 class Spy:

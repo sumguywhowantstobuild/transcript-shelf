@@ -372,7 +372,7 @@ def test_user_agent_is_the_package_name_and_version():
 
 
 def test_user_agent_carries_the_version_from_the_version_file(monkeypatch):
-    """End-of-plan review, F7: the installed app's package metadata is not in the bundle, so the version read from it came
+    """The installed app's package metadata is not in the bundle, so a version read from it comes
     out as "unknown". The one place the version lives is ``_version.py`` (what the installer and the window read too)."""
     from transcript_shelf import _version
 

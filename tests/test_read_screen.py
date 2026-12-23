@@ -1,9 +1,8 @@
-"""The Read panel (design B, the side rail): the note's words on the left, what it is and what can be done with it on the
-right, a footer line. Everything it shows from a note is plain text, and no link in it can be followed.
+"""The Read panel: the note's words on the left, what it is and what can be done with it on the right, a footer line.
+Everything it shows from a note is plain text, and no link in it can be followed.
 
 The dialog, the clipboard, the app that opens a file and the caption lookup are all passed in, so no box opens and
-nothing outside the test is touched. ``captions_store`` (the other half of this task) is not used here: the caption
-lookup is a fake."""
+nothing outside the test is touched. ``captions_store`` is not used here: the caption lookup is a fake."""
 
 import re
 import threading
@@ -328,8 +327,8 @@ def test_failing_note_shows_message_with_open_file(make, repo, outside):
 
 
 def test_a_note_that_is_gone_says_so_and_offers_only_show_in_folder(make, repo, outside):
-    """Plan 4 design D8: a GONE box ("This note isn't in the folder any more." / "It may have been deleted or moved."), and
-    THE FILE offers only Show in folder (no Open file, Open in Obsidian or Delete… for a file that isn't there)."""
+    """A GONE box ("This note isn't in the folder any more." / "It may have been deleted or moved."), and THE FILE offers
+    only Show in folder (no Open file, Open in Obsidian or Delete… for a file that isn't there)."""
     rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
     (repo / rel).unlink()
     screen = make(rel=rel, delete=object())
@@ -500,7 +499,7 @@ def test_the_two_kinds_of_captions_have_their_own_words_and_the_old_title_is_gon
     assert words["short"][0] != words["kept"][0] and words["short"][1] != words["kept"][1]
     from transcript_shelf import read_screen
 
-    assert not hasattr(read_screen, "SUBS_ON")  # Task 24's one wording for both is replaced
+    assert not hasattr(read_screen, "SUBS_ON")  # the one wording for both kinds is gone
     assert read_screen.SAVE_SUBS_TITLE != "Save the engine's original captions"
 
 
@@ -510,7 +509,7 @@ def test_short_and_kept_are_saveable_only_while_that_filings_own_file_is_there(m
     screen = make(filing_id=12, captions=captions)
     button = child(screen, QPushButton, "saveSubs")
     assert shown(screen, QPushButton, "saveSubs") and not button.isEnabled()
-    assert child(screen, QLabel, "readSubsNote").text() == FAILED_COPY  # a missing file keeps Task 24's words
+    assert child(screen, QLabel, "readSubsNote").text() == FAILED_COPY  # a missing file has a failed copy's words
     assert FAILED_COPY in button.toolTip()
     outside.caption = caption(tmp_path)
     assert make(filing_id=12, captions=captions).findChild(QPushButton, "saveSubs").isEnabled()
@@ -672,8 +671,8 @@ def _vault_list(tmp_path, monkeypatch, *paths) -> None:
 
 
 def test_open_in_obsidian_builds_the_address_from_the_checked_path(make, repo, outside, tmp_path, monkeypatch):
-    """Plan 4 design D2: Open in Obsidian is the first action under THE FILE, the accent button; it opens the note's own
-    checked path as an ``obsidian://`` address the opener allows (spaces, non-ASCII and ``#`` percent-encoded)."""
+    """Open in Obsidian is the first action under THE FILE, the accent button; it opens the note's own checked path as
+    an ``obsidian://`` address the opener allows (spaces, non-ASCII and ``#`` percent-encoded)."""
     from transcript_shelf import progress
     from transcript_shelf.opener import allowed
 
@@ -706,9 +705,9 @@ def test_when_obsidian_does_not_know_the_folder_the_existing_reply_shows(make, r
 
 
 def test_open_in_obsidian_with_no_obsidian_opens_the_note_in_windows_own_app(make, repo, outside, tmp_path, monkeypatch):
-    """Plan 4 Global Constraints: when Obsidian's vault list can't be read (``None``: no Obsidian, a list too odd to trust) the
-    note opens in Windows' app for .md files, as the board's Open note does, never as an ``obsidian://`` address that Windows
-    answers with "You'll need a new app to open this obsidian link"."""
+    """When Obsidian's vault list can't be read (``None``: no Obsidian, a list too odd to trust) the note opens in Windows' app
+    for .md files, as the board's Open note does, never as an ``obsidian://`` address that Windows answers with "You'll need a
+    new app to open this obsidian link"."""
     from transcript_shelf import progress
 
     rel = put(repo, render_note(info(), [], PARAGRAPHS, TODAY, ""))
@@ -937,7 +936,7 @@ def test_a_note_the_checker_refuses_still_offers_delete_with_the_warn_box(make, 
     bad = render_note(info(), [], PARAGRAPHS, TODAY, "").replace("type: transcript", "type: note")
     deleter = Deleter(bg, answer=False)
     screen = make(rel=put(repo, bad), delete=deleter.hooks())
-    assert child(screen, QLabel, "readWarnText").text() == NOT_SHOWN  # design D7: today's WARN box, and Delete is there
+    assert child(screen, QLabel, "readWarnText").text() == NOT_SHOWN  # the WARN box, and Delete is there
     button = child(screen, QPushButton, "deleteNote")
     assert button.isVisibleTo(screen) and not shown(screen, QPushButton, "copyAll")
     button.click()
@@ -1109,7 +1108,7 @@ def test_the_note_is_checked_again_at_the_click(make, bg):
     assert deleter.facts_asked == [] and deleter.deleted == []
 
 
-# ---- Delete… in a plain folder (design D3: the Recycle Bin; no deleted list, nothing edited is saved first) ----------------
+# ---- Delete… in a plain folder (the Recycle Bin; no deleted list, nothing edited is saved first) ---------------------------
 
 FOLDER_WORDS = "It goes to the Recycle Bin. You can restore it from there."
 

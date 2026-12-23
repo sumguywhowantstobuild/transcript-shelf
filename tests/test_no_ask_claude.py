@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # "Ask a session" / "ask the session" is the same instruction with no name in it.
 _GAP = r"(?:[^.\n]|\n(?!\s*\n)){0,24}?"
 ASK = re.compile(rf"\bask(?:s|ed|ing)?\b{_GAP}\bclaude\b|\bask(?:s|ing)?\s+(?:a|the|your)\s+session\b", re.IGNORECASE)
-# The library's own Claude setup files (see the plan: they stay). Paths are from the source folder, with "/". Two whole files, and
+# The library's own Claude setup files (they stay). Paths are from the source folder, with "/". Two whole files, and
 # one section of the library's README (README_SECTION), never the rest of that README.
 ALLOWED = ("scaffold/local-claude.md", "scaffold/README.md", "scaffold/gitignore.txt")
 WHOLE_FILES = ("scaffold/local-claude.md", "scaffold/gitignore.txt")

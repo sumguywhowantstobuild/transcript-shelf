@@ -1,4 +1,4 @@
-"""The ``tshelf`` command, for automations and sessions (Task 17; design 2026-11-20 section 6).
+"""The ``tshelf`` command, for automations and sessions (design 2026-11-20 section 6).
 
 * ``tshelf add <link> [tags]`` and ``tshelf add --file <list>`` put links in the line with the source ``command``
   and return at once, whether the window is open or not. Every entry is read by the window's own parser (``linkline``) and
@@ -11,10 +11,10 @@
 * ``tshelf check <rel> [--root <folder>]`` runs the note checker for sessions. The root is the folder with the marker
   file, found by walking up from the current folder, in either mode; ``rel`` must be a note path (``note_path``).
 
-``tshelf --cleanup`` does nothing but say where to uninstall (end-of-plan review, 2026-12-02): the clean-up that removes the
-key, the settings, the line and the engine is the uninstaller's own call, ``TranscriptShelf.exe --cleanup`` (``__main__.py``),
-which has no console and is started in view so its boxes can be seen. The install folder is on the person's ``PATH``, so a
-typed or scripted ``tshelf --cleanup`` must never delete anything; this module does not even import the clean-up.
+``tshelf --cleanup`` does nothing but say where to uninstall: the clean-up that removes the key, the settings, the line and
+the engine is the uninstaller's own call, ``TranscriptShelf.exe --cleanup`` (``__main__.py``), which has no console and is
+started in view so its boxes can be seen. The install folder is on the person's ``PATH``, so a typed or scripted
+``tshelf --cleanup`` must never delete anything; this module does not even import the clean-up.
 
 While ``tshelf run`` works it holds the app's named mutex (``mutex.APP_MUTEX``), as the window does, so Inno Setup refuses
 an upgrade or an uninstall underneath it. ``add`` and ``check`` are quick, hold no lock and do not hold it.

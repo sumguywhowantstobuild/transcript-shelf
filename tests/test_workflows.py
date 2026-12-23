@@ -1,7 +1,6 @@
-"""Release plan Task 3 and Task 8: what the workflow files say. The release workflow decides what strangers download and the
-site workflow holds a token that can change the live page, so each rule that protects them is read from the YAML itself (as the
-parser sees it, so a comment cannot satisfy a check) and each check counts what it looked at. The guard's own behaviour is in
-test_release_guard.py; the first live run of these files is Task 15."""
+"""What the workflow files say. The release workflow decides what strangers download and the site workflow holds a token that
+can change the live page, so each rule that protects them is read from the YAML itself (as the parser sees it, so a comment
+cannot satisfy a check) and each check counts what it looked at. The guard's own behaviour is in test_release_guard.py."""
 
 import copy
 import importlib.util
@@ -204,7 +203,7 @@ TOKEN_INPUTS = {"token", "github-token"}
 
 
 def test_no_action_step_in_attest_or_draft_receives_the_job_token_except_the_two_attestations():
-    """The write token (``draft``) and the signing rights (``attest``) go only where the plan names them: in ``draft`` the two
+    """The write token (``draft``) and the signing rights (``attest``) go only where they are needed: in ``draft`` the two
     steps that run the guard with it; in ``attest`` the two ``actions/attest`` steps, which cannot sign without. Judged by
     input: an action whose token input defaults to the job's token receives it whether or not the text ``github.token`` is in
     the workflow, and a token input set on any other step is refused too."""
@@ -502,7 +501,7 @@ def test_the_step_back_runs_at_the_release_and_on_a_manual_start_only():
     assert "STEP_BACK" not in json.dumps([s for s in steps_of(job) if s is not smoke])
 
 
-# ---- Plan 4 Task 10a: the upgrade from the last published release -------------------------------------------------------------------
+# ---- the upgrade from the last published release ------------------------------------------------------------------------------------
 
 PREVIOUS_FETCH = "Find, download and verify the last published release"
 PREVIOUS_SMOKE = "Install the last published release, upgrade it and step back"
@@ -1233,7 +1232,7 @@ def test_only_a_run_that_tests_the_installer_is_called_ci_gate():
     assert "scripts/ci_gate.py" in json.dumps(gate["steps"])
 
 
-# ---- Task 8: the site workflow. The token that can change the live page is in one step of one job, on main, after the checks -------------
+# ---- the site workflow. The token that can change the live page is in one step of one job, on main, after the checks ---------------------
 #
 # Each rule is a function that returns what is wrong with a parsed workflow. A test shows it returns nothing for the real file and
 # something for each planted fault (so a check that stopped looking would fail the test, not pass it).
@@ -1729,8 +1728,8 @@ def head_check_problems(run: str, folder: Path) -> list[str]:
 
 
 def test_the_build_refuses_unless_the_commit_is_still_the_head_of_main(tmp_path):
-    """Task 8 fix round (review finding 1): a re-run of an old Site run builds that commit's release.json, which may name a release
-    since withdrawn. The build job asks GitHub for main's head and fails unless it is this run's commit, before it builds anything."""
+    """A re-run of an old Site run builds that commit's release.json, which may name a release since withdrawn. The build job asks
+    GitHub for main's head and fails unless it is this run's commit, before it builds anything."""
     workflow = site()
     steps = steps_of(workflow["jobs"]["build"])
     head = steps[step_index(workflow["jobs"]["build"], HEAD_CHECK_NAME)]

@@ -44,7 +44,7 @@ def test_ffmpeg_command_is_the_designs_flags_and_nothing_else():
     assert ffmpeg_command(audio) == [
         "ffmpeg", "-nostdin", "-threads", "0", "-protocol_whitelist", "file", "-format_whitelist",
         "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,mp3,wav,aac,ogg,flac,avi,asf", "-i", str(audio), "-f", "s16le", "-ac",
-        "1", "-acodec", "pcm_s16le", "-ar", "16000", "-"]  # the whitelists (Task 10) come before the input
+        "1", "-acodec", "pcm_s16le", "-ar", "16000", "-"]  # the whitelists come before the input
 
 
 def test_ffmpeg_reads_a_playlist_or_a_list_of_files_as_nothing(tmp_path):
@@ -401,7 +401,7 @@ def test_helper_drops_an_odd_last_byte_of_audio(engine, monkeypatch):
     assert engine.calls("transcribe ")[0]["samples"] == 50
 
 
-# -- the self-check (Task 3's contract: 0, or 30 for any engine or graphics card failure) ---------------------------
+# -- the self-check (exit 0, or 30 for any engine or graphics card failure) -----------------------------------------
 
 
 @pytest.mark.parametrize("fail", ["ort_import", "ort_call", "numpy_import", "fw_import", "model_load", "encode"])
@@ -500,7 +500,7 @@ def test_a_real_process_with_wrong_arguments_exits_2():
     assert result.returncode == 2 and result.stderr.startswith("usage:")
 
 
-# -- the device (Task 22): the tool sets TRANSCRIPT_SHELF_DEVICE on every run ------------------------------------
+# -- the device: the tool sets TRANSCRIPT_SHELF_DEVICE on every run ----------------------------------------------
 
 
 @pytest.mark.parametrize("value", [None, "", "GPU", "Cpu", "cuda", "tpu", "gpu ", " cpu", "gpu,cpu", "cpu\n", "0"])

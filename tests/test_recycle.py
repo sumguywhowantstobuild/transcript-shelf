@@ -1,9 +1,9 @@
-"""Deleting a note from a plain folder: to the Windows Recycle Bin and only there (design D3, Rules "Deleting in a plain
+"""Deleting a note from a plain folder: to the Windows Recycle Bin and only there (design 2026-12-08, "Deleting in a plain
 folder"). Nothing here reaches this laptop's real Recycle Bin: ``conftest.py`` replaces the one real shell call
 (``recycle._shell_call``) with one that fails the test, and the single test of the real call runs only on CI's hosted Windows
 runner, where the machine is thrown away.
 
-The words are the approved design's own, written out in full so a change to them is a failing test."""
+The words are the design's own, written out in full so a change to them is a failing test."""
 
 import contextlib
 import ctypes
@@ -548,7 +548,7 @@ def test_folder_mode_delete_refuses_a_note_that_is_a_link_or_a_folder(shell, bin
 def test_a_note_the_checker_refuses_is_still_deleted_to_the_recycle_bin_under_its_file_name(shell, bin_on, folder, note):
     path = folder / note
     path.write_text(path.read_text(encoding="utf-8").replace("type: transcript", "type: note"), encoding="utf-8", newline="")
-    facts = recycle.folder_facts(folder, note)  # design D7: nothing else is needed in a folder
+    facts = recycle.folder_facts(folder, note)  # nothing else is needed in a folder
     assert facts.kind == "folder" and facts.title == Path(note).stem and facts.platform == "youtube"
     done = recycle.delete_folder_note(folder, note)
     assert done.ok and done.message == f"Deleted: {Path(note).stem}. It's in the Recycle Bin." and not path.exists()
@@ -649,9 +649,10 @@ def one_real_call_at_a_time():
 @pytest.mark.windows_runner
 @pytest.mark.usefixtures("one_real_call_at_a_time")
 def test_the_real_call_refuses_when_the_drives_recycle_bin_is_off_and_never_hangs_the_job(tmp_path):
-    """The configuration the app runs: a fresh thread. With the drive set to "don't move files to the Recycle Bin", the
-    shell must not delete the note for good, must not wait on a dialog, and the sink must have been the one to say no. (If this
-    fails, the shell recycles "if possible" and then deletes: the choice about FOF_WANTNUKEWARNING goes back to Ariel.)"""
+    """The configuration the app runs: a fresh thread. With the drive set to "don't move files to the Recycle Bin", the shell
+    must not delete the note for good, must not wait on a dialog, and the sink must have been the one to say no. (If this
+    fails, the shell recycles "if possible" and then deletes: whether to pass FOF_WANTNUKEWARNING must then be decided
+    again.)"""
     target = tmp_path / "MU-keep-me.md"
     target.write_bytes(b"made up, to be kept")
     with runner_bin_setting(target.anchor, 1):

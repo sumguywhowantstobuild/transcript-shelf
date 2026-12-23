@@ -275,8 +275,8 @@ def test_a_platform_folder_that_leads_outside_the_repo_is_never_written_to(ctx, 
 
 
 def test_a_platform_folder_inside_the_repo_by_a_link_is_refused_before_anything_is_written(ctx, line, repo):
-    """Review finding 12: the writer and the commit step agree. A link in the path is no place for a note in either mode
-    (every path into the transcripts folder goes through ``note_path``), so the link fails at write, not at "Filed"."""
+    """The writer and the commit step agree. A link in the path is no place for a note in either mode (every path into
+    the transcripts folder goes through ``note_path``), so the link fails at write, not at "Filed"."""
     real = repo / "kept"
     real.mkdir()
     make_junction(repo / "youtube", real)
@@ -421,7 +421,7 @@ def test_duration_from_ffprobe_when_missing(ctx, line, repo, monkeypatch, probe_
     assert front_matter(repo / NOTE)["duration_seconds"] == expected
 
 
-# -- Task 6a: the downloaded sound must be about as long as the video ----------------------------------
+# -- the downloaded sound must be about as long as the video -------------------------------------------
 
 WRONG_LENGTH = ("The sound the site sent (2:00) doesn't match the video's length (1:08), "
                 "so it wasn't transcribed.")
@@ -492,16 +492,16 @@ def test_a_sound_just_outside_the_tolerance_is_refused(ctx, line, monkeypatch, s
     assert step == "download" and message.startswith("The sound the site sent (")
 
 
-# Parked (Task 6a review, 2026-11-19): both lengths are compared in whole seconds, so within a second of the limit
-# the answer can be wrong either way. These record the gap and fail today; they pass once fractions are kept.
-@pytest.mark.xfail(strict=True, reason="parked: the check compares whole seconds")
+# A known gap: both lengths are compared in whole seconds, so within a second of the limit the answer can be wrong
+# either way. These record the gap and fail today; they pass once fractions are kept.
+@pytest.mark.xfail(strict=True, reason="known gap: the check compares whole seconds")
 def test_a_sound_a_fraction_inside_the_tolerance_is_filed(ctx, line, repo, monkeypatch):
     monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
     monkeypatch.setenv("FAKE_FFPROBE_OUT", "57.9")  # a real gap of 10.1 s, inside 10.2 s
     assert process(start(line), ctx).kind == "filed"
 
 
-@pytest.mark.xfail(strict=True, reason="parked: the check compares whole seconds")
+@pytest.mark.xfail(strict=True, reason="known gap: the check compares whole seconds")
 def test_a_sound_a_fraction_outside_the_tolerance_is_refused(ctx, line, monkeypatch):
     monkeypatch.setenv("FAKE_YTDLP_JSON", video_of(68))
     monkeypatch.setenv("FAKE_FFPROBE_OUT", "78.9")  # a real gap of 10.9 s, outside 10.2 s
@@ -1091,7 +1091,7 @@ def test_try_now_pushes_once_the_line_is_idle_and_says_how_it_went(pushing, line
 
 
 def test_a_push_asked_for_after_a_delete_goes_out_and_posts_no_reply(pushing, line, repo, bare, said, backup_counts):
-    """Design D4: the push a delete asks for is silent (no "Backup: n pushed", no "still waits"), unlike Try now."""
+    """The push a delete asks for is silent (no "Backup: n pushed", no "still waits"), unlike Try now."""
     asked = threading.Event()
 
     def wants_push() -> bool:  # the box's request: taken once
@@ -1297,7 +1297,7 @@ def test_a_git_that_blows_up_never_stops_the_worker(ctx, line, repo, ids_from_ur
     assert (repo / note_for("two")).is_file() and len(line.outbox_pending()) == 2
 
 
-# -- Task 7: what the worker tells the line (title and site, the filed note) -------------------------------
+# -- what the worker tells the line (title and site, the filed note) ---------------------------------------
 
 
 def spy_on(line, monkeypatch, name):
@@ -1672,7 +1672,7 @@ def test_a_refused_post_can_be_tried_again(ctx, line, repo, no_video):
     failure(process, start(line, X_LINK), ctx)
     failed = current(line).id
     line.fail(failed, "details", "x")
-    assert line.retry(failed)  # Task 7: Retry puts it back (pasting it again answers "needs you")
+    assert line.retry(failed)  # Retry puts it back (pasting it again answers "needs you")
     embed.error = None
     assert process(line.next(), ctx).kind == "filed" and repo_files(repo) == [X_NOTE]
 
@@ -2041,7 +2041,7 @@ def test_an_x_video_already_filed_makes_no_embed_call(ctx, line, repo, monkeypat
     assert repo_files(repo) == [X_VIDEO_NOTE]
 
 
-# -- Task 10: a video or audio file in place of a link -----------------------------------------------------------
+# -- a video or audio file in place of a link --------------------------------------------------------------------
 
 FILE_ID = "file-0123456789ab"
 FILE_NOTE = f"other/2026-11-02-course-week-3-{FILE_ID}.md"
@@ -2583,7 +2583,7 @@ def test_work_one_records_a_file_failure_and_reports_it_with_the_empty_link(ctx,
     assert (row.step, row.message, row.file_path) == ("transcribe", NOT_FOUND, str(video_file.with_name("gone.mp4")))
 
 
-# ---- round 6 join: a dropped file whose link is on the deleted list (Tasks 10 and 12) ------------------------------
+# ---- a dropped file whose link is on the deleted list --------------------------------------------------------------
 
 _DELETED_ENTRY = {"platform": "youtube", "video_id": "abc123", "title": "How to tie a bowline knot",
                   "deleted_on": "2026-11-03"}
@@ -2634,7 +2634,7 @@ def test_a_dropped_file_marked_again_is_filed_and_comes_off_the_list(ctx, line, 
     assert [rel for rel, _ in line.outbox_pending()] == [NOTE, "deleted.json"]
 
 
-# ---- Task 22, half 1: folder mode makes no git call; the parked backup fixes ----------------------------------------
+# ---- folder mode makes no git call; a backup whose ``origin`` does not match ----------------------------------------
 
 BACKUP_ADDRESS = "https://github.com/someone/transcripts.git"
 
@@ -2742,9 +2742,9 @@ def test_deleted_folder_note_files_again(folder_settings, folder, line, tools):
 
 def test_deleted_folder_note_new_share_files_old_issue_only_closed(folder_settings, folder, line, tools, git_processes,
                                                                     ids_from_urls, canary):
-    """2026-11-20 amendment, Task 14: collection never depends on the mode. A made-up share is collected, filed through the
-    folder-mode worker, and its note deleted by hand; then the old issue (its receipt exists) is only closed, and a new issue
-    with the same link files the note again. No git call is made."""
+    """Collection never depends on the mode. A made-up share is collected, filed through the folder-mode worker, and its note
+    deleted by hand; then the old issue (its receipt exists) is only closed, and a new issue with the same link files the
+    note again. No git call is made."""
     from fake_github import response
     from fake_inbox import FakeInbox, issue
 
@@ -2801,8 +2801,8 @@ def test_a_filed_row_records_the_folder_it_was_filed_in(ctx, line, repo):
 
 def test_a_finished_privacy_ticket_does_not_repeat_git_calls_while_idle(pushing, line, repo, bare, ids_from_urls,
                                                                          monkeypatch, backup_counts, tmp_path):
-    """Review finding R2-3: ``origin`` changes while the check is out and stays different. The check's answer comes in,
-    the push cannot go, and the idle worker must not run git again and again for the same finished check."""
+    """``origin`` changes while the check is out and stays different. The check's answer comes in, the push cannot go,
+    and the idle worker must not run git again and again for the same finished check."""
     from transcript_shelf.background import Background
 
     release = threading.Event()
@@ -2857,7 +2857,7 @@ def test_try_now_still_pushes_after_the_mismatch_is_fixed(pushing, line, repo, b
         bg.stop()
 
 
-# ---- Task 22, half 2: the device, the gate, and the retry with kept audio ------------------------------------------------
+# ---- the device, the gate, and the retry with kept audio -----------------------------------------------------------------
 
 def devices_run(engine_calls) -> list:
     return [row["TRANSCRIPT_SHELF_DEVICE"] for row in engine_calls()]
@@ -2907,7 +2907,7 @@ def test_the_worker_says_the_device_before_the_links_first_step(ctx, line):
 @pytest.mark.parametrize("device", ["gpu", "cpu"])
 @pytest.mark.parametrize("mode, kind", [("exit30", "engine"), ("exit31", ""), ("exit7", ""), ("nocaptions", "")])
 def test_a_failed_row_records_what_failed_and_the_device_it_ran_on(ctx, line, monkeypatch, mode, kind, device):
-    """Finding 14: the row itself says the engine could not be used, and on which device, in the same write as the failure."""
+    """The row itself says the engine could not be used, and on which device, in the same write as the failure."""
     monkeypatch.setenv("FAKE_ENGINE_MODE", mode)
     line.add(LINK, "")
     work_one(replace(ctx, settings=replace(ctx.settings, engine_device=device)), lambda outcome: None)
@@ -3032,7 +3032,7 @@ def test_a_second_engine_failure_on_the_processor_is_an_ordinary_failure(ctx, li
     assert failed.message.startswith("The speech engine could not be used on the processor. The audio is kept at: ")
 
 
-# ---- Task 22 fix round: findings 9 and 10, through the worker's own backup ------------------------------------------------
+# ---- a backup address changed, cleared or made public, through the worker's own backup ------------------------------------
 
 def _backup_ctx(pushing, bare, live, states):
     return replace(pushing, live=live, backup=states.append, submit=None,
@@ -3040,7 +3040,7 @@ def _backup_ctx(pushing, bare, live, states):
 
 
 def test_a_backup_address_never_regains_an_old_private_verdict(pushing, line, repo, bare, monkeypatch):
-    """Finding 9: private, then disabled, then public at the same address: the second time it is asked about afresh."""
+    """Private, then disabled, then public at the same address: the second time it is asked about afresh."""
     from transcript_shelf.settings import LiveSettings
 
     verdict = {"now": "private"}
@@ -3086,8 +3086,8 @@ def test_an_address_changed_and_changed_back_between_two_settles_is_asked_about_
 
 def test_a_backup_made_public_while_the_app_runs_gets_no_second_push_through_the_workers_backup(pushing, line, repo, bare,
                                                                                                monkeypatch):
-    """The audit's finding: a "private" answer used to stand for the whole session. Now each push asks again, so a repository
-    made public while the app runs (the address never changed) is found at the very next push."""
+    """A "private" answer used to stand for the whole session. Now each push asks again, so a repository made public while
+    the app runs (the address never changed) is found at the very next push."""
     from transcript_shelf.settings import LiveSettings
 
     verdict = {"now": "private"}
@@ -3109,7 +3109,7 @@ def test_a_backup_made_public_while_the_app_runs_gets_no_second_push_through_the
 
 
 def test_clearing_the_backup_while_the_remote_history_is_read_stops_the_send(pushing, line, repo, bare, monkeypatch):
-    """Finding 10: Save clears the address during the first-time lookup; nothing is sent when the lookup returns."""
+    """Save clears the address during the first-time lookup; nothing is sent when the lookup returns."""
     from transcript_shelf.settings import LiveSettings
 
     monkeypatch.setattr(commit, "backup_privacy", lambda remote, github=None, git=None, cwd=None: "private")
@@ -3130,7 +3130,7 @@ def test_clearing_the_backup_while_the_remote_history_is_read_stops_the_send(pus
     assert spy.pushes() == 0 and states[-1].state == "off"
 
 
-# ---- Task 24, half 2: subtitles kept per filing ---------------------------------------------------------------------------
+# ---- subtitles kept per filing --------------------------------------------------------------------------------------------
 
 import transcript_shelf.captions_store as captions_store  # noqa: E402  (this section's own imports stay with it)
 from transcript_shelf.captions_store import CAPTIONS_DIR, OWNED_MARKER as CAPTIONS_MARKER, caption_file  # noqa: E402
@@ -3171,7 +3171,7 @@ def test_captions_kept_and_row_records_result_before_run_removed(ctx, line, repo
     assert work_one(ctx, lambda outcome: events.append(("finished", outcome))) is True
     assert [event[0] for event in events] == ["keep", "done", "finished"]  # the copy, then the row, then the window
     assert events[0][1:] == (1, DEFAULT_SRT, [])  # read from the engine's own file, with no filed row yet
-    assert list((home / "runs").iterdir()) == []  # the run folder went only after the row was written (Task 18)
+    assert list((home / "runs").iterdir()) == []  # the run folder went only after the row was written
     assert (home / CAPTIONS_DIR / "1.srt").read_bytes() == DEFAULT_SRT  # the kept copy is what outlives it
     assert caption_file(home, 1) == home / CAPTIONS_DIR / "1.srt"
     [row] = line.filed_today()
@@ -3290,7 +3290,7 @@ def test_a_duplicate_keeps_no_captions(ctx, line, repo, home):
     assert kept_names(home) == before == ["1.srt"]  # the second link added nothing
 
 
-# ---- Task 24b, half 2: the short lines kept as ``short`` when they hold the long captions' speech ------------------------
+# ---- the short lines kept as ``short`` when they hold the long captions' speech ------------------------------------------
 
 from transcript_shelf.notetext import MAX_BYTES  # noqa: E402  (this section's own imports stay with it)
 
@@ -3333,7 +3333,7 @@ def test_a_valid_short_file_is_kept_as_the_filings_subtitles_and_the_row_says_sh
     assert kept_names(home) == ["1.srt"]  # one file, no temporary file
     [row] = line.filed_today()
     assert (row.rel, row.filing_id, row.captions) == (NOTE, 1, "short")
-    assert list((home / "runs").iterdir()) == []  # the run folder, long file and all, goes once the link is filed (Task 18)
+    assert list((home / "runs").iterdir()) == []  # the run folder, long file and all, goes once the link is filed
 
 
 def test_the_short_file_is_tried_first_with_the_check_and_the_long_one_only_when_it_is_not_kept(ctx, line, repo, home,
@@ -3607,7 +3607,7 @@ def test_end_to_end_a_short_file_one_byte_over_the_limit_files_as_kept_and_read_
     assert kept_names(home) == ["1.srt"]  # no temporary file of the big one
 
 
-# ---- Task 18: a filed link's run folder goes once its row is written, a failed link's stays -----------------------------
+# ---- a filed link's run folder goes once its row is written, a failed link's stays --------------------------------------
 
 
 @pytest.fixture

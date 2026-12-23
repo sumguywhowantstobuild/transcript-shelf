@@ -215,7 +215,7 @@ def test_a_valid_path_for_each_platform_is_accepted(rel):
     assert check_note(rel, text) == []
 
 
-# -- a note made from a file with no link (Task 10) --------------------------------------------------------------
+# -- a note made from a file with no link ------------------------------------------------------------------------
 
 FILE_REL = "other/2026-10-29-course-week-3-file-0123456789ab.md"
 

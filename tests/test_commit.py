@@ -682,7 +682,7 @@ def test_every_git_call_takes_no_optional_lock(tmp_path):
     assert seen[-1]["GIT_EDITOR"] == "true" and seen[-1]["GIT_TERMINAL_PROMPT"] == "0"
 
 
-# -- Task 22 (parked finding R2-2): backup status credited to the wrong commit or repository ------------------
+# -- backup status is never credited to the wrong commit or repository ----------------------------------------
 
 
 def test_a_replacement_backup_that_is_empty_gets_everything(pushing, remote, repo, tmp_path):
@@ -752,11 +752,11 @@ def test_the_record_of_what_was_sent_is_kept_per_address(pushing, remote, repo):
     assert git(repo, "rev-parse", "refs/remotes/origin/main").stdout == git(repo, "rev-parse", "main").stdout
 
 
-# -- Task 22 fix round: findings 10, 23 and 24 ------------------------------------------------------------------------
+# -- the captured commit is what is sent, a failed count, a backup cleared meanwhile ----------------------------------
 
 
 def test_the_push_sends_the_commit_it_captured_even_if_main_moves_before_git_reads_it(store, pushing, remote, repo):
-    """Finding 23: the push names the captured commit, so what is sent, the private ref and ``origin/main`` all describe the
+    """The push names the captured commit, so what is sent, the private ref and ``origin/main`` all describe the
     same commit, whenever the branch moves."""
     file_note(store, repo)
     assert flush_outbox(store, pushing).committed == [NOTE]
@@ -780,7 +780,7 @@ def test_the_push_sends_the_commit_it_captured_even_if_main_moves_before_git_rea
 
 
 def test_a_failed_count_is_pending_never_backed_up(store, pushing, remote, repo):
-    """Finding 24: ``rev-list`` failing, timing out or answering nonsense is not "nothing to send"."""
+    """``rev-list`` failing, timing out or answering nonsense is not "nothing to send"."""
     file_note(store, repo)
     assert flush_outbox(store, pushing).committed == [NOTE]
     for answer in (Result(128, "", "fatal: bad object"), Result(-1, "", "", True), Result(0, "not a number\n", ""),
@@ -815,7 +815,7 @@ def test_a_count_that_fails_after_a_push_is_not_called_backed_up(store, pushing,
 
 
 def test_a_backup_cleared_while_the_remote_is_being_read_is_not_sent(store, pushing, remote, repo):
-    """Finding 10: the live address is looked at again right before the push, and an attempt that is no longer wanted is
+    """The live address is looked at again right before the push, and an attempt that is no longer wanted is
     abandoned."""
     file_note(store, repo)
     assert flush_outbox(store, pushing).committed == [NOTE]
@@ -834,7 +834,7 @@ def test_a_backup_cleared_while_the_remote_is_being_read_is_not_sent(store, push
     assert push_backup(pushing, still_wanted=lambda: wanted["yes"]).state == "pushed"  # a wanted attempt still goes
 
 
-# ---- Task 21f (live check L4): the one rule that makes ``origin`` the backup address ---------------------------------------
+# ---- the one rule that makes ``origin`` the backup address -----------------------------------------------------------------
 
 ADDRESS = "https://github.com/someone/transcripts.invalid.git"
 OTHER_ADDRESS = "https://github.com/someone/other.invalid.git"
@@ -915,7 +915,7 @@ def library_inside(parent_repo, name="library"):
 
 
 def test_the_origin_calls_never_search_the_folders_above_for_a_repository(repo):
-    """Review finding 4: if the library's own ``.git`` is gone when git is asked, git would otherwise find the repository
+    """If the library's own ``.git`` is gone when git is asked, git would otherwise find the repository
     above and add ``origin`` there."""
     inner = library_inside(repo)
     (inner / ".git").rename(inner / ".git-away")

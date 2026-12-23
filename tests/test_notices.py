@@ -275,7 +275,7 @@ def test_bad_settings_line_names_the_line():
     assert found.note == ERROR_NOTE and found.stacked
 
 
-# -- Task 12: notes deleted or changed by hand, and a deleted list that cannot be read ---------------------------------
+# -- notes deleted or changed by hand, and a deleted list that cannot be read ------------------------------------------
 
 
 A1, A2 = "youtube/2026-12-08-alpha-a1.md", "tiktok/2026-12-08-bravo-b2.md"
@@ -410,7 +410,7 @@ def test_a_folder_blocked_by_ransomware_protection_says_how_to_allow_the_app(mon
     assert (found.fix, found.other) == ("check_again", "open_settings")
     assert "Allow an app through Controlled folder access" in found.steps[0] and "Open Windows Security" in found.steps[0]
     # Windows lists a program it just blocked under Recently blocked apps, so nobody needs the long path in AppData
-    # (Task 19 live re-run: the path could not be copied out of the steps); Browse all apps is the fallback.
+    # (the path cannot be copied out of the steps); Browse all apps is the fallback.
     assert "Recently blocked apps" in found.steps[1] and "TranscriptShelf.exe" in found.steps[1]
     assert "(and tshelf.exe too" in found.steps[1] and "Copy program location" in found.steps[1]
     assert "AppData" not in found.steps[1]
@@ -446,14 +446,14 @@ def test_windows_security_opens_at_its_ransomware_page_through_explorer(monkeypa
 
 
 def test_a_backup_count_that_could_not_be_read_is_a_notice_in_its_own_words():
-    """Task 22 fix round, finding 24: not "Can't reach GitHub", and not silence (the board must not say Backed up)."""
+    """Not "Can't reach GitHub", and not silence (the board must not say Backed up)."""
     found = notices.backup_notice(BackupState("pending", 0, "count"), REPO)
     assert found is not None and found.level == "WARN" and (found.fix_label, found.fix) == ("Try now", "backup_now")
     assert "GitHub" not in found.text and "read" in found.text
     assert notices.backup_chip(BackupState("pending", 0, "count")) == ("dot", "Backup pending", "Backup pending")
 
 
-# ---- the phone inbox's notices and the key reminder (Task 14) -------------------------------------------------------------
+# ---- the phone inbox's notices and the key reminder -----------------------------------------------------------------------
 
 @pytest.mark.parametrize("problem, text", [
     ("offline", "Phone inbox: can't reach GitHub. Trying again in 5 minutes."),
