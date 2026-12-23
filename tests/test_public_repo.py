@@ -5,6 +5,7 @@ not only today's files: only GitHub's no-reply addresses in it, no secret in it 
 private markers in it (a list kept outside the repository), no tool files tracked, and a CI gate that passes only when
 every job did. Each check counts what it looked at and is shown to fire on a made-up bad input."""
 
+import ast
 import importlib.util
 import inspect
 import json
@@ -1195,7 +1196,7 @@ def test_the_security_policy_states_what_the_code_does():
     label = re.search(r'_button\("versionCheck", "([^"]+)"\)', screen).group(1)
     assert f"**{label}**" in security and screen.count("_check_version") == 2  # the definition and the button's connection
     assert len(re.findall(r"\bcheck_release\(", screen)) == 1
-    # The two calls the app makes itself, read from the code: X's embed service (a written post's words) and yt-dlp's own
+    # The two calls the app makes itself, read from the code: X's embed service (an X post's words) and yt-dlp's own
     # update, which the line asks for once each time the app starts working (download.update_ytdlp, run by worker_loop).
     from types import SimpleNamespace
     from urllib.parse import urlsplit
@@ -1207,3 +1208,42 @@ def test_the_security_policy_states_what_the_code_does():
     # The transcripts stay on the computer unless the optional backup is turned on.
     assert "sent anywhere" not in flat
     assert "stay on" in flat and "optional GitHub backup" in flat and "own private repository" in flat
+
+
+def fetch_post_users(sources: dict[str, str]) -> set[tuple[str, str]]:
+    """Every place that names ``fetch_post`` (the one call of X's embed service), as (module, the function it stands in, or
+    "" outside any), read with ``ast`` so a comment or an import line is not one. Fails on finding none."""
+    found: set[tuple[str, str]] = set()
+
+    def visit(module: str, node: ast.AST, inside: str) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            inside = node.name
+        if (isinstance(node, ast.Name) and node.id == "fetch_post") or (
+                isinstance(node, ast.Attribute) and node.attr == "fetch_post"):
+            found.add((module, inside))
+        for child in ast.iter_child_nodes(node):
+            visit(module, child, inside)
+
+    for module, text in sources.items():
+        visit(module, ast.parse(text), "")
+    assert found, "nothing names fetch_post"
+    return found
+
+
+def test_security_says_when_x_is_asked_for_a_posts_words():
+    """SECURITY.md says X's embed service is asked for an X post, with or without a video. That holds while its two callers
+    are the video route (``_words_of_post``) and the post with no video (``_file_post``): a new caller anywhere fails here
+    and sends the reader back to the sentence."""
+    security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    items = [" ".join(item.split()) for item in re.split(r"\n(?=- |\n|#)", security) if "X's embed service" in item]
+    assert items == ["- **X's embed service**, `publish.x.com`: only for an X post, with or without a video, to read its words."]
+    assert "no video" not in items[0]
+    sources = {path.name: path.read_text(encoding="utf-8") for path in (ROOT / "src" / "transcript_shelf").glob("*.py")}
+    callers = {("worker.py", "_file_post"), ("worker.py", "_words_of_post")}
+    assert fetch_post_users(sources) == callers
+    # The scan can fail: a new caller is found, by name or through the module, and so is a tree that holds none.
+    for call in ("fetch_post(url)", "xpost.fetch_post(url)"):
+        added = sources | {"mu_new.py": f"def mu_other(url):\n    return {call}\n"}
+        assert fetch_post_users(added) - callers == {("mu_new.py", "mu_other")}
+    with pytest.raises(AssertionError, match="nothing names fetch_post"):
+        fetch_post_users({"mu_new.py": "# fetch_post\n"})
