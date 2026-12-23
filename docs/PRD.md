@@ -3,13 +3,12 @@
 Small project. The numbered requirements, success measures and out-of-scope list live in the design documents:
 [2026-10-29 design](design/2026-10-29-study-transcriber-design.md) (Requirements, Success measures, Goals and
 non-goals), changed by the [2026-11-01 transcripts repo amendment](design/2026-11-01-transcripts-repo-design.md) and
-the [2026-11-02 engine amendment](design/2026-11-02-engine-without-buzz-design.md), and the
-[2026-11-20 amendment](design/2026-11-20-anyone-can-use-it-design.md) (usable without Ariel's setup). This page holds
-the problem, size
-and the tasks people come to do (added 2026-11-09), the message card and the releases (added 2026-12-05).
+the [2026-11-02 engine amendment](design/2026-11-02-engine-without-buzz-design.md), and the [2026-11-20
+amendment](design/2026-11-20-anyone-can-use-it-design.md) (usable by anyone). This page holds the problem, size and
+the tasks people come to do (added 2026-11-09), the message card and the releases (added 2026-12-05).
 
 ## Message card
-Approved by Ariel 2026-12-05. The name, look, page, video, README, release notes and portfolio entry quote it.
+Accepted 2026-12-05. The name, look, page, video, README, release notes and portfolio entry quote it.
 
 - **What it is:** a free Windows app that turns the videos you save on your phone into text notes in a folder on your
   laptop.
@@ -27,28 +26,27 @@ Approved by Ariel 2026-12-05. The name, look, page, video, README, release notes
   around a site's rules; that it runs on a Mac or an iPhone.
 
 ## Problem
-Ariel finds useful posts while scrolling on the phone and taps Save in TikTok, Facebook, Instagram and X, then never
-goes back to them. Getting what a video says into notes by hand takes about 2 to 3 minutes a video, at about 100 videos
-a week (an estimate, never measured).
+People find useful posts while scrolling on the phone and tap Save in TikTok, Facebook, Instagram and X, then never go
+back to them. Getting what a video says into notes by hand takes about 2 to 3 minutes a video; for the maintainer that
+is about 100 videos a week (an estimate, never measured).
 
 ## Who it's for
-Ariel first, on Ariel's own laptop and Android phone; Ariel decides. It is also a portfolio piece with its own landing
-page and download link (Ariel, 2026-11-19), so a stranger must be able to use it without Ariel's setup: no NVIDIA
+First, one person with a Windows laptop and an Android phone: its maintainer. It is also a portfolio piece with its
+own landing page and download link, so a stranger must be able to use it without the maintainer's setup: no NVIDIA
 graphics card, no Git, no Obsidian. They get a plain folder of transcripts and the text in the window, and can choose
-the study library later
-([2026-11-20 amendment](design/2026-11-20-anyone-can-use-it-design.md)). Each person runs their own copy, with their
-own folders and keys.
+the study library later ([2026-11-20 amendment](design/2026-11-20-anyone-can-use-it-design.md)). Each person runs
+their own copy, with their own folders and keys.
 
 ## Expected size
 One person; about 100 items a week, mostly 2 to 3 minute videos, some an hour or more; a burst of shares or pastes
-after a browsing session; a one-off catch-up of about 100 saved items. No growth planned. (Ariel, 2026-11-09)
+after a browsing session; a one-off catch-up of about 100 saved items. No growth planned (2026-11-09).
 
 ## Releases
-- **0.3.3, the public preview (this release):** the same unsigned per-user installer from the project's GitHub releases,
-  offered by the download page at https://transcript-shelf.arielmaningas.com/ with its fingerprint and what Windows
-  will show before it runs; X Articles are now saved in full.
-  It is published as a pre-release and is not promoted to a full release: no stranger has walked through a first
-  install yet (Ariel, 2026-12-09), so a later release carries that walk.
+- **0.3.3, the public preview (this release):** the same unsigned per-user installer from the project's GitHub
+  releases, offered by the download page at https://transcript-shelf.arielmaningas.com/ with its fingerprint and what
+  Windows will show before it runs; X Articles are now saved in full. It is published as a pre-release and is not
+  promoted to a full release: no stranger has walked through a first install yet, so a later release carries that
+  walk.
 - **0.3.2, the earlier preview:** long X posts are saved whole; an unsigned pre-release offered the same way.
 - **0.3.1, the earlier preview:** closing the window keeps the app running in the tray; an unsigned
   pre-release offered the same way.
@@ -65,11 +63,11 @@ No free tool files transcripts by platform and tags where Claude sessions can re
 2026-11-09.
 
 ## Tasks people come to do
-Approved by Ariel 2026-11-09. ✅ works today · 🔨 planned · ❓ a gap waiting for a decision.
+Accepted 2026-11-09. ✅ works today · 🔨 planned · ❓ a gap waiting for a decision.
 
 **Setting up**
 1. First setup on a laptop: programs, speech engine, transcripts repo, phone inbox and its laptop key, settings,
-   shortcut, a test link; for Ariel, or a stranger from the open-source guide. A stranger needs no NVIDIA card (the
+   shortcut, a test link; for the maintainer, or a stranger following the guide. A stranger needs no NVIDIA card (the
    processor is used) and no Git (a plain folder). 🔨 partly
 2. Set up the phone: install the share app, add its key, put "Send to Transcript Shelf" in the Share menu, try one share. 🔨
 3. Change a setting, or add a word that keeps coming out wrong. ✅ by editing a file
@@ -123,6 +121,7 @@ Approved by Ariel 2026-11-09. ✅ works today · 🔨 planned · ❓ a gap waiti
 Each task's steps, including what goes wrong:
 [2026-11-09 task steps](design/2026-11-09-task-steps-design.md).
 
-## Open questions
-- Tasks 17, 22 and 23 (❓): decided by Ariel while their steps are written.
-- How Ariel sees what happened (task 5 and 8) and whether the tool stays a text window: decided at the mockups.
+## Questions settled later
+Both in the [2026-11-09 task steps](design/2026-11-09-task-steps-design.md):
+- Tasks 17, 22 and 23 (❓): a video that can't be downloaded, removing a link, and deleting a transcript.
+- How people see what happened (tasks 5 and 8), and whether the tool stays a text window: it became a desktop window.

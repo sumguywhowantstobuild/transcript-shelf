@@ -1,11 +1,11 @@
-"""Task 0c: the app is called Transcript Shelf wherever people and Windows see its name, and nothing that an existing
-library carries was renamed with it.
+"""The app is called Transcript Shelf wherever people and Windows see its name, and nothing that an existing library
+carries was renamed with it.
 
 The library a 0.2.0 build made lives in ``tests/data/library_0_2_0`` (made by that code, with its labels in ``labels.json``);
-the renamed code has to read it, file into it and back it up, and has to write the same labels byte for byte. Task 0e
-renamed the code itself (``transcript_shelf``, the project ``transcript-shelf``): ``test_no_old_package_name_is_left``.
-Task 0f renamed the GitHub repository to ``transcript-shelf``, so its old address is no longer allowed anywhere (the old-name
-check below catches it, and ``test_the_releases_path_and_guide_address_name_the_renamed_repository`` names the new one)."""
+the renamed code has to read it, file into it and back it up, and has to write the same labels byte for byte. The code itself
+was renamed too (``transcript_shelf``, the project ``transcript-shelf``): ``test_no_old_package_name_is_left``. So was the
+GitHub repository, to ``transcript-shelf``: its old address is no longer allowed anywhere (the old-name check below catches
+it, and ``test_the_releases_path_and_guide_address_name_the_renamed_repository`` names the new one)."""
 
 import ast
 import hashlib
@@ -53,7 +53,7 @@ OLD_KEY_TARGET = "study-transcriber/inbox-key"
 
 # What stays, each by its exact text: the labels an existing library or working folder carries (from the 0.2.0 fixture), the
 # stored name of the marker's file inside the package and the dated design file's name. (The GitHub address was allowed
-# until Task 0f renamed the repository; the old one is now caught like any other old name.)
+# until the repository was renamed; the old one is now caught like any other old name.)
 ALLOWED = sorted({
     *(value for value in LABELS.values() if isinstance(value, str) and re.search(r"(?i)transcriber", value)),
     "study-transcriber-repo.txt",
@@ -95,8 +95,8 @@ def shown_strings(path: Path) -> list[str]:
     "Open Transcriber again", "Study transcriber", "study-transcriber folder", "TranscriberApp.exe", "transcriber.exe",
     "use transcriber add to", "`transcriber`", "STUDY_TRANSCRIBER_HOME", "Transcriber-Setup-0.2.0.exe",
     "you/transcriber-inbox", "Send to transcriber", "send-to-transcriber.json", "transcriber-uninstall.txt",
-    # Review finding 13: a heading in capitals, the name inside a longer capitalised label, and a label that is only the old
-    # command word (a string's quotes are gone by the time it is read, so the whole text is looked at).
+    # A heading in capitals, the name inside a longer capitalised label, and a label that is only the old command word (a
+    # string's quotes are gone by the time it is read, so the whole text is looked at).
     "TRANSCRIBER", "OPEN TRANSCRIBER", "TRANSCRIBER SETTINGS", "transcriber", "  transcriber\n", "Settings\ntranscriber\nHelp",
 ])
 def test_the_old_name_check_fires_on_every_old_spelling(text):
@@ -118,11 +118,11 @@ def test_the_old_name_check_lets_the_new_name_and_what_stays_pass(text):
 
 @pytest.fixture
 def git_isolated(tmp_path, monkeypatch):
-    """Review finding 4: the two tests that run real git (``init``, ``add``, ``commit``, ``update-ref``, ``push``) never meet
-    the caller's repository or settings. Every ``GIT_*`` variable the caller carries (``GIT_DIR``, ``GIT_WORK_TREE``,
-    ``GIT_INDEX_FILE``, an identity, extra config) is cleared first; then git reads a global config of the test's own (an
-    identity, no signing, no hooks, no auto line-ending change) and no system config, and may speak only to local files.
-    (As ``git_env`` in test_setup_steps, plus the repository-selection variables.)"""
+    """The two tests that run real git (``init``, ``add``, ``commit``, ``update-ref``, ``push``) never meet the caller's
+    repository or settings. Every ``GIT_*`` variable the caller carries (``GIT_DIR``, ``GIT_WORK_TREE``, ``GIT_INDEX_FILE``,
+    an identity, extra config) is cleared first; then git reads a global config of the test's own (an identity, no signing,
+    no hooks, no auto line-ending change) and no system config, and may speak only to local files. (As ``git_env`` in
+    test_setup_steps, plus the repository-selection variables.)"""
     for name in [name for name in os.environ if name.upper().startswith("GIT_")]:
         monkeypatch.delenv(name)
     config = tmp_path / "gitconfig"
@@ -244,7 +244,8 @@ def test_an_existing_library_opens_after_the_rename(tmp_path, monkeypatch, git_i
     assert taken.ok and taken.kept == () and "Folder ready" in taken.message
 
     # It recognises what a 0.2.0 build filed (the note's own front matter: ``video_id`` and ``url``; the note was written by that
-    # code, from the tree at the commit before this task), and files a new link with the command, the way the window's worker does.
+    # code, from the tree at the commit before the rename), and files a new link with the command, the way the window's worker
+    # does.
     old_rel = "youtube/2026-11-20-mu-a-made-up-talk-MUone.md"
     old_link, new_link = "https://www.youtube.com/v/MUone", "https://www.youtube.com/v/MUtwo"
     assert check_file(folder, old_rel) == []
@@ -319,8 +320,8 @@ def test_the_key_target_is_the_new_name_and_tests_never_touch_it(credential_targ
     assert credential.PRODUCTION_TARGET == "transcript-shelf/inbox-key"
     assert fake_credential.PRODUCTION_TARGET == credential.PRODUCTION_TARGET
     assert fake_credential.OLD_PRODUCTION_TARGET == OLD_KEY_TARGET
-    # Review finding 15: the lock that serialises the tests' use of the one Credential Manager keeps its old name, so a
-    # checkout from before the rename and this one still take turns.
+    # The lock that serialises the tests' use of the one Credential Manager keeps its old name, so a checkout from
+    # before the rename and this one still take turns.
     assert fake_credential.LOCK_NAME == "Local\\study-transcriber-tests-real-credential-store"
     assert credential_target.startswith("transcript-shelf/test-")  # the fixture's per-test name
     assert credential_target != credential.PRODUCTION_TARGET and credential.target() == credential_target
@@ -476,7 +477,7 @@ def test_the_old_and_new_apps_never_share_a_lock(tmp_path, monkeypatch):
     assert re.search(r'"transcript-shelf-"\s*\+', (PACKAGE / "instance.py").read_text(encoding="utf-8"))
 
 
-# ---- review fixes: the command word, and no real profile path in tracked files ---------------------------------------------
+# ---- the command word, and no real profile path in tracked files -----------------------------------------------------------
 
 def tracked_text_files() -> list[Path]:
     listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout.decode("utf-8")
@@ -486,8 +487,8 @@ def tracked_text_files() -> list[Path]:
 
 
 def test_the_command_word_is_never_glued_to_the_next_word(git_isolated):
-    """Review finding 18: a replacement once left ``tshelfadd`` and ``tshelf--cleanup`` in the command's own documentation. The
-    command word is never followed straight by a letter or by two dashes."""
+    """A replacement once left ``tshelfadd`` and ``tshelf--cleanup`` in the command's own documentation. The command word is
+    never followed straight by a letter or by two dashes."""
     glued = re.compile(r"(?<![A-Za-z])tshelf(?=[A-Za-z]|--)")
     found = {}
     files = tracked_text_files()
@@ -510,8 +511,8 @@ OLD_PACKAGE = re.compile(r"study_transcriber|name = \"study-transcriber\"")
 
 
 def test_no_old_package_name_is_left(git_isolated):
-    """Task 0e: the code's own name is ``transcript_shelf`` (the project ``transcript-shelf``) in every tracked file but the
-    dated design notes, the 0.2.0 library fixture and this file, which spells the old name to prove the checks fire."""
+    """The code's own name is ``transcript_shelf`` (the project ``transcript-shelf``) in every tracked file but the dated
+    design notes, the 0.2.0 library fixture and this file, which spells the old name to prove the checks fire."""
     found = {}
     listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], capture_output=True, check=True).stdout.decode("utf-8")
     names = [name for name in listed.split("\0") if name and not name.startswith(("docs/design/", "tests/data/"))]
@@ -543,8 +544,8 @@ OLD_REPOSITORY = re.compile(r"(?:sumguywhowantstobuild|<owner>)/study-transcribe
 
 
 def test_the_releases_path_and_guide_address_name_the_renamed_repository(git_isolated):
-    """Task 0f: the repository is ``sumguywhowantstobuild/transcript-shelf``; the app's version check and the phone guide's
-    link name it, and no tracked file but this one (and the dated notes and the 0.2.0 fixture) still holds the old address."""
+    """The repository is ``sumguywhowantstobuild/transcript-shelf``; the app's version check and the phone guide's link name
+    it, and no tracked file but this one (and the dated notes and the 0.2.0 fixture) still holds the old address."""
     assert net.RELEASES_PATH == "/repos/sumguywhowantstobuild/transcript-shelf/releases/latest"
     assert phone_screen.GUIDE_ADDRESS == "https://github.com/sumguywhowantstobuild/transcript-shelf/blob/main/docs/PHONE.md"
     found = {}
@@ -605,14 +606,14 @@ def installer_section_problems(section: str) -> list[str]:
 
 
 def test_the_setup_guide_names_the_real_releases_page_and_does_not_promise_a_signature():
-    """Task 0f review findings 2, 3 and (second review) 1, 2: the installer steps give the address a reader can open, say the
-    preview is unsigned, tell the reader to compare the hash, and never advise running an installer from a CI run (a pull
-    request's build is code nobody approved); before the first preview there is nothing to download."""
+    """The installer steps give the address a reader can open, say the preview is unsigned, tell the reader to compare the
+    hash, and never advise running an installer from a CI run (a pull request's build is code nobody approved); before the
+    first preview there is nothing to download."""
     text = (ROOT / "docs" / "SETUP.md").read_text(encoding="utf-8")
     start = text.index("### Installing from the installer")
     section = text[start:text.index("### Installing from source", start)]
     assert installer_section_problems(section) == []
-    # The check fires: on the sentence this task replaced, on a formatting change that must still pass, and on lost steps.
+    # The check fires: on the guide's earlier sentence, on a formatting change that must still pass, and on lost steps.
     old_sentence = ("1. Download it from `https://github.com/sumguywhowantstobuild/transcript-shelf/releases`. Publishing that hash "
                     "with a release, and signing the installer, come with the first release; until then, treat an installer as "
                     "trusted only if you built it yourself or got it from the project's own CI run.")
@@ -631,8 +632,8 @@ def test_the_setup_guide_names_the_real_releases_page_and_does_not_promise_a_sig
 
 
 def test_the_dated_installer_checks_in_the_setup_guide_say_they_are_of_the_earlier_build():
-    """Review finding 17: the November and 1 December installer checks predate the rename, so the guide says so and does not
-    let them stand for the renamed installer; the renamed build's own record is marked not yet recorded."""
+    """The November and 1 December installer checks predate the rename, so the guide says so and does not let them stand for
+    the renamed installer; the renamed build's own record is marked not yet recorded."""
     text = " ".join((ROOT / "docs" / "SETUP.md").read_text(encoding="utf-8").split())
     assert "Passed, on the earlier build (before it was renamed Transcript Shelf on 2026-12-03" in text
     assert "The renamed build: not yet" in text and "the renamed installer's own run is not yet recorded" in text

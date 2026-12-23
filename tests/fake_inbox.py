@@ -1,6 +1,6 @@
 """A stand-in for ``net.github`` that serves a phone inbox: open issues in pages, closes, statuses and failures from a
 script. It has ``net.github``'s signature, is passed through ``collect``'s ``github=`` parameter, never opens a socket and
-never changes an address (Task 14).
+never changes an address.
 
 Its shapes follow GitHub's REST documentation for issues (an issue is an object with ``id``, ``number``, ``title``,
 ``body`` that can be null, ``state`` and, for a pull request, a ``pull_request`` object); the page links are the ones

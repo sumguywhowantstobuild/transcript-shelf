@@ -1,13 +1,16 @@
 # Study transcriber: the speech engine without Buzz (design amendment)
 
-Amends `docs/design/2026-10-29-study-transcriber-design.md` and
-`docs/design/2026-11-01-transcripts-repo-design.md`. Where they differ, this document wins; everything it does not
-mention stays as approved. Status: reviewed 2026-11-02 by a fresh Claude Opus 5.5, because Codex was at its usage limit
-(1 high, 4 medium, 10 low; all acted on; re-check 1 medium and 4 lows fixed, 1 low parked). Approved by Ariel 2026-11-02.
+**Status:** Accepted, 2026-11-02. Partly superseded by [the usable-by-anyone
+design](2026-11-20-anyone-can-use-it-design.md) (the processor) and [the subtitle lines
+design](2026-11-26-short-subtitle-lines-design.md).
+
+Amends [the first design](2026-10-29-study-transcriber-design.md) and [the transcripts repo
+design](2026-11-01-transcripts-repo-design.md). Where they differ, this document wins; everything it does not mention
+stands.
 
 ## Why
 
-Decided with Ariel on 2026-11-02, during the build (milestones 1 and 2 merged, Task 10 committed on its branch):
+We will replace Buzz with a small helper that runs the same speech engine, because:
 
 1. **A frozen run blocks the line and the screen hides it.** Buzz froze once at start-up, on a plugin step it runs
    every start with no time limit (cause unproven). The window said "almost done" for 13 minutes, because its estimate
@@ -46,8 +49,8 @@ though which of the two is not proven. In that run the first caption took 143 s 
   how far through the video it is, and how long the step has run.
 - (New) A transcription that makes no progress for 10 minutes is stopped and shown under Failed with its audio kept, and
   the line carries on with the next link.
-- (Changed) The tool needs no Buzz installed. Ariel may uninstall Buzz (8.5 GB, plus 3.9 GB of its models) when ready;
-  this design does not do it.
+- (Changed) The tool needs no Buzz installed. The user may uninstall Buzz (8.5 GB, plus 3.9 GB of its models) when
+  ready; this design does not do it.
 
 ## The parts
 
@@ -100,9 +103,9 @@ tool (standard library only, as before)
 - **Laptop sleep does not count.** The clock can keep running while a laptop sleeps, so waking would otherwise kill a
   healthy run. The watcher counts in ticks of about a second, and a gap between ticks counts as one tick.
 - **What happens at the limit:** the helper and its children are killed, and the link fails at step `transcribe` with
-  `No new text for 10 minutes, so the run was stopped. The audio is kept at: <path>`. `retry` brings it back and reuses
-  the audio, as every failure does. It is not retried automatically: a run that froze once should not hold the line a
-  second time without Ariel seeing it.
+  `No new text for 10 minutes, so the run was stopped. The audio is kept at: <path>`. `retry` brings it back and
+  reuses the audio, as every failure does. It is not retried automatically: a run that froze once should not hold the
+  line a second time without the user seeing it.
 - **A kill that does not take.** A process stuck in a graphics driver may not die at once, and `venv\Scripts\python.exe`
   is a launcher with the real interpreter as its child, so the kill goes down the tree. The launcher's exit alone proves
   nothing, because the interpreter can outlive it. So after the kill the runner waits up to 60 seconds for both the
@@ -231,8 +234,7 @@ note, the check, the write, the outbox, commits and pushes.
 
 - Using the processor when the graphics card is not available.
 - Choosing the model in settings.
-- Uninstalling Buzz: Ariel's call, after this has been used for a while. The tracker's "remove the unused turbo model"
-  item goes with it.
+- Uninstalling Buzz and its unused turbo model: the user's choice, after this has been used for a while.
 - A local video file as input. Today, Buzz by hand is the only route for a video the tool cannot download, which is worth
   weighing before uninstalling it. Add this if that case turns out to matter.
 - A time limit on the whole step. Progress is what shows a run is alive; a long video is not a stuck one.

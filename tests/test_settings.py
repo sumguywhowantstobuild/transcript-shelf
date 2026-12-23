@@ -186,7 +186,7 @@ def test_value_copied_as_path_loses_its_quotes(tmp_path, quoted):
     assert s.word_list == 'say "hi", n8n'  # only a pair around the whole value is removed
 
 
-# ---- THEME, INBOX_REPO and KEYS_EXPIRE_ON (Task 13) --------------------------------------------------------------
+# ---- THEME, INBOX_REPO and KEYS_EXPIRE_ON ------------------------------------------------------------------------
 
 def test_the_new_names_default_to_dark_no_inbox_and_no_expiry(tmp_path):
     s = load_settings(tmp_path, LAPTOP)
@@ -345,7 +345,7 @@ def test_the_stamp_changes_with_the_bytes_and_not_with_a_touch(tmp_path):
     assert file_stamp(tmp_path) != first
 
 
-# ---- KEEP_AS and ENGINE_DEVICE (Task 22, half 1: folder mode) ---------------------------------------------------------
+# ---- KEEP_AS and ENGINE_DEVICE ----------------------------------------------------------------------------------------
 
 def test_missing_or_empty_mode_and_device_read_as_library_gpu(tmp_path):
     from transcript_shelf.settings import DEVICES, KEEP_AS_VALUES
@@ -417,11 +417,11 @@ def test_write_values_can_write_the_two_new_names(tmp_path):
     assert (tmp_path / "settings.env").read_text(encoding="utf-8") == "WORD_LIST=a.\nKEEP_AS=folder\nENGINE_DEVICE=cpu\n"
 
 
-# ---- fix round: ENGINE_PATH with no name; one write at a time ---------------------------------------------------------------
+# ---- ENGINE_PATH with no name; one write at a time --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("value", ["C:\\", "C:/", "C:", "\\", "/", ".", "..", "eng\\.."])
 def test_an_engine_path_with_no_folder_name_is_a_settings_problem_naming_its_line(tmp_path, value):
-    """Finding 21: a drive root has no name, so the folders ``.new`` and ``.old`` have no place beside it."""
+    """A drive root has no name, so the folders ``.new`` and ``.old`` have no place beside it."""
     write_settings(tmp_path, f"# first\nENGINE_PATH={value}\n")
     with pytest.raises(SettingsError) as raised:
         load_settings(tmp_path, LAPTOP)
@@ -436,8 +436,8 @@ def test_an_engine_path_with_a_name_is_still_read(tmp_path, value):
 
 
 def test_overlapping_writes_never_lose_an_edit_when_each_reads_the_file_as_it_is_now(tmp_path, monkeypatch):
-    """Finding 5: a Save and the device switch write from different threads. The whole read, stamp check, merge and replace is
-    one step: the second writer reads what the first wrote, so both edits are in the file."""
+    """A Save and the device switch write from different threads. The whole read, stamp check, merge and replace is one step:
+    the second writer reads what the first wrote, so both edits are in the file."""
     import threading
 
     from transcript_shelf import settings as settings_module
@@ -525,7 +525,7 @@ def test_every_write_has_a_temporary_name_of_its_own(tmp_path, monkeypatch):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["settings.env"]  # none left behind
 
 
-# ---- the device a running worker follows (Task 22, half 2) -----------------------------------------------------------
+# ---- the device a running worker follows -----------------------------------------------------------------------------
 
 def test_live_settings_hold_the_device_and_keep_the_two_value_get():
     from transcript_shelf.settings import LiveSettings
@@ -588,7 +588,7 @@ def test_live_settings_device_is_safe_to_read_while_it_changes():
 
 
 def test_the_backup_address_has_a_change_counter_that_counts_every_transition():
-    """Task 22 fix round (findings 9 and 10): a worker can tell that the address changed, and changed back, since it looked."""
+    """A worker can tell that the address changed, and changed back, since it looked."""
     from transcript_shelf.settings import LiveSettings
 
     live = LiveSettings("A.", "https://github.com/o/n.git")

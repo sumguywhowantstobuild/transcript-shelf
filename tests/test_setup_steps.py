@@ -1,4 +1,4 @@
-"""The first-setup logic (Task 16, half 1): the steps' checks, the engine setup on its own thread, the transcripts folder
+"""The first-setup logic: the steps' checks, the engine setup on its own thread, the transcripts folder
 step in both modes, the backup's test push, the shortcuts, Make it a study library and the live mode the worker follows.
 
 Real git runs on temporary folders with a test identity and settings kept in a temporary global config (never the
@@ -183,7 +183,7 @@ def snapshot(folder: Path, with_git: bool = True) -> dict[str, bytes | None]:
 
 def test_the_steps_and_their_names():
     assert steps.STEPS == ("programs", "engine", "folder", "phone", "shortcut", "test")
-    assert steps.REQUIRED_STEPS == ("programs", "engine", "folder")  # Try one link is recommended, not needed (Task 16b)
+    assert steps.REQUIRED_STEPS == ("programs", "engine", "folder")  # Try one link is recommended, not needed
     assert (steps.SETUP_DONE_KEY, steps.MARKS_KEY, steps.TEST_ITEM_KEY) == ("setup_done", "setup_marks", "setup_test_item")
     assert steps.CONVERSION_RECORD == "library-conversion.json"
     assert steps.CONVERSION_ID_FILE == "study-transcriber-conversion"
@@ -779,7 +779,7 @@ def test_try_clip_leaves_other_run_folders_alone(home, settings, monkeypatch):
 # ---- the transcripts folder ----------------------------------------------------------------------------------------
 
 def test_suggested_folder_is_in_the_user_folder_not_documents(tmp_path, monkeypatch):
-    """Documents is guarded by Windows' ransomware protection when it is on (Task 19 live check); the user folder is not."""
+    """Documents is guarded by Windows' ransomware protection when it is on; the user folder is not."""
     user = tmp_path / "Users" / "someone"
     monkeypatch.setattr(steps, "_known_folder", lambda which: {"profile": user, "documents": user / "Documents"}.get(which))
     assert steps.suggested_folder() == user / "Transcripts"
@@ -838,7 +838,7 @@ def test_a_folder_the_protection_will_not_let_be_made_names_it_with_what_to_do(t
     assert str(tmp_path / "Users" / "someone" / "Transcripts") in result.message  # a place it does not guard
     assert repo.ALLOW_PATH in result.message  # or allow Transcript Shelf, by Windows Security's own path
     assert "Recently blocked apps" in result.message and "TranscriptShelf.exe" in result.message  # what to pick there
-    assert "Programs" not in result.message  # no long install path to type (Task 19 live re-run)
+    assert "Programs" not in result.message  # no long install path to type
 
 
 def test_the_protections_real_refusal_of_a_new_folder_names_it(tmp_path, home, settings, monkeypatch):
@@ -1904,7 +1904,7 @@ def test_a_resumed_run_that_fails_before_the_commit_leaves_the_earlier_git_alone
     assert steps.make_library(home, used, preview_of(home, used), WorkerGate()).ok
 
 
-# ---- Task 17, parked finding 12 of Task 16: a leftover record of a library that is already finished ------------------------
+# ---- a leftover record of a library that is already finished ---------------------------------------------------------------
 
 def finished_library_with_a_leftover_record(home, notes_folder):
     """A conversion that did finish (the library is committed and ``KEEP_AS=library`` is saved for its folder) whose record was
@@ -2101,7 +2101,7 @@ def test_a_folder_worker_with_no_conversion_never_calls_git(tmp_path, settings, 
 
 
 def test_the_real_class_of_each_name_the_other_half_imports():
-    """The names the screens' half is told to import, with the shapes the frozen connection gives."""
+    """The names the screens import, with the shapes they rely on."""
     import dataclasses
     import inspect
 
@@ -2130,13 +2130,13 @@ def test_the_real_class_of_each_name_the_other_half_imports():
         assert set(parameters) <= set(names), (name, names)
 
 
-# ---- the fix round: findings 1 to 20 and 27 of the Task 16 review (half 1) ---------------------------------------------
+# ---- the test push, the conversion, a folder setup did not make, the hold on the worker --------------------------------
 
 CHANGED_FOLDER = "The folder changed while the backup was being checked. Test the backup again."
 
 
 def test_the_test_commit_takes_nothing_that_is_staged(library, home):
-    """Finding 1: ``git commit --allow-empty`` alone takes whatever is staged; the test commit takes only itself."""
+    """``git commit --allow-empty`` alone takes whatever is staged; the test commit takes only itself."""
     folder = library.transcripts
     (folder / "private.txt").write_text("private", encoding="utf-8")
     git(folder, "add", "--", "private.txt")
@@ -2150,7 +2150,7 @@ def test_the_test_commit_takes_nothing_that_is_staged(library, home):
 
 
 def test_library_note_count_counts_the_notes_committed_on_main(library, tmp_path):
-    """Finding 2: the confirm text says how much history a test push would send."""
+    """The confirm text says how much history a test push would send."""
     folder = library.transcripts
     assert steps.library_note_count(folder) == 0  # a fresh library: the scaffold is not a note
     write_note(folder)
@@ -2169,7 +2169,7 @@ def test_library_note_count_counts_the_notes_committed_on_main(library, tmp_path
 
 
 def test_conversion_clears_a_backup_address_left_from_folder_mode(home, notes_folder, with_identity, monkeypatch):
-    """Finding 3: a dormant address must not be used by the new library unasked, and mode and address change in one write."""
+    """A dormant address must not be used by the new library unasked, and mode and address change in one write."""
     used, folder, rels = notes_folder
     assert steps.save_values(home, {"TRANSCRIPTS_REMOTE": ADDRESS, "WORD_LIST": "Kept words."}) is None
     used = replace(used, transcripts_remote=ADDRESS)
@@ -2188,7 +2188,7 @@ def test_conversion_clears_a_backup_address_left_from_folder_mode(home, notes_fo
 
 
 def test_an_unborn_git_that_setup_did_not_make_is_refused_untouched(tmp_path, home, settings, with_identity):
-    """Finding 4: an empty repository somebody else made is not taken over (its config, branch and hooks stay theirs)."""
+    """An empty repository somebody else made is not taken over (its config, branch and hooks stay theirs)."""
     folder = tmp_path / "Library"
     folder.mkdir()
     git(folder, "init", "-q", "-b", "trunk")
@@ -2217,7 +2217,7 @@ def test_a_repo_setup_made_is_resumed_by_its_own_mark(tmp_path, home, settings, 
 
 @pytest.mark.parametrize("change", ["mode", "other folder", "not the top folder", "marker not committed"])
 def test_test_push_refuses_a_changed_folder_or_mode(library, home, tmp_path, change):
-    """Finding 5 (the check's side): the folder and mode the check was made for must still be the ones that are pushed."""
+    """The folder and mode the check was made for must still be the ones that are pushed."""
     folder = library.transcripts
     used = library
     if change == "mode":
@@ -2263,7 +2263,7 @@ def test_test_push_needs_the_folder_it_was_checked_for(library, home, tmp_path):
 
 
 def test_conversion_refuses_a_note_that_changed_after_the_preview(home, notes_folder, with_identity):
-    """Finding 6: a listed note that no longer passes the transcript checker is never committed."""
+    """A listed note that no longer passes the transcript checker is never committed."""
     used, folder, rels = notes_folder
     preview = preview_of(home, used)
     (folder / rels[0]).write_text("# Somebody's private text\n\nnothing like a transcript.\n", encoding="utf-8")
@@ -2276,7 +2276,7 @@ def test_conversion_refuses_a_note_that_changed_after_the_preview(home, notes_fo
 
 
 def test_conversion_refuses_a_note_that_changed_just_before_staging(home, notes_folder, with_identity):
-    """Finding 6, the later moment: the check is made again right before the files are staged."""
+    """The check is made again right before the files are staged."""
     used, folder, rels = notes_folder
     preview = preview_of(home, used)
     original = (folder / "README.md").read_bytes()
@@ -2293,7 +2293,7 @@ def test_conversion_refuses_a_note_that_changed_just_before_staging(home, notes_
 
 
 def test_make_library_publishes_library_before_the_hold_is_given_back(home, notes_folder, with_identity):
-    """Finding 9: the worker's next link already sees library mode."""
+    """The worker's next link already sees library mode."""
     used, folder, rels = notes_folder
     gate = WorkerGate()
     seen: list[tuple] = []
@@ -2323,7 +2323,7 @@ def test_a_publish_that_fails_does_not_undo_the_conversion(home, notes_folder, w
 
 
 def test_a_marker_with_other_bytes_is_committed_as_it_is(tmp_path, home, settings, with_identity):
-    """Finding 13: folder setup keeps such a marker, so converting that folder must not stall on it."""
+    """Folder setup keeps such a marker, so converting that folder must not stall on it."""
     folder = tmp_path / "Mine"
     folder.mkdir()
     (folder / repo.MARKER).write_bytes(b"my own marker\n")
@@ -2340,7 +2340,7 @@ def test_a_marker_with_other_bytes_is_committed_as_it_is(tmp_path, home, setting
 
 
 def test_the_engine_is_held_through_the_clip_and_the_device_save(home, settings, monkeypatch):
-    """Finding 14: one hold from the setup to the saved device; no link and no second setup slips in meanwhile."""
+    """One hold from the setup to the saved device; no link and no second setup slips in meanwhile."""
     gate = WorkerGate()
     setup, clip = FakeSetup(hold=False), FakeClip(hold=True)
     saved_while: list[bool] = []
@@ -2365,8 +2365,8 @@ def test_the_engine_is_held_through_the_clip_and_the_device_save(home, settings,
 
 @pytest.mark.parametrize("mode", ["folder", "library"])
 def test_a_relative_folder_is_resolved_like_the_settings_do(tmp_path, home, settings, with_identity, monkeypatch, mode):
-    """Finding 18: the folder prepared, checked and saved is one absolute place: the working folder's, as ``load_settings``
-    reads a relative setting."""
+    """The folder prepared, checked and saved is one absolute place: the working folder's, as ``load_settings`` reads a
+    relative setting."""
     elsewhere = tmp_path / "somewhere-else"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
@@ -2381,7 +2381,7 @@ def test_a_relative_folder_is_resolved_like_the_settings_do(tmp_path, home, sett
 
 
 def test_a_big_collection_converts_though_its_paths_pass_the_command_line_limit(home, notes_folder, with_identity):
-    """Finding 19: Windows allows about 32,000 characters on a command line; the paths go in a file instead."""
+    """Windows allows about 32,000 characters on a command line; the paths go in a file instead."""
     used, folder, rels = notes_folder
     text = (folder / rels[0]).read_text(encoding="utf-8")
     names = [f"youtube/2026-11-20-{'a' * 100}-{number:04d}.md" for number in range(450)]
@@ -2434,7 +2434,7 @@ class _Breaking:
 
 @pytest.mark.parametrize("name", ["transcripts.base", "README.md"])
 def test_a_scaffold_write_that_fails_halfway_leaves_nothing_behind(home, notes_folder, with_identity, monkeypatch, name):
-    """Finding 20: the half-written file is the run's own, so the rollback removes it (a README that is new included)."""
+    """The half-written file is the run's own, so the rollback removes it (a README that is new included)."""
     used, folder, rels = notes_folder
     if name == "README.md":
         (folder / "README.md").unlink()  # none there: the library README is created new

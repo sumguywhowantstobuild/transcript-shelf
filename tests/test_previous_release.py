@@ -1,4 +1,4 @@
-"""Plan 4 Task 10a: what scripts/previous_release.py decides, run against made-up answers shaped like GitHub's own.
+"""What scripts/previous_release.py decides, run against made-up answers shaped like GitHub's own.
 
 The installer build (.github/workflows/build-installer.yml) upgrades from the last published release as well as from its own
 build: this script finds that release, downloads its installer once, and verifies every part of it (GitHub's digest, the
@@ -228,8 +228,8 @@ def world(tmp_path):
 
 
 def test_the_pick_and_the_digest_read_are_the_guards_own_functions_so_the_release_judges_a_version_as_the_build_does():
-    """Task 2 moved the rules for versions, the withdrawn mark and GitHub's digest into the guard (``ship`` and ``authorize``
-    judge a version with them); this script imports them, so the build's upgrade check and the release cannot disagree."""
+    """The rules for versions, the withdrawn mark and GitHub's digest live in the guard (``ship`` and ``authorize`` judge a
+    version with them); this script imports them, so the build's upgrade check and the release cannot disagree."""
     for name in ("version_key", "is_withdrawn", "pick_previous", "github_digest"):
         assert getattr(pr(), name) is getattr(guard(), name), name
     assert guard().version_key("0.2.10") > guard().version_key("0.2.9")
@@ -266,7 +266,7 @@ def test_the_pick_is_the_highest_published_version_by_number(world, capsys):
 
 def test_a_withdrawn_release_is_never_the_pick(world, capsys):
     """The project withdraws a release by keeping it as a pre-release with a withdrawn line in its notes (UPKEEP.md, "Going
-    back"; the withdrawal rule of the release plan). A withdrawn v0.3.0 beside v0.2.0 picks v0.2.0, so the fix release is not
+    back"; the withdrawal rule). A withdrawn v0.3.0 beside v0.2.0 picks v0.2.0, so the fix release is not
     held up by installing the very release that was withdrawn, and the withdrawn one is never downloaded."""
     w = world(candidate="0.3.1", published="v0.2.0")
     w.publish("v0.3.0", body="Withdrawn: the clean-up box hangs on a clean machine. Use v0.2.0 until the fix.\n")

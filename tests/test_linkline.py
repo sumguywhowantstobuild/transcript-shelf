@@ -151,7 +151,7 @@ def test_fuzz_accepted_links_are_safe_and_fast():
     assert slowest < 1.0, f"slowest parse_line took {slowest:.3f}s"
 
 
-# ---- typed remove N, retry N, clear N (Task 7) ------------------------------------------------------------------
+# ---- typed remove N, retry N, clear N ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("text, expected", [
     ("remove 3", Command("remove", 3)),
@@ -253,7 +253,7 @@ def test_again_then_a_bad_topic_is_still_refused():
     assert parse_line("https://x/1 again -x") == Refusal("https://x/1 again -x", "the topic starts with a dash")
 
 
-# ---- a video file in place of a link (Task 10) -----------------------------------------------------------------------
+# ---- a video file in place of a link ---------------------------------------------------------------------------------
 
 FULL_LOCATION = "use the file's full location, like C:\\Videos\\talk.mp4"
 

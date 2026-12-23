@@ -1,4 +1,4 @@
-"""The phone button: the HTTP Shortcuts import file ``phone/send-to-transcript-shelf.json`` (Task 15, half 1).
+"""The phone button: the HTTP Shortcuts import file ``phone/send-to-transcript-shelf.json``.
 
 The file is read as data (no phone is needed): its shape is checked against the importer of HTTP Shortcuts 4.10.0
 (MIT, https://github.com/Waboodoo/HTTP-Shortcuts, tag ``v4.10.0``: ``import_export/ImportExport.kt``, ``models/``,
@@ -22,7 +22,7 @@ FILE = "phone/send-to-transcript-shelf.json"
 PACKAGE = Path(resources.__file__).parent
 PYPROJECT = PACKAGE.parent.parent / "pyproject.toml"
 
-# The words, exactly (design Task 4, plus the 404 case the phone try added).
+# The words, exactly (``NO_INBOX`` is for a 404, and for a 403 that is not a limit).
 NO_LINK = "Not sent: there's no link in this share."
 NO_CONNECTION = "Not sent: no connection. Share it again when you're online."
 NO_ANSWER = "Not sent: GitHub didn't answer. Share it again in a minute."
@@ -30,7 +30,7 @@ KEY_REFUSED = "Not sent: the phone key was refused. Make a new key (phone guide,
 NO_INBOX = "Not sent: the inbox wasn't found, or the key can't see it. Check the inbox name and the key's permission."
 PUBLIC_INBOX = "Not sent: the inbox is public. Make it private on GitHub, then share again."
 SAVED = "Saved to inbox"
-TITLE = "Not sent"  # the title of every failure dialog (finding 13)
+TITLE = "Not sent"  # the title of every failure dialog
 ALL_MESSAGES = [NO_LINK, NO_CONNECTION, NO_ANSWER, KEY_REFUSED, NO_INBOX, PUBLIC_INBOX]
 SHARED_WORDS = [NO_CONNECTION, NO_ANSWER, KEY_REFUSED, NO_INBOX]  # in the prepare and the failure script, word for word
 TEST_INBOX = "MU-owner/MU-inbox"
@@ -368,8 +368,7 @@ def test_success_is_a_toast_and_the_app_shows_no_failure_of_its_own(shortcut):
 
 
 def test_the_file_ships_as_package_data():
-    """The file is listed in ``pyproject.toml``'s package data and found on disk by that list (as ``fonts/*`` is;
-    the engine's files go into the installer's bundle with the rest of the package in a later task)."""
+    """The file is listed in ``pyproject.toml``'s package data and found on disk by that list (as ``fonts/*`` is)."""
     config = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     patterns = config["tool"]["setuptools"]["package-data"]["transcript_shelf"]
     listed = {path for pattern in patterns for path in PACKAGE.glob(pattern)}
@@ -466,7 +465,7 @@ def share(text: str, encode=_app_encoding, http=None) -> dict:
 
 
 LINK_CASES = [
-    # (what the app shared, the link sent). The four apps share the link alone (phone try, 2026-11-17); other apps or
+    # (what the app shared, the link sent). The four apps share the link alone (checked on a phone, 2026-11-17); other apps or
     # versions may put words around it.
     ("https://vt.tiktok.com/MU-code/", "https://vt.tiktok.com/MU-code/"),
     ("https://www.instagram.com/reel/MU-reel/?rpxt=MU-code", "https://www.instagram.com/reel/MU-reel/?rpxt=MU-code"),
@@ -506,7 +505,7 @@ def test_script_finds_the_first_link_and_sends_it_as_the_title(shortcut, tmp_pat
 
 
 # The collector's rule (Links accepted: http or https, no whitespace, at most 2048 characters) and the phone's own:
-# a host with at least one dot and no user info (finding 8).
+# a host with at least one dot and no user info.
 LONG_OK = "https://example.invalid/" + "a" * (2048 - len("https://example.invalid/"))
 assert len(LONG_OK) == 2048
 BOUNDARY_LINKS = [
@@ -568,7 +567,7 @@ def test_a_share_that_was_not_json_encoded_is_still_read(shortcut, tmp_path):
     assert result["error"] is None and result["dialogs"] == [] and result["set"] == {"link": "https://example.invalid/MU-plain"}
 
 
-# ---- the privacy check: the inbox must say "private" right now, before every share (finding 1) ------------------------
+# ---- the privacy check: the inbox must say "private" right now, before every share ------------------------------------
 
 PRIVACY_MESSAGE_CASES = [
     # (what GitHub or the network answered, the one dialog)

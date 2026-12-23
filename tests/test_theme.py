@@ -142,9 +142,9 @@ def test_system_mode_follows_qt_colour_scheme(app, monkeypatch, scheme, expected
                                           ("sepia", Qt.ColorScheme.Dark)])
 def test_the_title_bar_follows_the_theme_chosen(app, monkeypatch, mode, scheme):
     """Windows draws each window's title bar in Qt's colour scheme: the app sets it to its own theme, so a dark window
-    never has a light bar (Ariel's walk 2026-12-02). The tests' offscreen platform ignores the scheme, so the call is
-    recorded; on the real Windows platform the bar was read back dark and light (DWMWA_USE_IMMERSIVE_DARK_MODE), also on a
-    window already open, 2026-12-02."""
+    never has a light bar. The tests' offscreen platform ignores the scheme, so the call is recorded; on the real Windows
+    platform the bar was read back dark and light (DWMWA_USE_IMMERSIVE_DARK_MODE), also on a window already open,
+    2026-12-02."""
     calls = []
     monkeypatch.setattr(type(app.styleHints()), "setColorScheme", lambda self, s: calls.append(s))
     theme.apply(app, mode)
@@ -165,8 +165,8 @@ def test_system_mode_hands_the_title_bar_back_to_windows(app, monkeypatch):
 
 
 def test_the_font_lists_end_with_the_emoji_and_symbol_families():
-    """Plan 4 design D9: after the existing fallbacks come Segoe UI Emoji and Windows 11's Sans Serif Collection, which has
-    the rare symbols titles carry (U+AA5C, a Cham sign used as decoration on X, drew as an empty box in 0.2.0)."""
+    """After the existing fallbacks come Segoe UI Emoji and Windows 11's Sans Serif Collection, which has the rare symbols
+    titles carry (U+AA5C, a Cham sign used as decoration on X, drew as an empty box in 0.2.0)."""
     assert theme.SANS == ["IBM Plex Sans", "Segoe UI", "sans-serif", "Segoe UI Emoji", "Sans Serif Collection"]
     assert theme.MONO == ["IBM Plex Mono", "Consolas", "monospace", "Segoe UI Emoji", "Sans Serif Collection"]
 
@@ -219,7 +219,7 @@ def test_a_title_with_an_emoji_or_rare_symbol_is_drawn_without_the_missing_glyph
     lines = [line.split() for line in done.stdout.splitlines()]
     has_collection = lines[0] == ["collection", "True"]
     if "꩜" in title and not has_collection:
-        # Windows 10 has no Sans Serif Collection: the box stays there, as in 0.2.0 (design D9). On CI a skip would hide it.
+        # Windows 10 has no Sans Serif Collection: the box stays there, as in 0.2.0. On CI a skip would hide it.
         assert not os.environ.get("CI"), "Sans Serif Collection is missing on the CI runner"
         pytest.skip("this Windows has no Sans Serif Collection")
     titles = [(int(total), int(missing)) for kind, total, missing in lines[1:] if kind == "title"]
@@ -252,8 +252,8 @@ def test_eliding_never_splits_an_emoji(app):
 @pytest.mark.parametrize("mode", ["dark", "light"])
 @pytest.mark.parametrize("role, tone", [("primary", None), ("outlined", None), ("outlined", "accent"), ("outlined", "danger")])
 def test_disabled_amber_and_outlined_buttons_look_disabled(app, qtbot, mode, role, tone):
-    """Plan 4 design D11: a disabled amber or outlined button looked exactly like an enabled one (the only disabled rules were
-    the library dialog's and the Read rail's); now its text is muted and its fill or border drops back."""
+    """A disabled amber or outlined button looked exactly like an enabled one (the only disabled rules were the library
+    dialog's and the Read rail's); now its text is muted and its fill or border drops back."""
     from PySide6.QtWidgets import QPushButton
 
     theme.apply(app, mode)

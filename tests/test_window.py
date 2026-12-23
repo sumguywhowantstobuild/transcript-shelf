@@ -3,8 +3,8 @@ buttons, notices, and that only the main thread touches a widget. Offscreen Qt; 
 clocks so no test waits on real time.
 
 The new lists are tested against ``FakeLine`` (below), a line kept in memory that answers exactly the protocol the
-window reads. The tests that use the ``line`` fixture (the real in-memory line and the one on disk) are the ones that
-need the logic half's code as well."""
+window reads. The tests that use the ``line`` fixture (the real in-memory line and the one on disk) run the real
+line's code as well."""
 
 import html
 import json
@@ -53,10 +53,10 @@ class Clock:
 
 
 class FakeLine:
-    """The line as the frozen connection describes it, kept in memory and nothing more: ``add``, ``next``, ``fail``,
-    ``done(id, filed)``, ``remove``, ``retry``, ``clear``, ``retry_failed``, ``clear_failed``, ``snapshot`` and
-    ``filed_today``. Its items are ``SimpleNamespace`` with every ``Item`` attribute name, its filed rows
-    ``SimpleNamespace`` with the ``FiledNote`` names (newest first). ``calls`` records what the window asked of it."""
+    """The line's protocol, kept in memory and nothing more: ``add``, ``next``, ``fail``, ``done(id, filed)``,
+    ``remove``, ``retry``, ``clear``, ``retry_failed``, ``clear_failed``, ``snapshot`` and ``filed_today``. Its items
+    are ``SimpleNamespace`` with every ``Item`` attribute name, its filed rows ``SimpleNamespace`` with the
+    ``FiledNote`` names (newest first). ``calls`` records what the window asked of it."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -610,9 +610,9 @@ def test_a_very_long_reply_does_not_widen_the_window(make_fake, qtbot, box, fake
     stage("the reply and the title", lambda: window.replyLine.isVisible() and window.nowTitle.text() == "T" * 3000)
     stage("one row in each list", lambda: len(rows(window)) == 1 and len(waiting_rows(window)) == 1
           and len(needs_rows(window)) == 1)
-    # Judged once the layout has settled: in 4 of about 12 full runs during Task 22 the hint read 463 at this point
-    # and the test passed on re-run (cause unknown; never reproduced on demand). Long text that really widens the
-    # window never settles, so it still fails here, and the message names the widest parts for the next look.
+    # Judged once the layout has settled: in 4 of about 12 full runs the hint read 463 at this point and the test
+    # passed on re-run (cause unknown; never reproduced on demand). Long text that really widens the window never
+    # settles, so it still fails here, and the message names the widest parts for the next look.
     try:
         stage("the layout to settle", lambda: window.centralWidget().minimumSizeHint().width() <= window.minimumWidth())
     except pytest.fail.Exception:  # the stage said what it waited for; add which parts are the widest
@@ -628,7 +628,7 @@ RECYCLE_WORDS = ("Not deleted: the Recycle Bin on this drive is off or too small
 
 
 def test_a_long_reply_wraps_onto_a_second_line_instead_of_being_cut(make_fake, qtbot):
-    """Plan 4 design, "When it goes wrong": a reply too long for the line runs onto a second one; nothing is cut."""
+    """A reply too long for the line runs onto a second one; nothing is cut."""
     window = make_fake()
     window.show_reply(Reply("plain", "Added as number 3."))
     QApplication.processEvents()
@@ -793,8 +793,8 @@ def test_remove_button_removes_that_link_and_says_how_to_put_it_back(make_fake, 
 
 
 def test_refresh_draws_the_line_now_and_says_from_a_command(make_fake, qtbot, fake):
-    """The command sent ``refresh`` after adding links (Task 17): the window reads the line again at once, not at its next
-    timer tick, and a row the command added says so."""
+    """The command sent ``refresh`` after adding links: the window reads the line again at once, not at its next timer
+    tick, and a row the command added says so."""
     window = make_fake(poll_ms=3_600_000)  # drawn once; the timer will not redraw during the test
     assert waiting_rows(window) == []
     fake.seed("https://www.tiktok.com/a", "python", source="command")
@@ -1284,7 +1284,7 @@ def test_obsidian_that_cannot_open_says_so(make_fake, qtbot, error):
     assert window.replyLine.property("kind") == "bad"
 
 
-# ---- Open in Obsidian when Obsidian does not know the folder (Task 21f, live check L7) -------------------------------
+# ---- Open in Obsidian when Obsidian does not know the folder ---------------------------------------------------------
 
 OBSIDIAN_WORDS = ("Obsidian doesn't know this folder yet. In Obsidian, use Open folder as vault on {folder}, then press "
                   "Open in Obsidian again.")
@@ -1322,7 +1322,7 @@ def test_open_in_obsidian_opens_nothing_for_a_folder_missing_from_a_readable_lis
 
 @pytest.mark.parametrize("vaults, expect_obsidian", [
     ("the folder", True),        # Obsidian knows the folder: the note opens there
-    ("a parent", True),          # a larger vault holding the folder counts (design D2)
+    ("a parent", True),          # a larger vault holding the folder counts
     ("elsewhere", False),        # a readable list without it: Windows' own app, exactly as in 0.2.0 (no reply)
     (None, False),               # no list (no Obsidian, or unreadable): Windows' own app
 ])
@@ -2256,7 +2256,7 @@ def test_state_colours_of_the_new_parts_are_readable(mode):
 # ---- the worker never touches a widget -------------------------------------------------------------------------
 
 def test_worker_never_touches_widgets(make, qtbot, box, line, monkeypatch):
-    from transcript_shelf.line import FiledNote  # the logic half's name
+    from transcript_shelf.line import FiledNote  # the real line's own class
 
     main_thread = threading.get_ident()
     window = make()
@@ -2322,7 +2322,7 @@ def test_worker_never_touches_widgets(make, qtbot, box, line, monkeypatch):
     assert off_main == []
 
 
-# ---- the real line (needs the logic half's code: expected to fail in the window half's folder until the join) --------
+# ---- the real line ---------------------------------------------------------------------------------------------------
 
 def test_board_draws_from_real_line(make, qtbot, line, wall, opened, repo):
     from transcript_shelf.line import FiledNote
@@ -2499,7 +2499,7 @@ def test_post_route_chips_are_plain_text_chips_in_the_same_look(make, qtbot, box
     assert all(label(window, f"chip{i}").property("role") == "chip" for i in range(3))
 
 
-# ---- Task 12: File it anyway, the notes deleted or changed by hand ---------------------------------------------------
+# ---- File it anyway, the notes deleted or changed by hand ------------------------------------------------------------
 
 DELETED_REPLY = "You deleted this on 3 Nov: How to tie a bowline knot (YouTube)."
 HAND_NOTE = "youtube/2026-11-02-n8n-error-handling-abc123.md"
@@ -2527,7 +2527,7 @@ def test_a_deleted_refusal_shows_file_it_anyway_in_the_reply_rows_button(make, q
     assert window.replyButton.text() == "File it anyway"
     assert (window.replyButton.height(), window.replyButton.property("tone")) == (24, "accent")  # like Open note
     assert window.replyButton.objectName() == "replyButton"
-    # one button on the line shows: Read (Task 24) is there for a reply with a note, and not for this one
+    # one button on the line shows: Read is there for a reply with a note, and not for this one
     assert [b for b in window.replyRow.findChildren(QPushButton) if b.isVisibleTo(window)] == [window.replyButton]
     assert not window.readButton.isVisibleTo(window)
 
@@ -2777,10 +2777,10 @@ def test_hand_notices_stack_under_the_reply_line_and_never_move_the_add_box(make
 
 
 @pytest.mark.parametrize("mode", ["dark", "light"])
-def test_task12_screenshots_in_both_themes(qtbot, qapp, tmp_path, box, clock, wall, mode):
-    """Grab the window's own widget (``QWidget.grab``) in each new state; into ``T12_SHOTS`` when that names a folder,
+def test_notice_screenshots_in_both_themes(qtbot, qapp, tmp_path, box, clock, wall, mode):
+    """Grab the window's own widget (``QWidget.grab``) in each new state; into ``NOTICE_SHOTS`` when that names a folder,
     else into the test's own folder. Each picture must show the window: not blank, and the notice must be drawn."""
-    folder = Path(os.environ["T12_SHOTS"]) if os.environ.get("T12_SHOTS") else tmp_path
+    folder = Path(os.environ["NOTICE_SHOTS"]) if os.environ.get("NOTICE_SHOTS") else tmp_path
     folder.mkdir(parents=True, exist_ok=True)
     theme.apply(qapp, mode)
     states = {
@@ -2805,7 +2805,7 @@ def test_task12_screenshots_in_both_themes(qtbot, qapp, tmp_path, box, clock, wa
         window._poll()
         QApplication.processEvents()
         image = window.grab().toImage()
-        path = folder / f"task12-{mode}-{name}.png"
+        path = folder / f"notices-{mode}-{name}.png"
         assert image.save(str(path)), path
         assert path.stat().st_size > 5000 and (image.width(), image.height()) == (1040, 760)
         if name != "refusal":
@@ -2827,12 +2827,12 @@ def _inside_the_window(window, widget) -> bool:
 
 
 @pytest.mark.parametrize("mode", ["dark", "light"])
-def test_task12_screenshots_at_the_narrow_width_with_every_button_inside_the_window(qtbot, qapp, tmp_path, clock, wall,
+def test_notice_screenshots_at_the_narrow_width_with_every_button_inside_the_window(qtbot, qapp, tmp_path, clock, wall,
                                                                                     mode):
     """The same states as the wide pictures at about 440 px (the narrow layout): grabbed from the widget, the reply
     line's button and every notice's button visible and wholly inside the window, and each notice and its words too
     (no clipped notice)."""
-    folder = Path(os.environ["T12_SHOTS"]) if os.environ.get("T12_SHOTS") else tmp_path
+    folder = Path(os.environ["NOTICE_SHOTS"]) if os.environ.get("NOTICE_SHOTS") else tmp_path
     folder.mkdir(parents=True, exist_ok=True)
     theme.apply(qapp, mode)
     states = {
@@ -2857,7 +2857,7 @@ def test_task12_screenshots_at_the_narrow_width_with_every_button_inside_the_win
         window._poll()
         QApplication.processEvents()
         image = window.grab().toImage()
-        path = folder / f"task12-narrow-{mode}-{name}.png"
+        path = folder / f"notices-narrow-{mode}-{name}.png"
         assert image.save(str(path)), path
         assert (image.width(), image.height()) == (NARROW_WIDTH, 760) and path.stat().st_size > 5000
         if name == "refusal":
@@ -2877,7 +2877,7 @@ def test_task12_screenshots_at_the_narrow_width_with_every_button_inside_the_win
     # the refusal's one, then two each for Deleted in your folder, Changed in your folder and the unreadable list, then all six
     assert buttons_checked == 1 + 2 + 2 + 2 + 6
 
-# ---- Task 10: a video file in place of a link ------------------------------------------------------------------------
+# ---- a video file in place of a link ---------------------------------------------------------------------------------
 
 import transcript_shelf.window as window_module  # noqa: E402
 from PySide6.QtCore import QMimeData, QPointF, QUrl  # noqa: E402
@@ -3312,8 +3312,8 @@ def test_now_on_the_file_route_shows_transcribe_and_file(make, qtbot, box, clock
 
 @pytest.mark.parametrize("mode", ["dark", "light"])
 def test_file_screenshots_in_both_themes(qtbot, qapp, tmp_path, box, clock, wall, mode, video):
-    """Grab the window's own widget in each new state of this task. Into ``T10_SHOTS`` when that names a folder, else
-    into the test's own folder."""
+    """Grab the window's own widget in each state a video file can be in. Into ``T10_SHOTS`` when that names a
+    folder, else into the test's own folder."""
     folder = Path(os.environ["T10_SHOTS"]) if os.environ.get("T10_SHOTS") else tmp_path
     folder.mkdir(parents=True, exist_ok=True)
     theme.apply(qapp, mode)
@@ -3377,7 +3377,7 @@ def test_file_screenshots_in_both_themes(qtbot, qapp, tmp_path, box, clock, wall
     save(running, "now")
 
 
-# ---- Task 22, half 1: folder mode hides the backup; a row from another folder; every note path through note_path -----
+# ---- folder mode hides the backup; a row from another folder; every note path through note_path ----------------------
 
 def drive(window, box, qtbot, polls=3):
     """Let the window read what the worker left in the box, a few times."""
@@ -3483,7 +3483,7 @@ def test_open_note_refuses_a_note_behind_a_link_and_one_that_resolves_outside(ma
     assert opened == []
 
 
-# ---- Task 22, half 2: Use the processor instead -----------------------------------------------------------------------------
+# ---- Use the processor instead ----------------------------------------------------------------------------------------------
 
 ENGINE_WORDS = "The speech engine could not be used on the graphics card. The audio is kept at: C:/runs/2/a.mp3"
 
@@ -3554,7 +3554,7 @@ def test_use_the_processor_instead_shows_only_on_an_engine_failure_row_on_the_gr
 
 
 def test_the_offer_is_read_from_the_row_so_a_restarted_window_still_has_it(make_fake, qtbot, fake, devices):
-    """Finding 14: nothing but the row is remembered. A window made new over the same line (a restart) offers it again."""
+    """Nothing but the row is remembered. A window made new over the same line (a restart) offers it again."""
     engine_row(fake)
     for _ in range(2):  # (the second window knows nothing of the first, nor of any worker)
         window = make_fake(device_switcher=devices, device_of=lambda: devices.device)
@@ -3705,7 +3705,7 @@ def test_the_row_with_the_offer_fits_at_the_narrowest_width(make_fake, qtbot, fa
         assert found.mapTo(row, found.rect().bottomRight()).x() <= row.width(), name
 
 
-# ---- Task 22 fix round, finding 6: the reply line's Open note goes through note_path too ---------------------------------
+# ---- the reply line's Open note goes through note_path too ---------------------------------------------------------------
 
 def test_the_reply_lines_open_note_is_refused_when_the_platform_folder_became_a_link_after_the_reply(
         make, qtbot, box, opened, repo):
@@ -3749,7 +3749,7 @@ def test_a_reply_note_outside_the_transcripts_folder_is_not_opened(make, qtbot, 
     assert opened == [] and window.replyLine.text() == "› That note is not inside the transcripts folder, so it was not opened."
 
 
-# ---- the phone inbox and the key reminder (Task 14) --------------------------------------------------------------------
+# ---- the phone inbox and the key reminder ------------------------------------------------------------------------------
 # The window gets an ``InboxChecks`` (the real one, on its own background thread) over a fake GitHub, and the real stored
 # line. The key is a value made fresh for each test, in the per-test Credential Manager entry.
 
@@ -4333,8 +4333,8 @@ def test_a_check_again_leaves_the_phone_notices_alone(make_phone, qtbot, phone):
     assert "phone" in window.notices.keys()
 
 
-# ---- Task 24, half 1: Read on the filed rows and the reply line ------------------------------------------------------------
-# ``captions_store`` is the other half's: the window is given a fake caption lookup, so these run before the two halves join.
+# ---- Read on the filed rows and the reply line -----------------------------------------------------------------------------
+# The window is given a fake caption lookup in place of ``captions_store``.
 
 def put_note(repo: Path, platform="tiktok", name="2026-11-19-a.md", title="A title") -> str:
     """A real note (the writer's own) in the transcripts folder; its name inside it."""

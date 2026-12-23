@@ -17,7 +17,7 @@ from transcript_shelf.progress import (
     step_reporter,
 )
 from transcript_shelf.worker import Outcome
-from test_window import FakeLine  # the line as the frozen connection describes it (a helper, not a test)
+from test_window import FakeLine  # a line kept in memory (a helper, not a test)
 
 
 class FakeClock:
@@ -26,8 +26,8 @@ class FakeClock:
 
 
 def new_line():
-    """A fresh line kept in memory. The window half's tests use the fake that follows the frozen connection; the
-    real ones are checked against the same words by ``test_board_draws_from_real_line`` after the join."""
+    """A fresh line kept in memory. These tests and the window's use this fake; the real ones are checked
+    against the same words by ``test_board_draws_from_real_line``."""
     return FakeLine()
 
 
@@ -241,13 +241,13 @@ def test_already_filed_reply_has_open_note():
     box = ProgressBox()
     note = Path("tiktok/x.md")
     finished_reporter(box)(Outcome("duplicate", note, "Already filed as tiktok/x.md", "A clip", "tiktok"))
-    # a duplicate keeps "none" and no filing id of its own (the frozen connection): they pass through
+    # a duplicate keeps "none" and no filing id of its own: they pass through
     assert box.take_replies() == [Reply("plain", "Already filed: A clip (TikTok)", note, filing_id=None, captions="none")]
 
 
 def test_a_reply_carries_the_filing_id_and_captions_its_outcome_names():
-    """Task 24: the reply line's Read needs the row id and what was kept: the outcome's own ``filing_id`` and ``captions``
-    pass through unchanged, a duplicate's included."""
+    """The reply line's Read needs the row id and what was kept: the outcome's own ``filing_id`` and ``captions`` pass
+    through unchanged, a duplicate's included."""
     from types import SimpleNamespace
 
     note = Path("youtube/x.md")
@@ -389,7 +389,7 @@ def test_a_file_links_transcribe_step_carries_the_device_too():
 
 
 def test_the_box_keeps_no_memory_of_which_rows_failed_on_the_engine():
-    """Finding 14: that is the row's own record now (it survives a restart); a set of ids in the box could not."""
+    """Each row records that itself, which survives a restart; a set of ids in the box would not."""
     box = ProgressBox()
     assert not hasattr(box, "mark_engine_failure") and not hasattr(box, "engine_failures")
 
@@ -438,7 +438,7 @@ def test_add_box_adds_and_replies_number():
 
 
 def test_add_reply_with_a_source_says_the_same_words_and_adds_the_row_with_that_source():
-    """The command adds through the window's own reply (Task 17): only the row's ``source`` differs."""
+    """The command adds through the window's own reply: only the row's ``source`` differs."""
     pasted, line = new_line(), new_line()
     for text in ("https://a Python, n8n", "https://a", "https://b again", "hello there", "https://a -topic"):
         assert add_reply(text, line, False, "", source="command") == add_reply(text, pasted, False, "")
@@ -524,7 +524,7 @@ def test_a_command_works_while_blocked():
     assert add_reply("quit", new_line(), True, "") == (None, "quit")
 
 
-# -- the lists: numbers, rows and replies (Task 7) -----------------------------------------------
+# -- the lists: numbers, rows and replies --------------------------------------------------------
 
 
 def _state():
@@ -936,7 +936,7 @@ def test_again_without_a_topic_names_the_tags_the_link_kept():
     assert reply == Reply("plain", "Added as number 1, tags: motion, n8n. Its title shows once the download starts.")
 
 
-# -- Task 12: the deleted refusal's reply, its File it anyway button, and the hand changes in the box ---------------
+# -- the deleted refusal's reply, its File it anyway button, and the hand changes in the box ------------------------
 
 
 def _deleted_outcome(**changes) -> Outcome:
@@ -1106,7 +1106,7 @@ def test_the_box_keeps_whether_the_deleted_list_could_be_read():
     box.set_deleted_list_problem(None)
     assert box.deleted_list_problem() is False
 
-# -- Task 10: a video file in place of a link --------------------------------------------------------------------
+# -- a video file in place of a link -----------------------------------------------------------------------------
 
 COPY_WORDS = "The file is copied when its turn comes; yours is never moved."
 FILE_CHIPS = ("TRANSCRIBE", "FILE")

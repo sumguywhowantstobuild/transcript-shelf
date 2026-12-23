@@ -1,4 +1,4 @@
-"""The uninstall's clean-up (Task 19, half A): ``uninstall.cleanup``, ``uninstall.main`` and ``tshelf --cleanup``.
+"""The uninstall's clean-up: ``uninstall.cleanup``, ``uninstall.main`` and ``tshelf --cleanup``.
 
 Safety: nothing here may reach the real working folder, settings, engine or laptop key. Every folder is made under pytest's
 ``tmp_path``, the autouse fixture below points ``TRANSCRIPT_SHELF_HOME`` and ``%TEMP%`` at it for every test (so even a
@@ -46,8 +46,8 @@ def never_the_real_folder(tmp_path, monkeypatch):
 
 
 def test_every_default_the_cleanup_could_fall_back_to_is_inside_the_test_folder(tmp_path, monkeypatch):
-    """Review finding 1: with the home override ignored or deleted, the folder the clean-up would resolve, the profile and the
-    old-named home are all inside ``tmp_path`` (never the account running pytest)."""
+    """With the home override ignored or deleted, the folder the clean-up would resolve, the profile and the old-named home
+    are all inside ``tmp_path`` (never the account running pytest)."""
     from transcript_shelf import settings
 
     for name in ("LOCALAPPDATA", "USERPROFILE", "TRANSCRIPT_SHELF_HOME", "TEMP"):
@@ -320,9 +320,8 @@ def test_a_repo_inside_a_run_folder_is_kept_with_that_folder(home):
 
 
 def test_runs_loses_only_the_tools_own_run_folders_and_the_rest_stays_and_is_named(home, boxes):
-    """End-of-plan review (reviewer 2, finding 2): the start-up sweep deletes by name and says anything else in ``runs`` is
-    not the tool's; the uninstall now agrees. A stray file and a stray folder survive and are listed under Kept, ``runs``
-    stays with them, and the box says so."""
+    """The start-up sweep deletes by name and says anything else in ``runs`` is not the tool's; the uninstall now agrees. A
+    stray file and a stray folder survive and are listed under Kept, ``runs`` stays with them, and the box says so."""
     ours = [write(home / "runs" / name / "audio.mp3").parent for name in ("1-20261119-100000", "7-20261120-090000-2",
                                                                           "setup-clip-0123456789ab")]
     stray_file = write(home / "runs" / "my-notes.txt")
@@ -538,9 +537,9 @@ def test_the_download_copy_beside_another_ytdlp_path_and_unknown_names_stay(home
 
 
 def test_a_damaged_line_moved_aside_goes_with_its_companions_and_is_not_called_unknown(home, boxes):
-    """End-of-plan review (reviewer 2, finding 3): ``line.db.damaged-<stamp>`` and its ``-wal`` and ``-shm`` are made by the
-    tool itself (``linestore._move_aside``, which is what writes the files here) and hold the person's links, titles and
-    tags. They go, by their exact name, and are never listed in the box as "not made by Transcript Shelf"."""
+    """``line.db.damaged-<stamp>`` and its ``-wal`` and ``-shm`` are made by the tool itself (``linestore._move_aside``,
+    which is what writes the files here) and hold the person's links, titles and tags. They go, by their exact name, and are
+    never listed in the box as "not made by Transcript Shelf"."""
     from transcript_shelf.linestore import _move_aside
 
     write(home / "line.db", "damaged")
@@ -665,7 +664,7 @@ def test_a_key_that_will_not_go_is_reported_as_failed(home, monkeypatch):
     assert not (home / "settings.env").exists()
 
 
-# ---- the review's fix round (2026-11-27) -----------------------------------------------------------------------------
+# ---- what is kept, the lock and the Retry box ------------------------------------------------------------------------
 
 def test_a_library_inside_runs_survives_when_the_settings_cannot_be_read(home):
     repo = make_repo(home / "runs" / "notes")
@@ -1036,7 +1035,7 @@ def test_main_still_cleans_when_the_report_file_cannot_be_written(home, tmp_path
 @pytest.mark.skipif(not WINDOWS, reason="short 8.3 names are Windows' own")
 def test_the_report_path_is_shown_by_its_long_name(home, tmp_path, boxes, monkeypatch):
     """%TEMP% often holds the account's short 8.3 name (C:\\Users\\TRANSC~1\\...); the box names the folder as people know
-    it (Ariel's walk 2026-12-02)."""
+    it."""
     (tmp_path / "a long temp folder").mkdir()
     buffer = ctypes.create_unicode_buffer(1024)
     assert ctypes.windll.kernel32.GetLongPathNameW(str(tmp_path / "a long temp folder"), buffer, 1024)
@@ -1123,8 +1122,8 @@ def every_delete_refused(monkeypatch):
 
 
 def test_the_command_no_longer_cleans_up_and_says_where_to_uninstall(monkeypatch, capsys):
-    """End-of-plan review, F6: a terminal call must never delete the key, the settings, the line and the engine. The
-    uninstaller's own call is ``TranscriptShelf.exe --cleanup`` (its own route, tested in test_packaging.py)."""
+    """A terminal call must never delete the key, the settings, the line and the engine. The uninstaller's own call
+    is ``TranscriptShelf.exe --cleanup`` (its own route, tested in test_packaging.py)."""
     with every_delete_refused(monkeypatch) as reached:
         assert cli.main(["--cleanup"]) == cli.EXIT_BAD_INPUT
     captured = capsys.readouterr()

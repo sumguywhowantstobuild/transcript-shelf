@@ -1,5 +1,5 @@
-"""The setup screen's motion (Task 16c): whether Windows' animation effects are on, and the animator that fades parts in,
-rises them, pops a tick and slides a track (steps open at once since Task 21d). Offscreen Qt, plain widgets: the screen's own use of
+"""The setup screen's motion: whether Windows' animation effects are on, and the animator that fades parts in,
+rises them, pops a tick and slides a track (steps open at once). Offscreen Qt, plain widgets: the screen's own use of
 it is in test_setup_screen.py. The suite runs with motion off (``conftest.no_motion``); each test here that wants it on
 builds an ``Animator`` with ``enabled = True``."""
 

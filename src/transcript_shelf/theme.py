@@ -35,7 +35,7 @@ FONT_FILES = ("fonts/IBMPlexSans-Regular.ttf", "fonts/IBMPlexSans-Medium.ttf",
               "fonts/IBMPlexMono-Regular.ttf", "fonts/IBMPlexMono-Medium.ttf")
 
 # Last in each list: Windows' emoji font and Windows 11's Sans Serif Collection, which has the rare symbols titles carry
-# (a Cham sign, U+AA5C, used as decoration on X, drew as an empty box in 0.2.0; plan 4 design D9).
+# (a Cham sign, U+AA5C, used as decoration on X, drew as an empty box in 0.2.0).
 SANS = ["IBM Plex Sans", "Segoe UI", "sans-serif", "Segoe UI Emoji", "Sans Serif Collection"]
 MONO = ["IBM Plex Mono", "Consolas", "monospace", "Segoe UI Emoji", "Sans Serif Collection"]
 
@@ -326,7 +326,7 @@ def apply(app: QApplication, mode: str = "dark") -> str:
     unknown scheme or an unknown mode reads dark). Returns the mode used.
 
     Windows draws each window's title bar in Qt's colour scheme, so a chosen theme is set as that scheme too (a dark window
-    never has a light bar); "system" hands it back to Windows first and then reads it (Ariel's walk, 2026-12-02)."""
+    never has a light bar); "system" hands it back to Windows first and then reads it."""
     global _mode
     hints = app.styleHints()
     if mode == "system":

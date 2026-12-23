@@ -18,7 +18,7 @@ it sends anything to it (a cleared one stops the backup at once). The transcript
 are used the next time Transcript Shelf opens. So is a new backup address while the saved folder is not the one the worker files
 into (it would send that library's history to a destination chosen for another): Save writes it and does not tell the worker.
 
-A GitHub address for the library in use is first connected (Task 21f): on the background thread, once the folder is shown
+A GitHub address for the library in use is first connected: on the background thread, once the folder is shown
 to be the top of a repository of its own with the marker committed (before the network call and again after it) and the
 address to be private, ``commit.connect_origin`` adds ``origin`` when there is none (the rule first setup's backup step
 shares; git is told not to look above the folder); an ``origin`` that is somebody else's is never changed. Save takes the old
@@ -53,7 +53,7 @@ while a link runs), and this row only starts it and shows its progress in plain 
 only a finished switch writes ``ENGINE_DEVICE``, and the screen then takes the new file as the one it knows, so its own Save
 is not asked about a hand edit it did not make.
 
-The transcripts group ends with two buttons (Task 16). Open first setup… (always) asks about unsaved changes as Back does, then
+The transcripts group ends with two buttons. Open first setup… (always) asks about unsaved changes as Back does, then
 tells the window to put the first setup in this screen's place. Make it a study library… (a folder, with Git found by the
 programs check) looks at what the conversion would do on the background thread, shows it (``setup_screen.LibraryPreviewDialog``)
 and, on Convert, runs ``steps.make_library`` on a thread of its own under the window's gate (``setup_screen.ConversionRun``),
@@ -465,8 +465,8 @@ def key_failure_words(kind: str, detail: int | None, step: int, inbox: str) -> s
 
 
 def _preview_job(steps, home: Path, settings: Settings, git: Callable) -> tuple:
-    """On the background thread: what the conversion would do, and whether git has no name and email on this computer (when the
-    logic half can tell: the conversion itself says so too, if it was not asked up front). A refusal comes back as its words."""
+    """On the background thread: what the conversion would do, and whether git has no name and email on this computer (when
+    ``steps`` can tell: the conversion itself says so too, if it was not asked up front). A refusal comes back as its words."""
     preview = steps.library_preview(home, settings, git=git)
     asker = getattr(steps, "git_identity_missing", None)
     if isinstance(preview, str) or asker is None:
@@ -518,7 +518,7 @@ class SettingsScreen(QWidget):
                  device_switcher: DeviceSwitcher | None = None, steps=None, gate=None,
                  ask_convert: Callable | None = None) -> None:
         super().__init__()
-        self._steps = steps  # the logic half (None: ``setup_steps``, imported when Make it a study library… is pressed)
+        self._steps = steps  # the setup logic (None: ``setup_steps``, imported when Make it a study library… is pressed)
         self._gate = gate  # the worker's gate: the conversion runs under the window's reservation of it
         self._ask_convert = ask_convert
         self._conversion = None  # the conversion this screen started, until its end has been shown
@@ -759,7 +759,7 @@ class SettingsScreen(QWidget):
             ui.plain(name_label, name + (" (optional)" if optional else ""))
             name_label.setFixedWidth(130)
             # One line, cut with "..." where it does not fit and whole in its tip: a path has no spaces to wrap at, so a
-            # wrapping label ran it past the panel's edge, cut mid-letter (the approved drawing ends it with "...").
+            # wrapping label ran it past the panel's edge, cut mid-letter (the design's drawing ends it with "...").
             where = _ElidedLabel(f"programWhere{re.sub(r'[^A-Za-z]', '', name)}", theme.sans(13))
             where.setProperty("role", "settingsText")
             ui.plain(where, _CHECKING)
@@ -913,8 +913,8 @@ class SettingsScreen(QWidget):
         held_back = bool(told.get("TRANSCRIPTS_REMOTE")) and elsewhere
         if held_back:
             # A new address is for the library in the saved folder; the worker still files into another one until the next
-            # start, and would send that library's history to a destination chosen for this one (review finding 11, Task 16c).
-            # A cleared address only stops sending, so it is always told.
+            # start, and would send that library's history to a destination chosen for this one. A cleared address only stops
+            # sending, so it is always told.
             del told["TRANSCRIPTS_REMOTE"]
         # An address for a library in use (a folder has no backup, a held-back one is for the next start, one that is not a
         # GitHub address cannot be connected) is first made the library's ``origin`` on the background thread. Meanwhile the

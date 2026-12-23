@@ -1,21 +1,23 @@
 # Study transcriber: the first open and a calmer setup screen (design amendment)
 
-Date: 2026-12-01. Ariel picked direction 2, "One list, one open", from the three in
-`designs/2026-12-01-first-open/index.html`. This amends section 5 of `2026-11-20-anyone-can-use-it-design.md` (first-time
-setup) and Task 16's screen. The step logic (`setup_steps`) does not change.
+**Status:** Accepted, 2026-12-01. Amended 2026-12-02 (at the end).
+
+We will show setup as one list with one step open at a time, chosen from three drawn directions. This amends section 5
+of [the usable-by-anyone design](2026-11-20-anyone-can-use-it-design.md) (first-time setup). The step logic
+(`setup_steps`) does not change.
 
 ## Why
 
-The installer now has a finished look (look C, 2026-11-27). The first thing it opens is the setup screen, which is still
-the plain working version from Task 16:
+The installer now has a finished look (2026-11-27). The first thing it opens is the setup screen, which is still the
+plain first version:
 
 - a question page ("How do you want to keep transcripts?") before anything else;
 - six steps as a grid of buttons, with capital-letter state words (DONE, NEEDS YOU, WORKING, TO DO, LATER);
 - a detail panel beside them;
 - an intro paragraph and a "FIRST SETUP" label above.
 
-All of it is on screen at once. Ariel liked the calmer stand-in in the installer prototype and asked for a moving first
-open and a calmer setup screen as their own task.
+All of it is on screen at once. The calmer stand-in in the installer prototype read better, so the first open gets
+motion and the setup screen gets calmer.
 
 ## What stays the same
 
@@ -180,7 +182,7 @@ while setup is not done. The screen reopened from Settings never saves the mode.
   choice) and tells `on_saved`, but writes no mark.
   - This fixes a gap: today a fresh settings file says `library`, so Programs would list Git as needed before anyone
     had chosen.
-  - Installs that were marked done without the screen (Ariel's own library) never reach this rule, because it does not
+  - Installs that were marked done without the screen (an older library) never reach this rule, because it does not
     run on the reopened screen.
 - **If that save fails:** the choice shows the mode the file holds, and today's save message shows under it. The
   folder step always uses the mode the file holds, so the screen and the file never disagree.
@@ -224,7 +226,7 @@ There are no two columns any more.
   - Focus that was inside a step that folds, or on a button that hides (Carry on while it downloads), goes to the newly
     opened head, or to the folded step's own head when nothing opens.
   - Otherwise focus stays where it is.
-- Colours come from the theme tokens, whose text contrast was checked in Task 8.
+- Colours come from the theme tokens, whose text contrast is already checked.
 
 ## Motion
 
@@ -292,61 +294,29 @@ motion stays on.
 
 ## The look rule this amends
 
-The Global Constraints' look uses capital mono section labels with counts. The setup screen's header becomes a 24 px
-sans heading with its count beside it, and its one group label has no count. The rest of the window keeps the rule.
-
-## Plan changes
-
-Task 16c is added to milestone 7, before Task 21. It is high risk: it rebuilds the screen that starts the engine
-download and creates the transcripts folder, and it changes when the mode is saved.
+The app's look uses capital mono section labels with counts. The setup screen's header becomes a 24 px sans heading
+with its count beside it, and its one group label has no count. The rest of the window keeps the rule.
 
 ## Not doing
 
 - Any change to `setup_steps`, the installer, the board or Settings beyond the folder step's Git line.
-- Direction 1's welcome page and bar-by-bar waveform, or direction 3's prefilled plan.
+- The other two directions' ideas: a welcome page with a bar-by-bar waveform, and a prefilled plan.
 - The backup inside setup.
 - A window-position animation: Windows already animates a window opening.
 
-## Review record
-
-- **Round 1** (a fresh Opus 5.5 at high, Ariel's pick B, 2026-12-01; record in the hub
-  `lanes/review-first-open-design/`): 0 high, 6 medium and 7 low; verdict "approve with fixes". The claims about
-  today's code were checked against the source: `_pick_mode` marks at once, `_mode_locked`, and
-  `size_words(download_total(device))`. All 13 are fixed above or in Task 16c:
-  - M1: the mode is saved only while setup is not done.
-  - M2: a choice the person makes is marked at once; a failed save shows the file's mode.
-  - M3: the state before the first look, and what "finishes" means.
-  - M4: scrolling.
-  - M5: how the motion is built in Qt.
-  - M6: the suite runs with motion off, and three tests are renamed to what they check.
-  - L1: Enter, Space and focus.
-  - L2: the lock is restated.
-  - L3: the backup tests are replaced by Settings' (in the task).
-  - L4: a working step is skipped.
-  - L5: summaries cut to fit, the size by device, the engine's stages.
-  - L6: ring contrast.
-  - L7: the look rule this amends, and how `first_open` is set.
-- **Re-check** (the same reviewer, 2026-12-01; `lanes/review-first-open-design/recheck.md`): 12 fixed and 1 partly
-  fixed (L3), plus 5 new lows from the fixes; verdict "approve". All 5 are fixed:
-  - N1: a failed look ends "Checking…", and the footer follows the Finish rule.
-  - N2: the rise keeps the wrapper's height.
-  - N3: the two no-motion tests turn motion on and first prove it plays.
-  - N4: the test-push tests are retired with the test push.
-  - N5: a doubled table header.
-
-## Amendment (2026-12-02): what Ariel's walk found
+## Amendment (2026-12-02): what trying it showed
 
 - A missing program is the Programs step's To do state (an empty ring in `muted`, plain words), as the Row summaries
   table already says; the build showed it as Needs you, so a fresh account opened on a red row.
-- Inside the open row it reads the same (Ariel's pick B): each missing program has the empty ring, "Missing" is in
-  `text` and "Optional" in `muted`, so only Found (`ok`) has a colour of its own; red stays for a step that failed. The
-  folder step's Git line is the same row.
+- Inside the open row it reads the same: each missing program has the empty ring, "Missing" is in `text` and
+  "Optional" in `muted`, so only Found (`ok`) has a colour of its own; red stays for a step that failed. The folder
+  step's Git line is the same row.
 - Try one link reads "Optional · recommended" (spoken "optional but recommended"), and its step text begins "Optional,
-  but recommended:", so it is plain that Finish never waits for it (Ariel's ask, pick A).
+  but recommended:", so it is plain that Finish never waits for it.
 - The window's title bar follows the theme: `theme.apply` sets Qt's colour scheme, in which Windows draws title bars;
   System hands it back to Windows. The tray reads the taskbar's own shade from Windows' system theme.
-- Rows open and fold at once, whatever Windows' animation setting (was a 320 ms reveal with a 200 ms fold). Ariel's
-  re-check felt opening rows laggy and uneven: the display runs at 165 Hz and Qt steps a widget animation on its own
-  clock, not the screen's, so a row growing by hundreds of pixels moved in uneven steps; a shared 200 ms still felt
-  uneven, and rows at once (Windows' animation effects off) felt better (Ariel's go on option A). The first open, the
-  tick's pop, the working ring and the track stay: they move a few pixels.
+- Rows open and fold at once, whatever Windows' animation setting (was a 320 ms reveal with a 200 ms fold). Opening
+  rows felt laggy and uneven: the display runs at 165 Hz and Qt steps a widget animation on its own clock, not the
+  screen's, so a row growing by hundreds of pixels moved in uneven steps; a shared 200 ms still felt uneven, and rows
+  at once (Windows' animation effects off) felt better. The first open, the tick's pop, the working ring and the track
+  stay: they move a few pixels.

@@ -1,10 +1,9 @@
 # Transcript Shelf: the download page
 
-Date: 2026-12-05. Ariel picked direction D, "Phone to laptop", from eight directions drawn in two design rounds (A to D
-drawn by hand, E to H with the UI UX Pro Max skill and Ariel's saved inspiration), after asking for one change: "It
-feels like they can't add it directly on the desktop." D was reworked so the phone and the laptop are two equal starts
-(Ariel: "Go with A", then "Proceed"). This is plan 3 Task 5's design; Task 7 builds the pages from it and Task 6 writes
-the guides to match it.
+**Status:** Accepted, 2026-12-05. Amended 2026-12-13 (the film) and 2026-12-23 (the rows about X).
+
+We will draw the page as a route, "Phone to laptop", chosen from eight drawn directions. The phone and the laptop are
+two equal starts, because the first drawing made it look as if a video could not be added on the laptop itself.
 
 ## Why this direction
 
@@ -18,7 +17,8 @@ shown, not only said. The line also carries the download and guide pages, which 
 All in `docs/design/2026-12-05-download-page/`, beside this document; open `index.html` in a browser (no server
 needed). The screenshots are of the renamed app on five made-up clips (no real transcripts); the fonts are the app's
 own (`src/transcript_shelf/fonts/`, IBM Plex, SIL OFL). Each page follows the system's light or dark setting, and
-`?theme=light` or `?theme=dark` forces one for review of the drawings only: the built site has no script, so it follows the system setting alone.
+`?theme=light` or `?theme=dark` forces one, in the drawings only: the built site has no script, so it follows the
+system setting alone.
 
 | File | Page |
 |---|---|
@@ -29,9 +29,9 @@ own (`src/transcript_shelf/fonts/`, IBM Plex, SIL OFL). Each page follows the sy
 | `style.css` | the one stylesheet |
 | `shots/` | the app screenshots the pages use (the mark is drawn inline) |
 
-The drawings are the reference for Task 7, which rebuilds them as the real `site/` with the real release values. They
-are not the site: their links to the installer, the release notes and the source point at `#`, and their version, size,
-date and fingerprint are made-up samples.
+The drawings are the reference for the build, which remakes them as the real `site/` with the real release values.
+They are not the site: their links to the installer, the release notes and the source point at `#`, and their version,
+size, date and fingerprint are made-up samples.
 
 ## The message
 
@@ -56,8 +56,8 @@ private videos or getting around a site's rules, Mac or iPhone).
    (3) downloaded and transcribed on your laptop; (4) filed in your folder, with the reading screen.
 4. **The privacy checkpoint:** the maker's server drawn off to the side with a dashed stub that never reaches the line,
    above the table of every place the app contacts (below), grouped by when.
-5. **The film slot:** a 16:9 cover with a play button, labelled for a short film of the whole route. It stays empty until
-   the launch kit's video (Ariel's pick A, 2026-12-05: the video comes after the page and before the one go-live).
+5. **The film slot:** a 16:9 cover with a play button, labelled for a short film of the whole route. It stays empty
+   until the film is made, after the page and before the launch.
 
    **Amended 2026-12-13:** the film is made, and it sits beside the headline, not at the end of the route. The slot near the end of
    the route is gone ("Coming soon" with it). Above 1000 px the opening is two columns: the words (the headline a little smaller,
@@ -79,11 +79,11 @@ phone.
 In this order, as stops on the same line:
 
 1. **What Windows will show, and why**, before any button. Most PCs: SmartScreen's blue box ("Windows protected your
-   PC"), passed with "More info", then "Run anyway". Smart App Control on, or a work PC that blocks unsigned apps: it will
-   not run, with no way past it; wait for the signed release. A link to the setup guide's "What Windows shows" gives
-   the per-file ways to let this one installer through (Run anyway, Unblock in its Properties, Allow on device in
-   Protection history), never switching SmartScreen off (Ariel, 2026-12-05, Task 6). Why: this early preview is unsigned; signing is being
-   applied for (Task 16; the page says only what is true on the day it goes live).
+   PC"), passed with "More info", then "Run anyway". Smart App Control on, or a work PC that blocks unsigned apps: it
+   will not run, with no way past it; wait for the signed release. A link to the setup guide's "What Windows shows"
+   gives the per-file ways to let this one installer through (Run anyway, Unblock in its Properties, Allow on device
+   in Protection history), never switching SmartScreen off. Why: this early preview is unsigned; signing is being
+   applied for (the page says only what is true on the day it goes live).
 2. **Download:** the button with the version, the size and the date, and what it needs: Windows 11, 64-bit (x64), tested
    (Windows 10 expected to work, untested); about 4 GB free while setting up; internet for setup and downloads; an NVIDIA
    graphics card optional (faster); Git optional (only for the study library); no administrator rights (it installs for
@@ -103,7 +103,7 @@ Six stops, each naming what the person will see: download it and check the finge
 warning; first setup (Programs, Speech engine, Transcripts folder, then the optional Try one link, Phone inbox and
 Shortcut, with the setup screenshot); paste a first link or drop a file and read it ("the main way in", with the board
 and reading screenshots); the phone (optional: Send to Transcript Shelf through your own GitHub inbox, linking to the
-full phone guide); uninstalling, and what stays. Task 6 writes the full guides behind it.
+full phone guide); uninstalling, and what stays. The full guides behind it are in `docs/`.
 
 ## Not found
 
@@ -112,7 +112,7 @@ real site uses root-relative links here, so the page works at any address.
 
 ## Every place the app contacts
 
-The privacy words name every one, as the code does (checked on `plan-3-release` at 3e8d406):
+The privacy words name every one, as the code does (checked at 3e8d406):
 
 | Place | When | Code |
 |---|---|---|
@@ -145,20 +145,21 @@ contacts, this table and the page change with it.
 - Light and dark follow the system; both are checked for contrast (AA for text, 3:1 for the line and drawn parts).
 - Works from 390 px wide (phone) up; no sideways scroll; tap targets at least 44 px.
 
-## Rules for the build (Task 7)
+## Rules for the build
 
 - **No request to any other host:** no web fonts, analytics, outside images or scripts from elsewhere; the fonts and
   pictures are served with the page. No script on any page.
 - **Real values only:** the version, size, date, fingerprint and links come from the published release at build time,
-  never typed by hand (Task 7 decides how).
+  never typed by hand.
 - **Accessible:** headings in order, alt text on every screenshot, the drawn phone and paste box marked as pictures with
   a label, visible focus, reduced motion respected (the drawing is still).
-- **Screenshots** are retaken from the tested build of the release on the one made-up demo set (launch kit step 1), not
-  reused from these drawings if the screens changed.
-- **The design checker's style flags** on these drawings were fixed in the drawing before approval (tight padding, side
-  bars on boxes, small labels above headings, short punchy sentence endings); the build keeps them fixed.
+- **Screenshots** are retaken from the tested build of the release on the one made-up demo set, not reused from these
+  drawings if the screens changed.
+- **The design checker's style flags** on these drawings were fixed in the drawing before it was accepted (tight
+  padding, side bars on boxes, small labels above headings, short punchy sentence endings); the build keeps them
+  fixed.
 
 ## Out of scope
 
-The portfolio site and its case study, the video itself (its own step after the page), translations, real transcripts in
-any picture, and any change to the app (Task 9 points the app at the page).
+The portfolio site and its case study, the video itself (its own step after the page), translations, real transcripts
+in any picture, and any change to the app.

@@ -1,4 +1,4 @@
-"""Task 19b: the installer installed, upgraded and uninstalled on a clean runner. The script itself installs and deletes,
+"""The installer installed, upgraded and uninstalled on a clean runner. The script itself installs and deletes,
 so here it only ever runs refused (no runner in its environment) or in ``-SelfTest`` (made-up folders under the temp
 folder, nothing installed). The real run is CI's installer job; these tests also read how that job and the build call it."""
 
@@ -94,7 +94,7 @@ def test_the_script_runs_every_stage_and_waits_for_the_uninstall_with_a_limit():
 
 
 def test_the_script_refuses_to_start_when_the_key_target_is_taken_or_cannot_be_read():
-    """Review finding 2: the made-up key is stored under the real target and deleted by the uninstall, so a key already there
+    """The made-up key is stored under the real target and deleted by the uninstall, so a key already there
     would be lost. Before any installer starts or any key is written, the listing must plainly say nothing is stored (the
     states of ``Get-KeyState`` are proved by ``-SelfTest``: present, absent, and empty or odd listings as unreadable)."""
     script = SMOKE.read_text(encoding="utf-8")
@@ -106,7 +106,7 @@ def test_the_script_refuses_to_start_when_the_key_target_is_taken_or_cannot_be_r
 
 
 def test_the_script_follows_the_clean_up_to_the_windowed_program():
-    """End-of-plan review (2026-12-02): the uninstaller's clean-up is ``TranscriptShelf.exe --cleanup``, started in view. The
+    """The uninstaller's clean-up is ``TranscriptShelf.exe --cleanup``, started in view. The
     script waits on that program, plants a run folder named as the clean-up deletes them (a plain stray name would now stay
     and fail "the working folder is gone"), and proves the windowed program's route on the real bundle by giving it a word
     after the flag, which it refuses with exit 1 before touching anything."""
@@ -151,7 +151,7 @@ def test_ci_runs_the_installer_smoke_check_on_this_build_and_the_next():
     job = BUILD_WORKFLOW.read_text(encoding="utf-8")
     assert "-NextVersion" in job
     smoke = [line for line in job.splitlines() if "installer_smoke.ps1" in line and not line.lstrip().startswith("#")]
-    # Two runs of the one script: this build and the next, and (Task 10a) the last published release and the candidate.
+    # Two runs of the one script: this build then the next, and the last published release then the candidate.
     assert len(smoke) == 2
     assert "-Installer" in smoke[0] and "-Upgrade" in smoke[0] and "installer-next" in smoke[0]
     assert "-SmokeRoot" in smoke[0]
@@ -170,7 +170,7 @@ def test_the_installer_job_can_be_started_by_hand():
     assert "github.event_name == 'workflow_dispatch'" in condition
 
 
-# ---- release plan Task 4: upgrades and a step back --------------------------------------------------------------------------
+# ---- upgrades and a step back -----------------------------------------------------------------------------------------------
 
 def live_run(script: str) -> str:
     """The script's real run: from the first install to the end (the self-test and the guards come before it)."""
@@ -221,7 +221,7 @@ def test_an_older_version_over_a_newer_one_keeps_everything():
 
 
 def test_settings_line_and_test_key_survive_the_upgrade_and_the_step_back():
-    """Task 10a. The run on the published release is the same script, from the same step back, so what it plants and checks is
+    """The run on the published release is the same script, from the same step back, so what it plants and checks is
     what the routine run plants and checks: made-up settings (naming a made-up transcripts folder), a line and the ``MU-`` key
     under the real target are planted on the published install, kept by name and as a whole after the upgrade to the
     candidate, and kept again after the step back to the published release. The workflow step reaches all of it with

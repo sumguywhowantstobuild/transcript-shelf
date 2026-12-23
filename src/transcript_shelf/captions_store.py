@@ -1,4 +1,4 @@
-"""The captions store: the engine's own ``captions.srt`` kept per filing (Task 24, design 2026-11-20 section 3).
+"""The captions store: the engine's own ``captions.srt`` kept per filing (design 2026-11-20 section 3).
 
 The paragraphs of a note can last up to 90 seconds, too long for subtitles, so the person's ``.srt`` comes from the file the
 engine wrote. Each filing keeps its own copy in ``<working folder>\\captions\\<filing id>.srt``, where the filing id is the
@@ -10,10 +10,10 @@ note was deleted, never touch each other's captions.
   temporary file or the destination may be a link or junction, judged from the entries themselves. The folder is made with
   the same ownership marker the engine setup uses (uninstall deletes from it only when it carries the marker). Whatever goes
   wrong is ``"failed"``: it never raises, so a failed copy never fails a link.
-* With a ``check`` (Task 24b: the helper's short lines, ``subtitles.srt``) the temporary file is made for reading and writing,
-  at most ``MAX_BYTES`` plus one byte are copied into it (an oversized source is refused at the first byte over), it is
-  synced, rewound and read back through the same handle, and ``check`` must answer exactly ``True`` for those bytes before the
-  file is closed and moved; any failure closes and removes the temporary file (each step on its own, best effort).
+* With a ``check`` (for the helper's short lines, ``subtitles.srt``) the temporary file is made for reading and writing, at
+  most ``MAX_BYTES`` plus one byte are copied into it (an oversized source is refused at the first byte over), it is synced,
+  rewound and read back through the same handle, and ``check`` must answer exactly ``True`` for those bytes before the file is
+  closed and moved; any failure closes and removes the temporary file (each step on its own, best effort).
 * ``caption_file`` is the one way back to a kept file: the folder carries the marker, neither the folder nor the file is a
   link or junction, and the file exists as a plain file.
 """
@@ -178,9 +178,9 @@ def _publish(source: Path, folder: Path, filing_id: int, check: Callable[[bytes]
 def keep_captions(home: Path, filing_id: int, srt: Path, check: Callable[[bytes], bool] | None = None) -> str:
     """Keep the engine's ``srt`` as ``<home>\\captions\\<filing_id>.srt``: ``"kept"``, or ``"failed"`` for any problem (a
     filing id that is not a positive whole number, a source that is not a plain file or lies behind a link or junction, a
-    folder that is a link or is somebody else's, a name that is taken, a disk error). Never raises. With ``check`` (Task
-    24b) the source protections run first as always, then the copy is bounded, read back through the handle that wrote it
-    and given to ``check``, and a check that does not answer ``True`` is a failure before the move."""
+    folder that is a link or is somebody else's, a name that is taken, a disk error). Never raises. With ``check``
+    the source protections run first as always, then the copy is bounded, read back through the handle that wrote it and
+    given to ``check``, and a check that does not answer ``True`` is a failure before the move."""
     try:
         if not _is_filing_id(filing_id):
             return "failed"

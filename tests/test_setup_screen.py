@@ -1,7 +1,7 @@
-"""First setup's screens (Task 16, half 2): the setup screen, its place in the window, and Settings' Open first setup and
-Make it a study library. Offscreen Qt. The logic half (``setup_steps``) is never imported here: the screen takes it as its
-``steps`` argument and these tests pass ``FakeSteps`` below, which has exactly the names of the frozen connection. The line
-is the in-memory one, the Credential Manager the per-test one, GitHub a fake, and no test reaches the network.
+"""First setup's screens: the setup screen, its place in the window, and Settings' Open first setup and Make it a study
+library. Offscreen Qt. The screen takes the setup logic (``setup_steps``) as its ``steps`` argument, and these tests pass
+``FakeSteps`` below, which has the names the screen uses. The line is the in-memory one, the Credential Manager the
+per-test one, GitHub a fake, and no test reaches the network.
 
 Every state is also drawn in both themes and the narrow layout; with ``T16_SHOTS_DIR`` set the pictures are saved there."""
 
@@ -49,7 +49,7 @@ LIBRARY_SAVED = {"KEEP_AS": "library", "TRANSCRIPTS_REMOTE": ""}  # what a conve
 NAMES = {"programs": "Programs", "engine": "Speech engine", "folder": "Transcripts folder"}
 
 
-# ---- the logic half's names, as the frozen connection gives them (a stand-in; half 1 owns the real one) -----------------
+# ---- stand-ins for the types ``setup_steps`` gives the screen -----------------------------------------------------------
 
 @dataclass(frozen=True)
 class StepResult:
@@ -134,7 +134,7 @@ class FakeSteps:
     SETUP_DONE_KEY = "setup_done"
     MARKS_KEY = "setup_marks"
     TEST_ITEM_KEY = "setup_test_item"
-    REQUIRED_STEPS = ("programs", "engine", "folder")  # Try one link is recommended, never needed (Task 16b)
+    REQUIRED_STEPS = ("programs", "engine", "folder")  # Try one link is recommended, never needed
     STEPS = ("programs", "engine", "folder", "phone", "shortcut", "test")
     PROCESSOR_NOTE = PROCESSOR_NOTE
     OTHER_SOFTWARE = OTHER_SOFTWARE
@@ -712,8 +712,8 @@ def test_a_refused_reservation_is_shown_as_it_came(qtbot, make, steps, world):
 # ---- programs ----------------------------------------------------------------------------------------------------------
 
 def test_the_folder_step_says_it_waits_for_the_download_while_ytdlp_is_ahead(qtbot, make, steps, world):
-    """Plan 4 design D11: one background job runs at a time, so a folder job pressed while the yt-dlp download runs waits
-    behind it; the step says so, then says "Preparing the folder…" once its own job starts, then gives its result."""
+    """One background job runs at a time, so a folder job pressed while the yt-dlp download runs waits behind it; the
+    step says so, then says "Preparing the folder…" once its own job starts, then gives its result."""
     steps.ytdlp_found = False
     steps.rows_found = False
     screen = make("KEEP_AS=folder\n", marks=("mode",))
@@ -799,8 +799,8 @@ def tag_colour(root, name) -> str:
 
 @pytest.mark.parametrize("mode", ["dark", "light"])
 def test_a_missing_program_is_a_step_to_do_inside_the_open_row_too(qtbot, qapp, make, steps, world, mode):
-    # Task 21e (Ariel's pick B, 2026-12-02): the folded row says "to do" for a missing program, so the open row says the
-    # same: an empty ring, "Missing" in the plain text colour, "Optional" quieter still; red only for something that failed
+    # The folded row says "to do" for a missing program, so the open row says the same: an empty ring, "Missing" in the
+    # plain text colour, "Optional" quieter still; red only for something that failed
     theme.apply(qapp, mode)
     t = theme.TOKENS[mode]
     steps.rows_found = steps.git_found = False
@@ -819,7 +819,7 @@ def test_a_missing_program_is_a_step_to_do_inside_the_open_row_too(qtbot, qapp, 
     assert (text_of(library, "folderGitTag"), tag_colour(library, "folderGitTag")) == ("Missing", t["text"])
 
 
-# ---- Task 16b: new installs seen, the result line, where to paste, step states, tick buttons ------------------------------
+# ---- new installs seen, the result line, where to paste, step states, tick buttons ----------------------------------------
 
 def activation(screen, active: bool) -> None:
     """The window coming to the front (``active``) or another one taking its place: the events Qt gives a widget of the window
@@ -1214,21 +1214,21 @@ def test_folder_mode_folder_step_says_other_software_and_asks_no_identity(qtbot,
     assert state_word(screen, "shortcut") == "done"
 
 
-# (The backup, and the test push with it, left setup: Settings holds the backup, and has no test push. Task 16c.)
+# (The backup, and the test push with it, left setup: Settings holds the backup, and has no test push.)
 #
 # Retired with it, and the Settings test that covers the same behaviour (tests/test_settings_screen.py):
 #
 # - test_test_push_only_after_private_and_confirm, test_test_push_needs_the_folder_first,
 #   test_the_test_push_is_for_the_folder_the_check_was_made_for: retired with the test push (Settings has none).
 # - test_backup_address_reaches_the_worker_only_for_its_own_folder (an address must not reach the worker of another library,
-#   so one library's history is never sent to a destination approved for another) is covered by
+#   so one library's history is never sent to a destination chosen for another) is covered by
 #     test_the_backup_test_uses_the_folder_the_worker_uses_not_the_one_just_saved
 #       (:878, asserts `calls == [active]`: the repository the backup is probed in is the worker's own folder, not the one
 #       saved for the next start) and by
 #     test_save_tells_the_worker_what_it_wrote
 #       (:931, asserts `told == [{"TRANSCRIPTS_REMOTE": HTTPS, ...}]`: the address reaches the worker only through Save) and
-#       by test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the_saved_one (Task 21, review finding 11:
-#       Save with the saved and the active folders different writes the address and does not tell it to the worker).
+#       by test_a_new_backup_address_is_not_told_to_a_worker_in_another_folder_than_the_saved_one
+#       (Save with the saved and the active folders different writes the address and does not tell it to the worker).
 #   Coverage gap, recorded: Settings has no test push, so "the push itself goes while the address is withheld from the
 #   worker" has no counterpart; the push no longer exists.
 # - test_a_pending_backup_check_is_dropped_when_the_mode_or_the_folder_changes (a stale privacy result is never accepted) is
@@ -1658,9 +1658,8 @@ def test_a_conversion_goes_on_when_settings_is_closed(qtbot, home, line, make_se
     qtbot.waitUntil(lambda: "study library" in window.replyLine.text(), timeout=3000)
 
 
-# ---- the fix round: the folder the worker uses (8), publishing (9), mode lock (10), failed clip (15), Finish and the mode (16),
-# the filed note (21, 22), the sealed check (23), the full list (25), Settings after (26) (the backup's tests went with the
-# backup, see Task 16c) ---------------------------------------------------------------------------------------------------------
+# ---- the folder the worker uses, publishing, the mode lock, a failed clip, Finish and the mode, the filed note, the sealed check,
+# the full list, Settings after (the backup's tests went with the backup) -------------------------------------------------------
 
 def test_a_failed_test_clip_keeps_both_recovery_buttons_even_when_the_engine_files_pass(qtbot, make, steps, world, env):
     screen = engine_panel(qtbot, make, steps)
@@ -1958,8 +1957,8 @@ def test_every_state_is_seen_and_spoken_not_one_alone(qtbot, make, steps, world,
     def picture(key):
         return child(screen, QWidget, f"stepTick{key.capitalize()}").grab().toImage()
 
-    # a missing program is a step not done yet, never "needs you" (the design's table has no Needs you for Programs; Ariel's
-    # walk 2026-12-02 saw a fresh account open on a red Programs row): an empty ring and plain words, like the others
+    # a missing program is a step not done yet, never "needs you" (the design's table has no Needs you for Programs:
+    # otherwise a fresh account would open on a red Programs row): an empty ring and plain words, like the others
     assert [ring_kind(screen, key) for key in ("engine", "folder", "programs", "phone")] == ["todo", "todo", "todo", "done"]
     assert state_word(screen, "programs") == "to do"
     assert summary(screen, "programs").endswith((" is missing", " are missing"))
@@ -2061,7 +2060,7 @@ def state_screen(state, qtbot, make, steps, world, line, env, width):
     return screen
 
 
-# ---- Task 16c: one list, one step open at a time ----------------------------------------------------------------------------
+# ---- one list, one step open at a time --------------------------------------------------------------------------------------
 
 KEYS = ("engine", "folder", "programs", "test", "phone", "shortcut")
 ENGINE_OK = StepResult(True, "Engine works: a 3-second test clip came out as text in 1.4 s.")
@@ -2203,8 +2202,8 @@ def test_the_count_says_n_of_3_needed_steps(qtbot, make, steps, world):
 
 
 def test_the_free_space_the_engine_step_states_is_what_the_engine_setup_requires(qtbot, make, steps, world, tmp_path, monkeypatch):
-    """End-of-plan review, F3: the step said "about 1.1 GB free" (the download), then the setup refused below 4 GB. The words
-    now come from ``engine_setup.space_needed`` for the device chosen, the value the refusal uses."""
+    """The step once said "about 1.1 GB free" (the download), then the setup refused below 4 GB. The words now come from
+    ``engine_setup.space_needed`` for the device chosen, the value the refusal uses."""
     import re
 
     screen = folder_mode(qtbot, make, steps, world)
@@ -2627,8 +2626,8 @@ def test_enter_and_space_open_and_close_a_step(qtbot, make, steps, world):
 
 
 def test_the_row_outline_shows_for_the_keyboard_only(qtbot, make, steps, world, line):
-    """Ariel's re-check (2026-12-02): the amber outline on the row focused when the window opens, and on a clicked row,
-    read as a stray highlight. It shows only once the person moves by keyboard."""
+    """The amber outline on the row focused when the window opens, and on a clicked row, reads as a stray highlight. It
+    shows only once the person moves by keyboard."""
     from transcript_shelf import focusring
 
     screen = folder_mode(qtbot, make, steps, world)
@@ -2761,7 +2760,7 @@ def test_a_row_that_opens_during_the_first_open_gets_no_reveal_of_its_own(qtbot,
     assert body(screen, "engine").graphicsEffect() is None  # no opacity effect nested inside the row's own
     assert body(screen, "engine").maximumHeight() == motion.QWIDGETSIZE_MAX
     qtbot.waitUntil(lambda: screen._animator.active() == 0, timeout=5000)
-    click_head(screen, "programs")  # later too, a row opens at once (Task 21d)
+    click_head(screen, "programs")  # later too, a row opens at once
     assert body(screen, "programs").isVisible() and body(screen, "programs").graphicsEffect() is None
     assert body(screen, "programs").maximumHeight() == motion.QWIDGETSIZE_MAX and not body(screen, "engine").isVisible()
 
@@ -2785,9 +2784,9 @@ def test_a_working_ring_turns_and_a_still_one_stands_still_when_motion_is_off(qt
 
 
 def test_rows_open_and_fold_at_once_even_with_motion_on(qtbot, make, steps, world, line, monkeypatch):
-    """Ariel's re-check (2026-12-02): growing rows felt laggy and uneven on a 165 Hz screen (Qt steps an animation on its own
-    clock, not the screen's); a shorter shared timing still felt uneven; rows with Windows' animations off felt better. Rows
-    now open and fold at once for everyone; the small motions (the first open, a tick's pop, the track) stay."""
+    """Growing rows felt laggy and uneven on a 165 Hz screen (Qt steps an animation on its own clock, not the screen's); a
+    shorter shared timing still felt uneven; rows with Windows' animations off felt better. Rows now open and fold at once
+    for everyone; the small motions (the first open, a tick's pop, the track) stay."""
     monkeypatch.setattr(motion, "reduced", lambda: False)  # Windows' animation effects on
     steps.rows_found = False
     screen = make("KEEP_AS=folder\n", marks=("mode",))
@@ -2808,7 +2807,7 @@ def test_rows_open_and_fold_at_once_even_with_motion_on(qtbot, make, steps, worl
     screen._animator.finish_all()
 
 
-# ---- Task 16c, the fix round (review findings) ---------------------------------------------------------------------------------
+# ---- restarts, retries and jobs still running: what the mode, the rows and the focus do ----------------------------------------
 
 def hold_prepare_folder(steps) -> threading.Event:
     """The folder job waits until the returned event is set (it runs on the background thread)."""
@@ -2942,7 +2941,7 @@ def test_closing_a_row_and_opening_it_again_at_once_leaves_its_controls_showing(
     monkeypatch.setattr(motion, "reduced", lambda: False)
     screen = folder_mode(qtbot, make, steps, world)
     qtbot.waitUntil(lambda: open_keys(screen) == ["engine"] and screen._animator.active() == 0, timeout=3000)
-    click_head(screen, "engine")  # it folds (at once: Task 21d) ...
+    click_head(screen, "engine")  # it folds (at once) ...
     assert open_keys(screen) == [] and screen._animator.active() == 0
     click_head(screen, "engine")  # ... and is opened again straight after
     assert open_keys(screen) == ["engine"] and head(screen, "engine").accessibleDescription() == "Open"
@@ -3005,7 +3004,7 @@ def test_the_reopened_screen_applies_its_first_result_without_motion(qtbot, make
     qtbot.waitUntil(lambda: open_keys(screen) != [], timeout=3000)  # the first result opened the first unfinished step ...
     assert screen._animator.active() == 0 and body(screen, open_keys(screen)[0]).graphicsEffect() is None  # ... with no reveal
     assert track.fraction() > 0 and track.shown() == track.fraction()  # and the count did not slide
-    click_head(screen, "programs")  # a row opens at once there too (Task 21d)
+    click_head(screen, "programs")  # a row opens at once there too
     assert open_keys(screen) == ["programs"] and screen._animator.active() == 0
 
 
@@ -3058,7 +3057,7 @@ def test_a_folder_summary_has_one_separator_below_a_drive_or_share_root():
     assert tail("\\\\server\\share\\a\\Notes") == "a\\Notes"
 
 
-# ---- Task 16d: the timing cases Task 16c's review left (an older check, a refused folder, a removed link, a repaired file) ------
+# ---- the timing cases: an older check, a refused folder, a removed link, a repaired file ----------------------------------------
 
 class HeldChecks:
     """From now on every check begins and then waits at a gate of its own, in the order they begin: ``gates[n]`` is the n-th.
@@ -3314,7 +3313,7 @@ def test_the_retry_test_shows_the_engine_message_and_enqueues_nothing(qtbot, mak
     assert env.links == [] and env.rechecks == 0 and line.snapshot().waiting == []
 
 
-# ---- Task 16d, the fix round (review findings 4 to 9) ---------------------------------------------------------------------------
+# ---- more timing cases: a rejected folder, another path, an edited settings file, an old request, the focus ---------------------
 
 def test_a_locally_rejected_folder_replacement_keeps_finish_and_try_one_link_held(qtbot, make, steps, world, env):
     world.engine = world.folder = True
@@ -3398,7 +3397,7 @@ def test_a_folder_job_for_another_path_does_not_release_finish_for_the_path_show
 def test_only_a_repaired_settings_file_changes_the_shown_mode(qtbot, make, steps, world, env, home, line):
     screen = make("KEEP_AS=folder\n", marks=("mode",))
     settled(qtbot, screen)
-    write_settings(home, "KEEP_AS=library\n")  # edited by hand while setup is open (not this task's case): nothing follows it
+    write_settings(home, "KEEP_AS=library\n")  # edited by hand while setup is open: nothing follows it
     press(screen, "programsCheck")
     settled(qtbot, screen)
     assert screen._mode() == "folder" and child(screen, QPushButton, "folderModeFolder").isChecked() and env.saved == []

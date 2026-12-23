@@ -48,7 +48,7 @@ from transcript_shelf.window import (
 
 NOT_SHOWN = "This note doesn't match the transcript rules, so it can't be shown here."
 WARN_NOTE = "It may have been changed by hand. Open file shows it as it is."
-GONE_TEXT = "This note isn't in the folder any more."  # plan 4 design D8
+GONE_TEXT = "This note isn't in the folder any more."
 GONE_NOTE = "It may have been deleted or moved."
 _WARN_WIDTH = 480  # the box's own width where the panel has the room (design drawing read.html, states 13 and 14: 480 px)
 NOTHING_TO_SAVE = "Nothing to copy or save from this note."
@@ -123,7 +123,7 @@ DELETE_FOLDER_WORDS = "It goes to the Recycle Bin. You can restore it from there
 
 def delete_words(facts: DeleteFacts) -> str:
     """What the question says of this note: in a study library, what happens and how it comes back; in a plain folder (kind
-    "folder"), that it goes to the Recycle Bin and nothing is saved first (design D3)."""
+    "folder"), that it goes to the Recycle Bin and nothing is saved first."""
     if facts.kind == "folder":
         return DELETE_FOLDER_WORDS
     base = {"link": DELETE_LINK_WORDS, "file": DELETE_FILE_WORDS}.get(facts.kind, DELETE_NO_ID_WORDS)
@@ -566,7 +566,7 @@ class ReadScreen(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(8)
         column.addWidget(self._section("THE FILE"))
-        # Plan 4 design D2: Open in Obsidian is the first action under THE FILE, the accent one.
+        # Open in Obsidian is the first action under THE FILE, the accent one.
         self.obsidianButton = self._rail_button(_outlined_button("openObsidian", "Open in Obsidian", height=32, accent=True),
                                                 32, 12)
         self.obsidianButton.clicked.connect(self._open_in_obsidian)
@@ -664,7 +664,7 @@ class ReadScreen(QWidget):
         ui.plain(self.titleLabel, title)
         ui.tip(self.titleLabel, title)
         if note is None:
-            gone = path is not None and not os.path.lexists(path)  # design D8: not there at all, not a note it refuses
+            gone = path is not None and not os.path.lexists(path)  # not there at all, not a note it refuses
             self._show_box(gone)
             self._left.setCurrentIndex(1)
             self._about.hide()

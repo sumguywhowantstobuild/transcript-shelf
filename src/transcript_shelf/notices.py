@@ -279,9 +279,9 @@ PROTECTION_NOTE = ("Or keep your notes somewhere it does not guard: move the fol
 
 def protection_steps() -> tuple[str, ...]:
     """How to let Transcript Shelf write while Windows' ransomware protection is on (Windows Security's own path; each change
-    asks for a Windows yes, and an allowed program counts only from its next start). Windows lists a program it just
-    blocked under Recently blocked apps, so nobody needs the long install path (Task 19 live re-run); Browse all apps with
-    the copied location is the fallback. The two buttons are ``PROTECTION_BUTTONS``."""
+    asks for a Windows yes, and an allowed program counts only from its next start). Windows lists a program it just blocked
+    under Recently blocked apps, so nobody needs the long install path; Browse all apps with the copied location is the
+    fallback. The two buttons are ``PROTECTION_BUTTONS``."""
     return (f"Open {ALLOW_PATH} (Open Windows Security below starts there; Windows asks you to say yes).",
             "Choose Add an allowed app, then Recently blocked apps, and pick TranscriptShelf.exe (and tshelf.exe too "
             "if the tshelf command was blocked). Not in that list? Choose Browse all apps, then press Copy program "
@@ -366,7 +366,7 @@ def startup_notices(settings_error: str | None, blocking: list[str], warnings: l
     return found
 
 
-# ---- notes deleted, edited, added or renamed by hand, and a deleted list that cannot be read (design D6) --------------
+# ---- notes deleted, edited, added or renamed by hand, and a deleted list that cannot be read --------------------------
 # None dismissible: each stays until the next look no longer finds what it names. Each names at most five notes and its
 # buttons act on those five (``paths``); when there are more, "3 more after these" says so and they come in the next notice.
 
@@ -462,9 +462,9 @@ def is_hand_key(key: str) -> bool:
     return key in _HAND_KEYS
 
 
-# ---- the phone inbox and the keys' expiry (Task 14) ------------------------------------------------------------------------
-# Words from the task-steps design (tasks 16 and 32). The inbox name is the only text of the person's in a phone notice, and an
-# issue's own words are never in one: only its number.
+# ---- the phone inbox and the keys' expiry ----------------------------------------------------------------------------------
+# Words from the task-steps design (collecting from the inbox, and renewing the keys). The inbox name is the only text of
+# the person's in a phone notice, and an issue's own words are never in one: only its number.
 
 _PHONE = "phone"
 _NO_LINK = "phone:nolink"

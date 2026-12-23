@@ -1,5 +1,5 @@
-"""The saved search path, seen without a restart (Task 16b): what a program installed after the tool opened adds to where the
-tool looks, added to the tool's own ``PATH`` and never ahead of what is already there. The registry is read through a fake in
+"""The saved search path, seen without a restart: what a program installed after the tool opened adds to where the tool
+looks, added to the tool's own ``PATH`` and never ahead of what is already there. The registry is read through a fake in
 every test but the one that proves the real reader is read-only."""
 
 import os

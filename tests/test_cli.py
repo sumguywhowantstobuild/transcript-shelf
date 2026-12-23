@@ -1,4 +1,4 @@
-"""The ``tshelf`` command (Task 17): ``add`` (a link, or a list in a file), ``run`` and ``check``.
+"""The ``tshelf`` command: ``add`` (a link, or a list in a file), ``run`` and ``check``.
 
 ``add`` and ``check`` load no window; ``run`` files with the same worker as the window, here with the fake yt-dlp, engine
 helper and FFprobe of ``tests/fakes``, in a temporary working folder (``TRANSCRIPT_SHELF_HOME``-style, passed as ``env``),
@@ -224,7 +224,7 @@ def test_add_works_while_the_window_holds_the_lock(cmd, install, told):
 
 
 def test_add_takes_one_link_with_its_tags_and_a_second_url_refuses_the_line(cmd, install):
-    """Review finding 10: positional ``add`` is one link and its tags (a part holding ``://`` refuses the line, as in the
+    """Positional ``add`` is one link and its tags (a part holding ``://`` refuses the line, as in the
     window); several links are for ``--file`` and ``run``."""
     assert cmd("add", A, "python,", "n8n").code == 0
     assert [(row.url, row.topic) for row in install.rows().waiting] == [(A, "python, n8n")]
@@ -235,7 +235,7 @@ def test_add_takes_one_link_with_its_tags_and_a_second_url_refuses_the_line(cmd,
 
 
 def test_add_with_an_empty_or_blank_link_is_exit_2_but_a_blank_list_is_exit_0(cmd, install, tmp_path, told):
-    """Review finding 16."""
+    """An empty link is refused as input; a list that holds only blank lines has nothing wrong in it and adds nothing."""
     for words in (("",), ("   ",), ("", "ai")):
         ran = cmd("add", *words)
         assert ran.code == 2 and ran.out == ["That is empty, not a link."] and ran.err == [], words
@@ -304,7 +304,7 @@ def test_add_file_too_long_refused(cmd, install, tmp_path, told):
 
 
 def test_add_file_with_an_oversized_line_still_answers_the_lines_around_it(cmd, install, tmp_path):
-    """Review finding 8: a file over 32 MiB in a few lines is not "more than 10,000 lines", and one oversized invalid entry
+    """A file over 32 MiB in a few lines is not "more than 10,000 lines", and one oversized invalid entry
     is only its own refusal (it is dropped as it is read, never held whole)."""
     listing = tmp_path / "list.txt"
     with open(listing, "wb") as out:
@@ -329,7 +329,7 @@ def test_add_file_stops_counting_at_line_10001_and_queues_nothing(cmd, install, 
 
 
 def test_add_file_numbers_come_from_the_line_as_it_is_when_a_row_is_taken_between_entries(cmd, install, tmp_path, monkeypatch):
-    """Review finding 6: the window's worker takes the first link after the first answer; the next answers count the line
+    """The window's worker takes the first link after the first answer; the next answers count the line
     as it now is, so the number printed is the number the board shows."""
     listing = tmp_path / "list.txt"
     listing.write_text("\n".join([A, B, "https://www.youtube.com/v/three"]) + "\n", encoding="utf-8")
@@ -386,7 +386,7 @@ def test_add_is_refused_while_a_library_is_being_made(cmd, install, told):
 
 
 def test_add_joins_the_job_before_the_conversion_check_can_start_git(cmd, install, git, told, monkeypatch):
-    """Review finding 3: the check of a leftover record can start git, so the process is contained first."""
+    """The check of a leftover record can start git, so the process is contained first."""
     steps._write_record(install.home, install.folder, "a-record")
 
     def refused():
@@ -413,7 +413,7 @@ def test_add_joins_the_job_once_when_it_has_links_to_add_and_not_when_it_has_non
 
 
 def test_add_first_on_an_unmarked_ready_install_adds_and_sets_the_mark(cmd, install):
-    """Review finding 7: ``add`` asks the question ``run`` asks (the start checks) when it has neither a mark nor a history."""
+    """``add`` asks the question ``run`` asks (the start checks) when it has neither a mark nor a history."""
     store = install.line()
     store.meta_set(steps.SETUP_DONE_KEY, "")
     store.close()
@@ -455,7 +455,7 @@ def test_add_on_an_unmarked_install_with_filing_history_adds_without_the_checks(
 @pytest.mark.parametrize("path", [r"\\server\share\list.txt", "//server/share/list.txt", r"\\?\UNC\server\share\list.txt",
                                   r"\\.\pipe\list", r"/\server/share/list.txt"])
 def test_add_file_on_a_network_path_is_refused_before_the_filesystem_is_touched(cmd, install, monkeypatch, path):
-    """Review finding 2: opening a share can make Windows offer the caller's sign-in to that machine. The spy fails at once on
+    """Opening a share can make Windows offer the caller's sign-in to that machine. The spy fails at once on
     the forbidden open (it never passes it through), so a broken guard cannot reach a real machine from the test either."""
     forbid_network_open(monkeypatch)
     ran = cmd("add", "--file", path)
@@ -499,7 +499,7 @@ def in_a_share(monkeypatch) -> None:
 
 
 def test_a_relative_list_typed_inside_a_share_is_refused_before_it_is_opened(cmd, install, monkeypatch):
-    """Re-check of finding 2: the path as typed looks local; made absolute it is on the share."""
+    """The path as typed looks local; made absolute it is on the share."""
     in_a_share(monkeypatch)
     forbid_network_open(monkeypatch)  # the name holds "server", so even an open of the raw relative name fails at once
     ran = cmd("add", "--file", "server-list.txt")
@@ -613,7 +613,7 @@ def test_an_option_shaped_word_before_a_link_refuses_the_one_add_line_and_a_run_
 
 @pytest.mark.parametrize("spelling", ["-h", "--help"])
 def test_a_help_spelling_in_operand_position_is_an_entry_and_the_run_goes_on(cmd, install, spelling):
-    """Review finding 9: help is help only when it is the one word asked; a tag or a link of that spelling is refused as
+    """Help is help only when it is the one word asked; a tag or a link of that spelling is refused as
     input and the later links are still filed."""
     ran = cmd("run", A, spelling, B)
     assert ran == Ran(2, ["Not added: the topic starts with a dash.", FILED], [])
@@ -661,7 +661,7 @@ def test_usage_errors_are_exit_2_on_stderr(cmd, argv):
 
 
 def test_a_usage_error_never_puts_the_callers_control_characters_on_the_error_stream(cmd, install):
-    """Review finding 14: argparse's own message echoes the argument; it is cleaned like every other line."""
+    """argparse's own message echoes the argument; it is cleaned like every other line."""
     ran = cmd("check", "youtube/a.md", "extra\x1b[31m\r\nforged line\x07")
     assert ran.code == 2 and ran.out == []
     assert ran.err and all(line.isprintable() for line in ran.err), [ascii(line) for line in ran.err]
@@ -820,7 +820,7 @@ def test_run_a_link_twice_in_one_call_files_it_once(cmd, install):
 
 
 def test_run_a_link_twice_whose_filing_fails_does_not_contradict_itself(cmd, install, monkeypatch):
-    """Review finding 5: the second one only says it was skipped; it never claims the link was filed."""
+    """The second one only says it was skipped; it never claims the link was filed."""
     monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
     ran = cmd("run", A, A)
     assert ran.code == 1 and ran.err == [] and len(ran.out) == 2
@@ -839,7 +839,7 @@ def test_run_a_link_that_is_under_needs_you_is_not_hidden_and_again_files_it(cmd
 
 
 def test_run_takes_back_a_row_a_stopped_run_left_running_as_the_window_does(cmd, install):
-    """Review finding 1: the row the first run had claimed is in progress; the next run puts it back once and files it."""
+    """The row the first run had claimed is in progress; the next run puts it back once and files it."""
     store = install.line()
     store.add(A, "python")
     assert store.next() is not None  # claimed, then the process ended
@@ -865,7 +865,7 @@ def test_run_gives_up_on_a_row_stopped_twice_and_says_so(cmd, install):
 
 @pytest.mark.parametrize("install", ["library"], indirect=True)
 def test_run_of_a_link_on_the_deleted_list_is_not_filed_and_exits_1(cmd, install):
-    """Review finding 4: the refusal is not a filing. An already filed link still exits 0, and ``again`` files it."""
+    """The refusal is not a filing. An already filed link still exits 0, and ``again`` files it."""
     (install.folder / "deleted.json").write_text(json.dumps([
         {"platform": "youtube", "video_id": "one", "title": "A talk", "deleted_on": "2026-11-03"}]), encoding="utf-8")
     ran = cmd("run", A)
@@ -974,7 +974,7 @@ def test_run_updates_ytdlp_once_like_the_window_does(cmd, install, ytdlp_calls):
 
 
 def test_run_keeps_standard_output_to_one_answer_for_each_entry_and_sends_notices_to_error(cmd, install, monkeypatch):
-    """Review finding 12: a worker notice (a backup's, say) between outcomes is never an answer for a link."""
+    """A worker notice (a backup's, say) between outcomes is never an answer for a link."""
     from transcript_shelf import worker
 
     real = worker.process
@@ -996,7 +996,7 @@ def test_run_keeps_standard_output_to_one_answer_for_each_entry_and_sends_notice
 
 
 def test_run_tries_each_requested_row_once_in_order(cmd, install, monkeypatch):
-    """Review finding 15: a batch of n links is n claims, not n squared over two."""
+    """A batch of n links is n claims, not n squared over two."""
     attempts: list = []
     real = LineStore.next
     monkeypatch.setattr(LineStore, "next", lambda self, only=None: attempts.append(only) or real(self, only=only))
@@ -1006,7 +1006,7 @@ def test_run_tries_each_requested_row_once_in_order(cmd, install, monkeypatch):
 
 
 def test_run_marks_the_lock_as_a_commands_while_it_works_and_clears_it_after(cmd, install, monkeypatch):
-    """Review finding 11: a window launched meanwhile is told a command is filing, not that Transcript Shelf is unresponsive."""
+    """A window launched meanwhile is told a command is filing, not that Transcript Shelf is unresponsive."""
     inside: list[bool] = []
     real = cli.worker_loop
 
@@ -1042,7 +1042,7 @@ def named_mutex_exists(name: str) -> bool:
 
 
 def test_run_holds_the_apps_mutex_while_it_works_so_the_installer_refuses_an_upgrade_underneath_it(cmd, install, monkeypatch):
-    """End-of-plan review, F2: Inno's ``AppMutex`` saw only the window. A running ``tshelf run`` holds the same mutex
+    """Inno's ``AppMutex`` must see more than the window: a running ``tshelf run`` holds the same mutex
     for as long as it works (a made-up name stands in for the real one, so a test run never stops an install here), and lets
     it go when it ends, however it ends."""
     from transcript_shelf import mutex
@@ -1116,7 +1116,7 @@ def test_run_refused_for_a_window_leaves_no_mark_and_does_not_touch_a_windows_lo
 
 
 def test_run_with_a_working_folder_that_cannot_be_used_is_a_start_problem_not_a_failed_link(cmd, install, tmp_path):
-    """Review finding 13."""
+    """The one error line names the working folder, and the file standing in its place is left as it was."""
     occupied = tmp_path / "a-file-where-the-folder-should-be"
     occupied.write_text("not a folder", encoding="utf-8")
     ran = cmd("run", A, env={**install.env, "TRANSCRIPT_SHELF_HOME": str(occupied)})
@@ -1168,7 +1168,7 @@ def test_add_run_check_with_git_absent(cmd, install, git, tmp_path, monkeypatch)
 
 
 def test_the_real_start_checks_need_no_git_in_a_plain_folder(cmd, install, git, tmp_path, monkeypatch):
-    """Review finding 17: the start checks themselves run (only the saved search path, which could bring the person's own git
+    """The start checks themselves run (only the saved search path, which could bring the person's own git
     back, is not read), with the non-git programs found and a whole fake engine, and git is not on the path."""
     empty = tmp_path / "no-programs"
     empty.mkdir()

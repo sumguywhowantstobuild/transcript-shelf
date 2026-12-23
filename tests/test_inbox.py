@@ -1,4 +1,4 @@
-"""Collecting shared links from the phone inbox (Task 14): ``collect`` against a fake GitHub (``fake_inbox.py``), and the
+"""Collecting shared links from the phone inbox: ``collect`` against a fake GitHub (``fake_inbox.py``), and the
 scheduler that runs it on the background thread (``InboxChecks``). Nothing here reaches the internet, and the key is a
 value made fresh for each test (the ``canary`` fixture) and held in the per-test Credential Manager entry."""
 
@@ -243,7 +243,7 @@ def test_a_shared_link_twice_in_two_issues_is_one_link_and_two_receipts(store, s
 
 
 def test_a_folder_that_lost_a_note_files_a_new_share_again(store, tmp_path, canary):
-    """2026-11-20 amendment: collection never depends on the mode. In a folder there is no deleted list, so a link whose note
+    """Collection never depends on the mode. In a folder there is no deleted list, so a link whose note
     was deleted (its row gone from the line) is added again by a new share; an old issue whose receipt exists is only closed."""
     settings = make_settings(tmp_path, keep_as="folder")
     old = FakeInbox([issue(101, 1, LINK)])
@@ -633,7 +633,7 @@ def test_non_link_item_listed_once_left_open(store, settings, canary):
 
 
 def test_link_with_option_shape_refused(store, settings, canary):
-    """``-x`` and ``http://a b`` (the plan's two): each issue stays open and has no queued link, no receipt and no close, so
+    """``-x`` and ``http://a b``: each issue stays open and has no queued link, no receipt and no close, so
     editing the issue to a right address is still collected afterwards."""
     github = FakeInbox([issue(101, 1, "-x"), issue(102, 2, "http://a b"), issue(103, 3, "--exec=calc", "-h")])
     found = collect(store, settings, canary, github)

@@ -2,7 +2,7 @@
 library, key or Recycle Bin): the one commit with the deleted-list entry, the checked path, the one git lock, and
 everything put back when a step fails.
 
-The words are the approved design's own (``docs/design/2026-12-08-delete-and-obsidian-design.md``), written out here in
+The words are the design note's own (``docs/design/2026-12-08-delete-and-obsidian-design.md``), written out here in
 full so a change to them is a failing test."""
 
 import hashlib
@@ -472,7 +472,8 @@ def rename_in_history(repo: Path, rel: str, new: str) -> None:
 
 def test_a_note_renamed_to_a_name_with_spaces_is_found_entered_and_brought_back_by_what_it_says(repo, home):
     # The checker's file-name rule (<date>-<letters, digits, _ or ->.md) is not applied to a copy read from the history: the
-    # video is told by the front matter's platform and id (design D6), so Obsidian's usual "My talk.md" is still that video.
+    # video is told by the front matter's platform and id (design 2026-12-08), so Obsidian's usual "My talk.md" is still that
+    # video.
     old = file_it(repo, video_id="sp1", title="Spaced out")
     renamed = "youtube/My talk.md"
     rename_in_history(repo, old, renamed)
@@ -679,7 +680,7 @@ def test_the_filed_row_of_a_deleted_note_can_be_taken_off_the_board(store):
 
 
 def test_the_filed_rows_name_every_note_the_app_filed_in_a_folder_whatever_the_day(store):
-    """The hand-change scan knows a note the app filed by its row (design D6), also one filed days ago."""
+    """The hand-change scan knows a note the app filed by its row (design 2026-12-08), also one filed days ago."""
     old = FiledNote("youtube/2026-11-01-old-x.md", "Old", "youtube", (), time.time() - 5 * 86400, "folder-a")
     unstamped = FiledNote("tiktok/2026-12-08-u-y.md", "Unstamped", "tiktok", (), time.time(), None)
     elsewhere = FiledNote("youtube/2026-12-08-e-z.md", "Elsewhere", "youtube", (), time.time(), "folder-b")
@@ -692,7 +693,7 @@ def test_the_filed_rows_name_every_note_the_app_filed_in_a_folder_whatever_the_d
     assert store.filed_rels("folder-c") == {unstamped.rel}
 
 
-# -- the review's findings (fix round) ------------------------------------------------------------------------------------
+# -- a put-back that fails, names that look like patterns, a save before a failed delete ----------------------------------
 
 STUCK = ("Not deleted: the library's history could not be put back as it was, and the note's deletion may still be waiting "
          "in it. Look at the library before you try again.")

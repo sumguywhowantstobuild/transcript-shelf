@@ -73,7 +73,7 @@ def test_startup_blocks_without_engine_python(tmp_path):
     (settings.engine / "python" / "python.exe").unlink()
     report = check_tools(settings, which_without())
     assert report.blocking == ["The speech engine is incomplete. Run the engine setup again."] and report.warnings == []
-    assert report.blocking == [engine_setup.engine_problem(settings.engine, "gpu")]  # Task 3's message, as it is
+    assert report.blocking == [engine_setup.engine_problem(settings.engine, "gpu")]  # the engine check's own message, as it is
 
 
 @pytest.mark.parametrize("damage, message", [
@@ -147,7 +147,7 @@ def test_tools_from_keeps_a_usable_ffprobe_name_when_it_is_not_found(tmp_path):
     assert tools_from(make_settings(tmp_path), which_without("ffprobe")).ffprobe == ["ffprobe"]
 
 
-# ---- the Settings screen's list of programs found (Task 13) --------------------------------------------------------
+# ---- the Settings screen's list of programs found ------------------------------------------------------------------
 
 def test_programs_found_lists_each_program_and_where_it_is(tmp_path):
     settings = make_settings(tmp_path)
@@ -178,7 +178,7 @@ def test_programs_found_agrees_with_the_start_check(tmp_path):
     assert missing == {"FFprobe", "Git"} and len(check_tools(settings, which).blocking) == 1  # Git is not a start check
 
 
-# ---- Task 22, half 1: Git is only a library's need ---------------------------------------------------------------------
+# ---- Git is only a library's need --------------------------------------------------------------------------------------
 
 def test_git_is_optional_in_folder_mode_and_says_why(tmp_path):
     from dataclasses import replace
@@ -197,10 +197,10 @@ def test_git_stays_required_in_a_library_and_has_no_note(tmp_path):
     assert found["Git"].optional is False and found["Git"].note == ""
 
 
-# ---- Task 22, half 2: the engine is checked for the device the settings name ---------------------------------------------
+# ---- the engine is checked for the device the settings name --------------------------------------------------------------
 
 def test_a_legacy_engine_with_the_default_device_passes_the_start_check(tmp_path):
-    """Ariel's installed engine (version 1, no device field) and no ENGINE_DEVICE line: nothing changes for it."""
+    """An older install's engine (a version 1 manifest, no device field) and no ENGINE_DEVICE line: nothing changes for it."""
     settings = make_settings(tmp_path)
     make_engine(settings.engine, legacy=True)
     assert settings.engine_device == "gpu"

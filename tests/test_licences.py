@@ -1,4 +1,4 @@
-"""Plan 3, Task 2: the open-source licence texts inside the installer.
+"""The open-source licence texts inside the installer.
 
 ``packaging/licences.py`` reads the built program folder file by file, names the component each file belongs to, and writes
 that component's licence text into ``licences\\`` with a ``THIRD-PARTY-NOTICES.txt`` beside it. These tests run it on a small
@@ -803,7 +803,7 @@ def test_the_source_check_reads_every_address_and_compares_the_bytes(lic, tmp_pa
 
 
 def test_the_qt_source_addresses_are_requested_and_each_must_answer_200(lic):
-    """Review finding 4: the source offer in the notices is checked at its addresses, rendered from the pinned version."""
+    """The source offer in the notices is checked at its addresses, rendered from the pinned version."""
     qt = next(component for component in lic.COMPONENTS if component.key == "qt-pyside6")
     urls = lic.source_addresses(qt.version)
     assert urls == ("https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.12.0",
@@ -827,7 +827,7 @@ def test_the_qt_source_addresses_are_requested_and_each_must_answer_200(lic):
 
 
 def test_a_python_patch_version_that_moved_stops_the_build(lic, tmp_path):
-    """Review finding 3: the vendored Python page is the one for the Python the row names; any other build Python stops."""
+    """The vendored Python page is the one for the Python the row names; any other build Python stops."""
     rows = lic.VENDORED
     assert lic.vendored_python_version(rows) == "3.14.11"
     lic.check_python_version("3.14.11", rows)  # the pinned version passes

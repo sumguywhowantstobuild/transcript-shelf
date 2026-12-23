@@ -257,7 +257,7 @@ def _engine_folder(home, checks: _Checks) -> Path | None:
 
 
 def _steps():
-    """The logic half of first setup, imported when the app starts (a test replaces this: the screens are tested without it)."""
+    """The logic of first setup, imported when the app starts (a test replaces this: the screens are tested without it)."""
     from transcript_shelf import setup_steps
     return setup_steps
 

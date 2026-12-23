@@ -383,8 +383,8 @@ def test_the_real_repo_audit_covers_the_engine_requirements():
 
 
 def test_deps_audit_includes_the_deploy_tools_npm_lockfile(tmp_path):
-    """Task 8 fix round: site/package-lock.json (wrangler and everything under it) was audited nowhere. OSV-Scanner reads it natively,
-    so it is one more ``-L`` file; with no lockfile there is nothing to add."""
+    """site/package-lock.json (wrangler and everything under it) is audited too. OSV-Scanner reads it natively, so it is one
+    more ``-L`` file; with no lockfile there is nothing to add."""
     (tmp_path / "requirements-dev.txt").write_text("", encoding="utf-8")
     plain = next(c.cmd for c in check.default_checks(tmp_path, python="py.exe", workers="auto") if c.name == "deps")
     assert plain.count("-L") == 1 and not any(part.endswith("package-lock.json") for part in plain)

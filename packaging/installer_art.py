@@ -1,6 +1,6 @@
-"""Draws the installer's background pictures (look C, Ariel's pick 2026-11-27) into a folder:
-``back-light-<w>x<h>.png`` and ``back-dark-<w>x<h>.png`` at each size Inno Setup 7.1 lists for its background area
-(100% to 250% display scaling), so Windows never stretches a picture.
+"""Draws the installer's background pictures into a folder: ``back-light-<w>x<h>.png`` and
+``back-dark-<w>x<h>.png`` at each size Inno Setup 7.1 lists for its background area (100% to 250% display
+scaling), so Windows never stretches a picture.
 
 The picture: the app's light or graphite background, a soft amber glow from the bottom-right corner, and the app mark's
 shelf, large and faint, in that corner, kept clear of where the installer writes its words; the mark's tile and the
@@ -18,7 +18,7 @@ SIZES = ((596, 432), (796, 576), (994, 720), (1193, 864), (1272, 922), (1471, 10
 MODES = ("light", "dark")
 
 # Per mode: the background's two ends (top-left, bottom-right), the glow's colour and strength, the faint shelf's colour
-# and strength. Taken from the approved drawing (designs/2026-11-27-installer-look/look-c.html).
+# and strength.
 LOOK = {
     "light": {"from": "#FFFFFF", "to": "#F4F5F7", "glow": "#E8A23A", "glow_alpha": 0.16,
               "shelf": "#C77D12", "shelf_alpha": 0.20},

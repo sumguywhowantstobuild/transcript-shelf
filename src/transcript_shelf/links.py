@@ -14,8 +14,7 @@ _HOST_PLATFORMS = (("tiktok.com", "tiktok"), ("youtube.com", "youtube"), ("youtu
                    ("facebook.com", "facebook"), ("fb.watch", "facebook"), ("instagram.com", "instagram"),
                    ("x.com", "x"), ("twitter.com", "x"))
 
-# Exact, case-sensitive parameter names that address the video. ``x`` is here before the platform mapping
-# gives X its own name (a later task), so a link filed as ``other`` today keeps all its parameters.
+# Exact, case-sensitive parameter names that address the video.
 _KEPT_PARAMETERS = {
     "youtube": ("v",),
     "facebook": ("v", "story_fbid", "id"),

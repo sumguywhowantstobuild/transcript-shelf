@@ -1007,8 +1007,8 @@ def test_deleted_json_titles_are_plain_in_the_reply(ctx, line, repo):
     assert '<img src="' in box.take_replies()[0].text  # kept as the characters: the window shows it as plain text
 
 
-# -- Task 3: finish deleting, bring it back and save my edit, from the notices, with no Claude ---------------------------------
-# The words are the approved design's own, written out in full: a change to them is a failing test.
+# -- finish deleting, bring it back and save my edit, from the notices, with no Claude -----------------------------------------
+# The words are the design note's own, written out in full: a change to them is a failing test.
 
 DAY = date(2026, 12, 8)
 FINISH_CHANGED = "Not finished: the folder changed while the notice was showing. Look at the notices again."
@@ -1052,7 +1052,7 @@ def test_finish_deleting_commits_the_deletions_and_their_entries_in_one_commit(r
     before = commits(repo)
     result = finish(repo, home, deleted_rels(repo))
     assert result == DeleteResult(True, "Finished deleting 3 notes.")
-    assert commits(repo) == before + 1 and subjects(repo, 1) == ["transcripts: delete"]  # the same shape as Task 1's
+    assert commits(repo) == before + 1 and subjects(repo, 1) == ["transcripts: delete"]  # the same shape as the app's Delete
     assert committed_paths(repo) == sorted([first, second, dropped, "deleted.json"])  # exactly these, and the list
     for video_id, title in (("n1", "Note number 1"), ("n2", "Note number 2")):  # platform, id and title from the history
         entry = find_deleted(repo, "youtube", video_id)
@@ -1425,13 +1425,13 @@ def test_the_last_saved_copy_that_cannot_be_read_either_is_not_put_in_place(repo
     assert not result.ok and (repo / "deleted.json").read_text(encoding="utf-8") == "{ not json"
 
 
-# -- the fix round: what the review found ------------------------------------------------------------------------------------
+# -- the notices' buttons when the folder is not as the notice showed it, and all or nothing ---------------------------------
 
 FILED_ALREADY = "Not brought back: this video is already filed in your folder."
 
 
 def test_a_note_edited_again_after_the_notice_is_not_saved_by_it(repo, home):
-    """Finding 1: a note that changes after the notice appeared waits for the next notice (design D6)."""
+    """A note that changes after the notice appeared waits for the next notice (design 2026-12-08)."""
     mine, other, _ = three_notes(repo)
     add_tag(repo / mine, "first")
     add_tag(repo / other, "other")
@@ -1467,8 +1467,8 @@ def test_added_and_renamed_notices_carry_their_hashes_too(repo, home):
 
 
 def test_a_note_whose_video_is_filed_again_under_another_name_gets_no_entry_and_is_not_brought_back(repo, home):
-    """Finding 2: Finish deleting never lists a video whose note exists under another name; Bring it back does not restore a
-    second note for it (as Task 1's bring_back)."""
+    """Finish deleting never lists a video whose note exists under another name; Bring it back does not restore a
+    second note for it (``bring_back`` refuses the same way)."""
     gone = file_it(repo, video_id="v1", title="Lost one")
     file_it(repo, video_id="v1", title="Same video again")  # the app filed it again, committed
     (repo / gone).unlink()
@@ -1484,7 +1484,7 @@ def test_a_note_whose_video_is_filed_again_under_another_name_gets_no_entry_and_
 
 
 def test_the_click_looks_at_the_folder_as_the_scan_did(repo, home, line):
-    """Finding 3: the check at the click gets the outbox rows and the filed paths the scan was given."""
+    """The check at the click gets the outbox rows and the filed paths the scan was given."""
     gone = file_it(repo, video_id="v1", title="Lost one")
     copy = (repo / gone).read_bytes()
     (repo / gone).unlink()
@@ -1506,7 +1506,7 @@ def test_the_click_looks_at_the_folder_as_the_scan_did(repo, home, line):
 
 
 def test_restoring_the_list_is_refused_when_it_reads_again(repo, home):
-    """Finding 4: a list the person fixed by hand since the notice appeared is never replaced by the saved copy."""
+    """A list the person fixed by hand since the notice appeared is never replaced by the saved copy."""
     write_list(repo, [ENTRY])
     commit_all(repo, "a list")
     (repo / "deleted.json").write_text("[]\n", encoding="utf-8")  # fixed by hand (and not committed)
@@ -1518,7 +1518,7 @@ def test_restoring_the_list_is_refused_when_it_reads_again(repo, home):
 
 
 def test_a_note_too_big_to_save_is_left_out_of_the_lists_so_the_others_can_be_saved(repo, home):
-    """Finding 6: one oversize note must not make the first five paths unsavable for good."""
+    """One oversize note must not make the first five paths unsavable for good."""
     huge = file_it(repo, video_id="big0", title="A huge note")  # sorts first
     others = [file_it(repo, video_id=f"e{n}", title=f"Note number {n}") for n in range(1, 6)]
     (repo / huge).write_bytes((repo / huge).read_bytes() + b"x" * 8_400_000)
@@ -1536,7 +1536,7 @@ def test_a_note_too_big_to_save_is_left_out_of_the_lists_so_the_others_can_be_sa
 
 
 def test_the_words_and_the_commit_come_from_the_notices_kind(repo, home):
-    """Finding 7: a note the app filed that is "edited" is saved as an edit, never "the new note"."""
+    """A note the app filed that is "edited" is saved as an edit, never "the new note"."""
     mine = file_it(repo, committed=False, video_id="f1", title="Filed by the app")  # untracked, the app's
     edit = three_notes(repo)[0]
     add_tag(repo / edit, "mine")
@@ -1567,7 +1567,7 @@ class FailsAfterRestoring:
 
 
 def test_a_failed_restore_puts_back_what_it_restored_and_the_folder_it_made(repo, home):
-    """Finding 9: all or nothing for Bring it back, over two paths, one in a platform folder that was removed."""
+    """All or nothing for Bring it back, over two paths, one in a platform folder that was removed."""
     first = file_it(repo, video_id="a1", title="Alpha talk")
     second = file_it(repo, video_id="77", title="Tiktok talk", platform="tiktok",
                      page_url="https://www.tiktok.com/@a/video/77")

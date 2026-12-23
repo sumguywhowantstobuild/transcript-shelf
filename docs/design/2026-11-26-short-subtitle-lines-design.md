@@ -1,22 +1,17 @@
 # Study transcriber: short subtitle lines (design amendment)
 
-Amends `2026-11-20-anyone-can-use-it-design.md`, section 3 ("Subtitles kept per filing"), and the engine helper's
-contract in `2026-11-02-engine-without-buzz-design.md`. Where they differ, this document wins. Anything it does not
-mention stays as approved. Status: reviewed by a fresh Opus 5.5 at high (Codex at its usage limit), 0 high, 11 medium,
-3 low, all fixed; re-checked by Codex (GPT-6.2 Astra, high): 10 fixed, 4 partly, 13 new (1 high, 10 medium, 2 low), all
-fixed in a second round; second re-check by Codex: 9 fixed, 4 partly, 1 not fixed, 9 new (1 high, 7 medium, 1 low),
-fixed in a third round except two parked by the stop rule (a timer on the final build; another same-user program
-swapping the store's temporary file before its move); final narrow check by Codex: "ready after fixes" (6 medium,
-1 high as raised), its fixes applied here except three parked by the stop rule (a same-user program writing to the
-store's temporary file, an empty time-only block, two words run together). Approved by Ariel 2026-11-26 ("Approve,
-build 24b"), with long captions kept saveable under their own label.
+**Status:** Accepted, 2026-11-26.
+
+Amends [the usable-by-anyone design](2026-11-20-anyone-can-use-it-design.md), section 3 ("Subtitles kept per filing"),
+and the engine helper's contract in [the engine design](2026-11-02-engine-without-buzz-design.md). Where they differ,
+this document wins. Anything it does not mention stands.
 
 ## Why
 
-Task 24's live check (2026-11-26) saved a subtitle file byte for byte as designed, but the file is the engine's own
-caption file. The batched engine writes one caption per stretch of speech of about 30 seconds (29 captions for an
-11-minute video), so a player shows half a minute of text at once. The 2026-11-20 design promised subtitles from that
-file without anyone opening one. Ariel picked "commit Task 24, then 24b" on 2026-11-26.
+A live check on 2026-11-26 saved a subtitle file byte for byte as designed, but the file is the engine's own caption
+file. The batched engine writes one caption per stretch of speech of about 30 seconds (29 captions for an 11-minute
+video), so a player shows half a minute of text at once. The 2026-11-20 design promised subtitles from that file
+without anyone opening one. We will make short lines timed to the speech, because a player needs them.
 
 ## Evidence (2026-11-26)
 
@@ -57,10 +52,10 @@ failure does today (the measured runs had none). Everything after the engine has
   ignored; the tool never reads a `.part` file), and carries on; the run never fails because of them, and the tool keeps
   the long captions instead (section 3).
 - **Time.** Building is plain Python over the collected words, linear in their number, and every pass of its loop
-  either adds a word to a subtitle or closes a non-empty one, so it always ends; a test builds 50,000 made-up words well
-  inside a second. No separate timer guards it (parked: the build itself cannot stall; a write, close or rename
-  blocked by the disk could stall it, as it can stall today's `captions.srt` writes, and would fail one run that can be
-  retried).
+  either adds a word to a subtitle or closes a non-empty one, so it always ends; a test builds 50,000 made-up words
+  well inside a second. No separate timer guards it (accepted: the build itself cannot stall; a write, close or rename
+  blocked by the disk could stall it, as it can stall today's `captions.srt` writes, and would fail one run that can
+  be retried).
 
 The tool refuses to run the helper in a folder that is not empty (`transcribe`'s existing check). The helper itself, for
 a direct run, refuses with its usage exit code when `captions.srt`, `subtitles.srt` or either `.part` file is already in
@@ -97,11 +92,11 @@ is `len(clean_text("".join(its word texts)))`, counted before it is split into l
    If a caption has no word with text, or its words' texts joined do not give its text (as
    `clean_text("".join(texts)) == clean_text(caption.text)`), the whole `subtitles.srt` is dropped (section 1's failure
    path), never a mix of short and long lines.
-2. **What fits.** A run of two or more words fits when its text fits on one line of at most `L` characters, or some word
-   boundary splits it into two lines of at most `L` each, and its spoken span (the latest end among its words minus the
-   earliest start, as in step 1; the same span is used in steps 4 and 5) is at most 7 seconds
-   (my call: Netflix states no maximum). A single word always fits, whatever its length or span: it
-   is never cut inside, and it is written on one line.
+2. **What fits.** A run of two or more words fits when its text fits on one line of at most `L` characters, or some
+   word boundary splits it into two lines of at most `L` each, and its spoken span (the latest end among its words
+   minus the earliest start, as in step 1; the same span is used in steps 4 and 5) is at most 7 seconds (our own
+   limit: Netflix states no maximum). A single word always fits, whatever its length or span: it is never cut inside,
+   and it is written on one line.
 3. **Where a subtitle ends.** Words are added in order; subtitles never take words from two captions.
    - **Must close.** A subtitle closes after the word just added when that word ends a sentence (see Marks) and the
      subtitle already holds at least `L` characters, or when the next word starts 1 second or more after this one ends.
@@ -165,24 +160,25 @@ file. Its existing source protections run first (a plain file, no link or juncti
 A failed check or any error closes and removes the temporary file, each step guarded on its own and on a best-effort
 basis (a temporary file that cannot be removed stays under its `.tmp-` name, which nothing reads and uninstall's
 `<digits>.srt` rule never matches), and returns "failed"; a refused file never gets the final name. Another program on
-the person's own account writing to or swapping the temporary file between its creation and the move is parked, as
-Task 22's and Task 24's same-user swaps are: the check guards against a damaged or incomplete file from the helper, not
-against such a program. Without a check, `keep_captions` behaves as today.
+the person's own account writing to or swapping the temporary file between its creation and the move is accepted, as
+other same-user swaps are: the check guards against a damaged or incomplete file from the helper, not against such a
+program. Without a check, `keep_captions` behaves as today.
 
 The worker's check for short lines: no more than `MAX_BYTES`; strict UTF-8; `parse_srt` accepts it; and its cues hold
-the same speech as the long captions the run already read (`transcribe`'s cues): all the cues' texts joined, with every
-run of white space removed, are equal for the two files. So a short file missing a cue or a cue's words is refused.
-Parked: a block with a time and no text (it shows nothing, and `parse_srt` skips it) and two words run together (the
-comparison ignores spaces); the file is the helper's own, written moments before in the run's own folder.
+the same speech as the long captions the run already read (`transcribe`'s cues): all the cues' texts joined, with
+every run of white space removed, are equal for the two files. So a short file missing a cue or a cue's words is
+refused. Accepted: a block with a time and no text (it shows nothing, and `parse_srt` skips it) and two words run
+together (the comparison ignores spaces); the file is the helper's own, written moments before in the run's own
+folder.
 
 When the run's `subtitles.srt` exists, the worker keeps it through `keep_captions` with that check and records `short`
 when that returns "kept". When it is missing or that returns "failed", the worker keeps `captions.srt` as today and
 records what that returns (`kept` or `failed`). The row's `captions` field values become:
 
 - `short`: the short lines were kept;
-- `kept`: the long captions were kept (every successfully kept caption file from Task 24 to 24b, and a later run whose
-  short lines were missing, damaged or failed to keep);
-- `failed` and `none`: unchanged. A row filed before Task 24 still reads None.
+- `kept`: the long captions were kept (every caption file kept before short lines existed, and a later run whose short
+  lines were missing, damaged or failed to keep);
+- `failed` and `none`: unchanged. A row filed before captions were kept still reads None.
 
 No line-store version change: the column is already free text.
 
@@ -196,12 +192,12 @@ No line-store version change: the column is already free text.
 | `short` | "Save subtitles" | "Short lines timed to the speech, for a video player." |
 | `kept` | "Save long captions (about 30 seconds each)" | "Long captions, about 30 seconds each, timed by the engine." |
 
-The title replaces Task 24's fixed "Save the engine's original captions" (nothing detects a changed note, and the
+The title replaces the earlier fixed "Save the engine's original captions" (nothing detects a changed note, and the
 captions are what was said either way). An enabled button's tooltip is the note's words, never cleared. `failed`, a
-missing file, None and `none` keep Task 24's states and words. Keeping long captions saveable is my pick: the timing is
-right and they still serve for searching; disabling them would hide a useful file.
+missing file, None and `none` keep their earlier states and words. We will keep long captions saveable, because the
+timing is right and they still serve for searching; disabling them would hide a useful file.
 
-### 5. Two Task 24 fixes in the same task
+### 5. Two fixes to the Read panel
 
 - After Cancel, or a No to the Replace question, the footer goes back to the note's word-count line instead of keeping
   "Saved <name>." from an earlier save.
@@ -236,9 +232,9 @@ right and they still serve for searching; disabling them would hide a useful fil
     instant with no room for a positive time;
   - a Japanese caption: lines without spaces, joined-text check passes.
 - Builder, on a fixture with the measured video's timings, pauses and punctuation but every word replaced by a made-up
-  word of the same length (the real words stay in the private notes): every subtitle within the line and span limits
-  (single words excepted), the joined text of every caption equal to its text, times in order; and 50,000 made-up words
-  built in well under a second.
+  word of the same length (the real words are not published): every subtitle within the line and span limits (single
+  words excepted), the joined text of every caption equal to its text, times in order; and 50,000 made-up words built
+  in well under a second.
 - Writers: `1.234` seconds through the long `srt_block` and `1234` milliseconds through the short writer both give
   `00:00:01,234`; the long captions' bytes are unchanged for the existing helper tests; a two-line short subtitle keeps
   its line break.
@@ -263,7 +259,7 @@ right and they still serve for searching; disabling them would hide a useful fil
 
 ## Out of scope
 
-- Remaking the subtitles of transcripts filed before 24b (that needs transcribing again).
+- Remaking the subtitles of transcripts filed before this change (that needs transcribing again).
 - A setting to turn word timings off (the measured cost is small).
 - Other subtitle formats (`.vtt`, `.ass`), editing subtitles, and line rules for languages beyond Japanese and Chinese.
 - Korean and Thai line lengths (not checked at a source; they use the 42-character rule).

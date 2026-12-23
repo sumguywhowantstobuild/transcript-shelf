@@ -1,4 +1,4 @@
-"""Release plan Task 2: what ``scripts/release_guard.py ship`` decides when CI's run on main has finished. The workflow
+"""What ``scripts/release_guard.py ship`` decides when CI's run on main has finished. The workflow
 (.github/workflows/ship.yml) wakes on every finished CI run, pull requests and forks included, and holds only the right to start
 workflows; the guard is the rule. Nothing here calls GitHub: a fake transport answers in the shapes the API has (the same one the
 guard's own tests use), git is a throwaway repository, and every refusal and every quiet answer is shown on each way it can be

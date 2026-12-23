@@ -121,7 +121,7 @@ def test_a_second_cleaning_changes_nothing(platform):
     assert clean_page_url(once, platform) == once
 
 
-# -- the site a link's host names (Task 10) ----------------------------------------------------------------------
+# -- the site a link's host names --------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("url, platform", [

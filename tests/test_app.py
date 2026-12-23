@@ -120,7 +120,7 @@ def start(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(app, "MainWindow", FakeWindow)
     monkeypatch.setattr(app, "theme", types.SimpleNamespace(
         apply=lambda application, mode="dark": seen.themes.append((application, mode)) or mode))
-    # The logic half of first setup is replaced by a recorder: these tests are of the start-up path, and the setup screens are
+    # The logic of first setup is replaced by a recorder: these tests are of the start-up path, and the setup screens are
     # tested without the real module (tests/test_setup_screen.py).
     monkeypatch.setattr(app, "_steps", lambda: seen.steps)
     seen.qapp = qapp
@@ -295,7 +295,7 @@ COMMAND_FILING = "A tshelf command is filing links right now. Open Transcript Sh
 
 def test_a_window_opened_while_a_command_holds_the_lock_says_so_and_never_asks_the_pipe(start, qapp, monkeypatch, tmp_path,
                                                                                          holder):
-    """Task 17 review finding 11: the command has no ``show`` listener, so asking would end in "isn't answering" and advice
+    """The command has no ``show`` listener, so asking would end in "isn't answering" and advice
     to end Transcript Shelf in Task Manager, which would stop a healthy run."""
     from transcript_shelf import lock
 
@@ -539,7 +539,7 @@ def test_a_damaged_line_and_an_interrupted_link_are_info_notices_before_the_rest
     assert "could not be read" in start.window.notices[0].text
 
 
-# -- Task 7: a line from a newer version, and what the window is given ------------------------------------
+# -- a line from a newer version, and what the window is given --------------------------------------------
 
 NEWER_LINE = "This line was saved by a newer Transcript Shelf, so it was not opened."
 NEWER_LINE_MORE = "Install the newer version, or move line.db out of the working folder to start with an empty line."
@@ -984,7 +984,7 @@ def test_the_real_window_opens_with_the_real_theme(qapp, tmp_path, monkeypatch, 
     assert set(scanned) <= {transcripts}  # whatever the window scanned was the made-up folder, never another repo
 
 
-# -- the tray, the quit and carrying on (Task 9) ---------------------------------------------------------------
+# -- the tray, the quit and carrying on ------------------------------------------------------------------------
 
 
 class FakeTray:
@@ -1178,7 +1178,7 @@ def test_carrying_on_is_not_said_while_a_problem_holds_the_link_back(start, qapp
     assert start.window.replies == [Reply("plain", "Started with a problem; see the notice.")]  # it does not start now
 
 
-# -- Task 22, half 1: folder mode at start, the shared inbox guard, the filing folder ---------------------------------------
+# -- folder mode at start, the shared inbox guard, the filing folder --------------------------------------------------------
 
 @pytest.mark.parametrize("line, name", [("KEEP_AS=cloud", "KEEP_AS"), ("KEEP_AS=Folder", "KEEP_AS"),
                                         ("ENGINE_DEVICE=npu", "ENGINE_DEVICE"), ("ENGINE_DEVICE=GPU", "ENGINE_DEVICE")])
@@ -1300,7 +1300,7 @@ def test_the_line_is_opened_with_the_folder_the_upgrade_stamps(start, qapp, tmp_
     assert stamped == {os.path.normcase(os.path.realpath(folder))}
 
 
-# -- Task 22, half 2: the device, the gate, and the choice after a switch that was cut short --------------------------------
+# -- the device, the gate, and the choice after a switch that was cut short -------------------------------------------------
 
 def test_the_worker_and_the_window_share_one_gate_and_one_switcher(start, qapp):
     from transcript_shelf.gate import WorkerGate
@@ -1487,10 +1487,10 @@ def test_each_button_of_the_question_gives_its_answer(start, qapp, monkeypatch, 
     assert app._ask_switch_choice("cpu", "gpu") == answer
 
 
-# -- fix round: keep checks first; a missing engine is put back; a nameless engine path ------------------------------------
+# -- keep checks first; a missing engine is put back; a nameless engine path -----------------------------------------------
 
 def test_keep_at_start_runs_the_engines_own_check_and_a_failing_one_changes_nothing(start, qapp, tmp_path, monkeypatch):
-    """Finding 3: the crash may have come before the in-place check ever ran. "Keep" must not throw the working backup away
+    """The crash may have come before the in-place check ever ran. "Keep" must not throw the working backup away
     for an engine that does not pass it."""
     from test_engine_setup import engine_files
 
@@ -1531,7 +1531,7 @@ def test_an_engine_path_with_no_name_is_a_settings_problem_and_the_window_still_
     assert notice.key == "check:settings" and "ENGINE_PATH that is not a folder with a name of its own" in notice.text
 
 
-# -- first setup: where the window opens, what the screens are given, what a conversion reaches (Task 16, the screens) ----------
+# -- first setup: where the window opens, what the screens are given, what a conversion reaches ---------------------------------
 
 
 def test_the_window_opens_on_the_setup_screen_when_the_logic_says_it_is_needed(start, qapp):
@@ -1547,7 +1547,7 @@ def test_a_start_that_is_held_back_asks_with_that_and_a_working_install_opens_on
     monkeypatch.setattr(app, "check_tools", lambda settings, which: StartupReport(["FFmpeg is not installed."], []))
     assert run(qapp) == 0
     (asked,) = start.needs_asked
-    assert asked[1] is True and start.window.kwargs["show_setup"] is False  # the logic half said no: the board opens
+    assert asked[1] is True and start.window.kwargs["show_setup"] is False  # the setup logic said no: the board opens
 
 
 def test_settings_that_cannot_be_read_never_ask_for_setup(start, qapp, tmp_path):

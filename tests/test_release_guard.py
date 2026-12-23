@@ -1,4 +1,4 @@
-"""Release plan Task 3: what scripts/release_guard.py decides, run against made-up answers and throwaway git repositories.
+"""What scripts/release_guard.py decides, run against made-up answers and throwaway git repositories.
 
 The release workflow (.github/workflows/release.yml) runs this script from ``main``'s own checkout before anything is built,
 signed or drafted, and again, as one downloaded file, in the two jobs that hold rights. Nothing here calls GitHub: a fake

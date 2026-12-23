@@ -708,7 +708,7 @@ def test_a_video_note_for_x_passes_the_checker_with_and_without_the_lead():
         assert split_note(text)[0]["platform"] == "x"
 
 
-# -- a note made from a file with no link (Task 10) --------------------------------------------------------------
+# -- a note made from a file with no link ------------------------------------------------------------------------
 
 
 def file_info(**changes) -> VideoInfo:

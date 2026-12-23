@@ -1,4 +1,4 @@
-"""Task 21f, live check L7: does Obsidian know the transcripts folder as a vault? Read from Obsidian's own vault list
+"""Does Obsidian know the transcripts folder as a vault? Read from Obsidian's own vault list
 (``%APPDATA%\\obsidian\\obsidian.json``), read only. True and False are answers; anything the file does not let us read
 safely is None ("don't know", and the button opens as it always did). Every APPDATA here is a temporary folder."""
 
@@ -67,14 +67,14 @@ def test_only_the_folder_or_a_vault_holding_it_counts(appdata, written):
 
 @pytest.mark.parametrize("written", [r"C:\Users\MU-person", "c:/users/mu-person/", r"C:\Users"])
 def test_a_vault_that_contains_the_folder_counts_as_knowing_it(appdata, written):
-    """Plan 4 design D2: the transcripts folder inside a larger vault opens there (Obsidian matches ``path`` against the vault
+    """The transcripts folder inside a larger vault opens there (Obsidian matches ``path`` against the vault
     that holds it and opens the rest as the file)."""
     write_list(appdata, {"vaults": {"a": vault(written)}})
     assert obsidian_knows(FOLDER) is True
 
 
 def test_no_vault_entry_is_looked_up_on_the_file_system(appdata, monkeypatch):
-    """Review finding 8: the paths are compared as text. A listed share that is gone (or a server that would be asked to
+    """The paths are compared as text. A listed share that is gone (or a server that would be asked to
     sign in) is never touched because the button was pressed for a local folder."""
     import os
 

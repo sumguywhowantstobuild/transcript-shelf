@@ -260,7 +260,7 @@ def test_manifest_lists_python_exe_binaries_libs_and_model_files(env):
 
 
 def test_the_pins_are_the_ones_researched():
-    """Values taken 2026-11-17 from the release pages and Hugging Face; see the task's pins research."""
+    """Values taken 2026-11-17 from the release pages and Hugging Face."""
     revision = "536b0662742c02347bc0e980a01041f333bce120"
     by_name = {pin.name: pin for pin in engine_setup.PINS}
     assert [pin.kind for pin in engine_setup.PINS] == ["python", "cublas", "model", "model", "model", "model"]
@@ -957,7 +957,7 @@ def test_start_check_blocks_on_an_unreadable_or_odd_manifest(env, text):
 
 
 def test_start_check_blocks_on_a_manifest_that_lists_files_outside_the_folder(env):
-    """Finding 29: start from a manifest that passes, change ONE listed path, and see each bad path refused. (A harmless
+    """Start from a manifest that passes, change ONE listed path, and see each bad path refused. (A harmless
     path in a manifest that is wrong in some other way would also be refused: that proves nothing about the path.)"""
     (env.home / "outside.bin").write_bytes(b"abc")  # a real file of the size the entry says, so only containment can refuse it
     _good_engine(env)
@@ -1221,8 +1221,8 @@ def test_a_failed_cleanup_after_a_stop_leaves_a_marked_folder(env):
 
 
 # =====================================================================================================================
-# Task 22, half 2: the processor engine. The manifest names its device; a switch is safe to fail; recovery checks each
-# engine against its own device. Everything below uses the same fakes: no download, no real engine, no real settings.
+# The processor engine. The manifest names its device; a switch is safe to fail; recovery checks each engine against its
+# own device. Everything below uses the same fakes: no download, no real engine, no real settings.
 # =====================================================================================================================
 
 REAL_PINS = engine_setup.PINS  # taken when this file is imported: the fixture only replaces them while a test runs
@@ -1260,8 +1260,8 @@ def write_manifest_text(folder: Path, **manifest) -> None:
 
 
 def test_legacy_manifest_reads_as_gpu(env):
-    """Ariel's installed engine: version 1, no device field, the cuBLAS files. It reads as the graphics card, with the file
-    checks it always had, and is never read as the processor's."""
+    """An older install's engine: a version 1 manifest, no device field, the cuBLAS files. It reads as the graphics card,
+    with the file checks it always had, and is never read as the processor's."""
     make_old_engine(env.engine)
     assert engine_setup.manifest_device(env.engine) == "gpu"
     assert engine_problem(env.engine, "gpu") is None
@@ -1530,7 +1530,7 @@ def switch(env, sw, device="cpu", **over) -> SetupResult:
 
 
 def test_a_switch_gives_the_new_engine_and_says_so(env, sw):
-    make_old_engine(env.engine, exe=b"OLD")  # Ariel's engine: the legacy graphics card manifest
+    make_old_engine(env.engine, exe=b"OLD")  # an older install: the legacy graphics card manifest
     assert switch(env, sw, "cpu") == SetupResult(True, "The speech engine now runs on the processor.")
     assert engine_setup.manifest_device(env.engine) == "cpu" and engine_problem(env.engine, "cpu") is None
     assert (env.engine / "python" / "python.exe").read_bytes() == b"NEW"
@@ -1781,7 +1781,7 @@ def test_the_reservation_is_given_back_after_a_failed_or_crashed_switch(env, sw)
     assert not gate.paused
 
 
-# ---- recovery: each engine by its own device, and the parked fixes ----------------------------------------------------
+# ---- recovery: each engine by its own device, and what is put back first ----------------------------------------------
 
 def test_recovery_checks_each_engine_by_its_own_device(env):
     """The engine in place is a processor engine and the kept one a graphics card engine: the check of the first runs with
@@ -1808,7 +1808,7 @@ def test_a_failing_gpu_engine_is_replaced_by_a_whole_cpu_backup_checked_as_a_cpu
 
 
 def test_recovery_never_puts_back_a_partly_deleted_old_engine_over_a_complete_one(env):
-    """Parked from Task 3's re-check: an earlier removal of ``engine.old`` stopped half-way (its marker is kept to the
+    """An earlier removal of ``engine.old`` stopped half-way (its marker is kept to the
     end), and the engine in place fails its check for another reason. The half-deleted folder is not the last engine
     known to work: it is not put back."""
     make_engine_for(env.engine, "gpu", exe=b"BAD", marker=True)
@@ -1824,8 +1824,8 @@ def test_recovery_never_puts_back_a_partly_deleted_old_engine_over_a_complete_on
 
 
 def test_recovery_restores_old_before_it_cleans_staging(env):
-    """Parked from Task 3's re-check: the half-made ``engine.new`` went first, and then a blocked rename of ``engine.old``
-    left neither. The backup is put back first, and only then is the staging folder removed."""
+    """The backup is put back first, and only then is the staging folder removed: with the half-made ``engine.new`` gone
+    first, a blocked rename of ``engine.old`` would leave neither."""
     old = make_old_engine(mark(env.home / "engine.old"), exe=b"OLD")
     staging = mark(env.home / "engine.new")
     (staging / "sentinel.bin").write_bytes(b"half made")
@@ -1852,8 +1852,7 @@ def test_an_old_engine_that_is_not_whole_is_not_restored_in_place_of_nothing(env
 
 
 # =====================================================================================================================
-# Fix round (Codex review of Task 22, findings 1, 2, 3, 4, 19, 21): what is accepted as an engine, what is deleted, what
-# "keep" may discard, and what a failed swap leaves.
+# What is accepted as an engine, what is deleted, what "keep" may discard, and what a failed swap leaves.
 # =====================================================================================================================
 
 def link_to(link: Path, target: Path) -> None:
@@ -1876,7 +1875,7 @@ def other_apps_folder(root: Path, with_marker: bool = False) -> Path:
 
 @pytest.mark.parametrize("name", ["engine.new", "engine.old"])
 def test_a_junction_with_a_marker_behind_it_is_never_followed_or_emptied(env, name):
-    """Finding 1: a junction is not a folder this tool made, whatever its target holds (the marker included)."""
+    """A junction is not a folder this tool made, whatever its target holds (the marker included)."""
     target = other_apps_folder(env.tmp, with_marker=True)
     before = tree(target)
     link_to(env.home / name, target)
@@ -1907,7 +1906,7 @@ def test_an_engine_folder_that_is_a_junction_is_left_alone(env):
 
 
 def test_an_unrelated_folder_with_an_engine_json_is_never_claimed_by_a_setup(env):
-    """Finding 2: any folder with a file called engine.json used to be marked, parked and finally removed."""
+    """A file called engine.json does not make a folder ours: such a folder must not be marked, parked and finally removed."""
     env.engine.parent.mkdir(exist_ok=True)
     folder = other_apps_folder(env.tmp)
     env.engine.mkdir()
@@ -1931,7 +1930,7 @@ def test_an_unrelated_folder_with_an_engine_json_is_never_claimed_by_a_switch(en
 
 @pytest.mark.parametrize("how", ["marker", "legacy", "version 2"])
 def test_a_folder_that_is_ours_is_still_accepted_and_replaced(env, how):
-    """Ariel's installed engine is a version 1 manifest (with its marker from the first setup, or none); a version 2 one has
+    """An older install's engine has a version 1 manifest (with its marker from the first setup, or none); a version 2 one has
     its device. Each is recognised and replaced as before."""
     if how == "marker":
         make_old_engine(env.engine, marker=True)
@@ -1945,12 +1944,12 @@ def test_a_folder_that_is_ours_is_still_accepted_and_replaced(env, how):
 
 
 def test_the_legacy_engine_still_switches(env, sw):
-    make_old_engine(env.engine, exe=b"OLD")  # no marker, version 1: Ariel's install
+    make_old_engine(env.engine, exe=b"OLD")  # no marker, version 1: an older install
     assert switch(env, sw, "cpu").ok and engine_setup.manifest_device(env.engine) == "cpu"
 
 
 def test_recovery_never_runs_the_python_of_a_folder_that_is_not_ours(env):
-    """Finding 2, the recovery half: an unrelated folder in the engine's place has its python.exe run by the leftover check."""
+    """An unrelated folder in the engine's place must not have its python.exe run by the leftover check."""
     folder = other_apps_folder(env.tmp)
     (folder / "python").mkdir()
     (folder / "python" / "python.exe").write_bytes(b"THEIRS")
@@ -1972,7 +1971,7 @@ def test_undoing_a_switch_never_moves_a_folder_that_is_not_ours(env, sw):
     assert not result.ok and tree(env.engine) == before and (env.home / "engine.old").is_dir()
 
 
-# ---- finding 3: keep checks before it discards ----------------------------------------------------------------------
+# ---- keep checks before it discards ---------------------------------------------------------------------------------
 
 def keep(env, sw, **over):
     arguments = dict(publish=sw.publish, write_setting=sw.write, run=env.run, helper=env.helper)
@@ -2011,7 +2010,7 @@ def test_keep_runs_the_in_place_self_check_on_the_recorded_device_first(env, sw)
 
 
 def test_recovery_does_not_stand_in_the_setups_device_for_an_unreadable_manifest(env):
-    """Finding 3, the second half: an engine whose manifest cannot be read has no device to be checked on, so it is not
+    """An engine whose manifest cannot be read has no device to be checked on, so it is not
     judged by the device of the setup that happens to be running; a whole backup replaces it."""
     make_engine_for(env.engine, "cpu", exe=b"BROKEN", marker=True)
     (env.engine / "engine.json").write_text("not json", encoding="utf-8")
@@ -2031,7 +2030,7 @@ def test_recovery_checks_the_files_of_the_engine_in_place_not_only_its_self_chec
     assert (env.engine / "python" / "python.exe").read_bytes() == b"OLD"  # the whole backup came back
 
 
-# ---- finding 4: a failed swap never leaves the worker without its engine -------------------------------------------------
+# ---- a failed swap never leaves the worker without its engine ------------------------------------------------------------
 
 def test_a_new_engine_that_cannot_be_put_in_place_gives_the_old_one_back_at_once(env, sw):
     from transcript_shelf.gate import WindowReservation, WorkerGate
@@ -2048,7 +2047,7 @@ def test_a_new_engine_that_cannot_be_put_in_place_gives_the_old_one_back_at_once
 
 
 def test_the_rollback_restores_the_old_engine_before_it_deletes_the_parked_copy(env):
-    """Finding 4: the failed engine was deleted before the old one was confirmed back; a blocked restore then left neither."""
+    """Deleting the failed engine before the old one is confirmed back would leave neither when the restore is blocked."""
     make_old_engine(env.engine, exe=b"OLD")
 
     def behave(call, n):
@@ -2063,7 +2062,7 @@ def test_the_rollback_restores_the_old_engine_before_it_deletes_the_parked_copy(
     assert (env.home / "engine.old" / "python" / "python.exe").read_bytes() == b"OLD"
 
 
-# ---- fix round 2: the marker is a plain file; a version 2 manifest alone proves nothing --------------------------------------
+# ---- the marker is a plain file; a version 2 manifest alone proves nothing ---------------------------------------------------
 
 def make_linked_marker(folder: Path, target: Path, kind: str) -> None:
     """Make ``folder``'s marker a link to ``target`` (a file, or for the junction a folder), the way ``kind`` says."""
@@ -2081,7 +2080,7 @@ def make_linked_marker(folder: Path, target: Path, kind: str) -> None:
 
 @pytest.mark.parametrize("kind", ["hard link", "symbolic link", "junction"])
 def test_a_linked_marker_does_not_authorize_cleanup_and_its_target_keeps_its_bytes(env, kind):
-    """Review 2, finding 1: a marker that is a link is not the tool's marker, and nothing is rewritten through it."""
+    """A marker that is a link is not the tool's marker, and nothing is rewritten through it."""
     target = env.tmp / ("outside-folder" if kind == "junction" else "outside.txt")
     if kind == "junction":
         target.mkdir()
@@ -2163,7 +2162,7 @@ def test_a_marker_that_is_not_a_plain_file_is_not_a_marker(env):
 
 
 def test_a_copied_version_2_manifest_in_an_unmarked_folder_is_refused_and_nothing_moves(env, sw):
-    """Review 2, finding 2: a version 2 engine.json is only a file anyone can copy. Without the marker the folder is not ours."""
+    """A version 2 engine.json is only a file anyone can copy. Without the marker the folder is not ours."""
     make_engine_for(env.engine, "gpu")
     (env.engine / "their.dat").write_bytes(b"theirs")
     before = tree(env.engine)
@@ -2183,7 +2182,7 @@ def test_a_version_2_engine_with_the_tools_marker_is_ours(env, sw):
 @pytest.mark.parametrize("damage", ["file missing", "manifest not a plain file"])
 def test_the_unmarked_exception_is_only_a_complete_legacy_install_with_a_plain_manifest(env, damage):
     make_old_engine(env.engine)
-    assert go(env, device="gpu") == SetupResult(True, DONE)  # (the complete legacy one is replaced: Ariel's install switches)
+    assert go(env, device="gpu") == SetupResult(True, DONE)  # (the complete legacy one is replaced: an older install switches)
     shutil_rmtree(env.engine)
     make_old_engine(env.engine)
     if damage == "file missing":
@@ -2261,7 +2260,7 @@ def shutil_rmtree(folder: Path) -> None:
     shutil.rmtree(folder)
 
 
-# ---- finding 19: a manifest that names nothing is not an engine -----------------------------------------------------------
+# ---- a manifest that names nothing is not an engine -----------------------------------------------------------------------
 
 @pytest.mark.parametrize("device", ["gpu", "cpu"])
 def test_a_manifest_with_no_files_passes_for_no_device(env, device):
@@ -2300,7 +2299,7 @@ def test_an_entry_that_is_malformed_stops_the_device_being_read_from_the_manifes
     assert engine_setup.manifest_device(env.engine) is None
 
 
-# ---- finding 21: an engine path with no name -------------------------------------------------------------------------------
+# ---- an engine path with no name -------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("root", ["C:\\", "C:/", "\\", "C:"])
 def test_an_engine_path_with_no_folder_name_is_refused_before_anything_is_reserved(env, sw, root):
