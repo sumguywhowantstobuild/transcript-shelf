@@ -199,7 +199,7 @@ tests that prove it. Every name is a real test; `grep "def test_<name>" tests` f
 | 9 Save a written X post or an X Article | `test_posted_is_the_links_text_with_inner_markup_dropped`, `test_markdown_in_post_escaped_in_note`, `test_an_article_shared_as_a_post_is_filed`, `test_a_hostile_article_makes_only_the_five_shapes`, `test_an_article_x_does_not_give_says_so_and_retries` |
 | 10 Send links from a command or automation | `test_add_returns_0_and_window_refreshes`, `test_run_exit_1_when_one_fails`, `test_run_refused_while_window_open_exit_3` |
 | 11 Catch up the backlog once (`add --file`) | `test_add_file_skips_blank_and_reports_bad_lines_exit_2`, `test_add_file_reads_utf8_with_a_byte_order_mark_and_windows_line_endings`, `test_add_file_too_long_refused` |
-| 12 A link fails: why, retry or clear (one or all) | `test_download_reason_private`, `test_download_reason_login`, `test_retry_one_requeues_and_reuses_audio`, `test_retry_all_and_clear_all` |
+| 12 A link fails: why, retry or clear (one or all) | `test_download_reason_private`, `test_download_reason_login`, `test_retry_one_requeues_and_reuses_audio`, `test_retry_all_and_clear_all`, `test_open_link_opens_the_rows_own_link_and_changes_nothing` |
 | 13 A run gets stuck | `test_watched_silent_child_stopped`, `test_watched_kills_children_too`, `test_stall_fails_with_audio_kept`, `test_a_stalled_run_is_told_as_stuck_and_an_unstoppable_one_by_the_stuck_signal` |
 | 14 Already filed, waiting or failed | `test_duplicate_skips_download`, `test_already_filed_reply_has_open_note` |
 | 15 Backup can't go out | `test_backup_states_become_notices`, `test_a_failing_push_never_stops_the_worker_or_loses_a_commit`, `test_public_backup_never_pushed` |

@@ -334,7 +334,8 @@ panel; P, a log.
 - Now, under the notices: the step, the site and title, the block bar, and "at 9:23 of 14:46" with the percentage; when
   idle, "Idle. New shares from your phone start on their own."
 - Three lists side by side: Waiting (number, title, site or tags, Remove), Needs you (number, title, site, reason,
-  Retry, Drop file…, Clear) and Filed today (title, site, how long ago, with "Open in Obsidian").
+  Retry, Drop file…, Open link, Clear; they wrap to a second line in a narrow column) and Filed today (title, site,
+  how long ago, with "Open in Obsidian").
 - Window made narrow: the add box and settings on the top row, then a counts line led by need you, the reply line,
   notices stacked, a short Now line, then the three lists as tabs with their counts.
 
@@ -392,11 +393,12 @@ Approved by Ariel 2026-11-10, drawn the same way.
 - **Backlog (11):** no screen; a guide: ask each app for "Download your data" as JSON, Claude turns the saved and liked
   lists into one link per line, `add --file` queues them (already filed ones skipped), the rest shared by hand.
 - **Failures (12, 13, 17):** each Needs you row shows its step as a tag (`DOWNLOAD`, `TRANSCRIBE`, `DETAILS`), the reason,
-  and Retry, Clear and, for download failures, Drop file…; Retry all and Clear all sit in the list's header (closes
-  gap 2). A stuck run moves to Needs you and the next link starts; its Retry reuses the kept audio. "The stuck run could
-  not be stopped" is an error notice. Drop file… opens a picker and types the file and the original link into the add
-  bar; the failed row says the file is in the line and leaves once it is filed. A recording with no link goes under
-  other; a folder is refused.
+  and Retry, Clear, for download failures Drop file…, and for a row that has a link Open link, which opens it in the
+  browser (an `http://` one as `https://`) and leaves the row as it is, or says "That link could not be opened.";
+  Retry all and Clear all sit in the list's header (closes gap 2). A stuck run moves to Needs you and the next link
+  starts; its Retry reuses the kept audio. "The stuck run could not be stopped" is an error notice. Drop file…
+  opens a picker and types the file and the original link into the add bar; the failed row says the file is in the line
+  and leaves once it is filed. A recording with no link goes under other; a folder is refused.
 - **Already in (14):** already filed (with "Open note"), already waiting as number N, already under Needs you as number
   N (press its Retry).
 - **Backup (15) and phone inbox (16):** notices at the top of the board, as worded in tasks 15 and 16, each with its fix

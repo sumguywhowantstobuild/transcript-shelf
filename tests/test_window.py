@@ -19,14 +19,14 @@ from types import SimpleNamespace
 import pytest
 from fake_github import response
 from fake_inbox import FakeInbox, issue, make_settings, rate_limited
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QTextDocument
 from pytestqt.exceptions import TimeoutError as QtTimeoutError
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QFrame, QLabel, QLineEdit, QPushButton, QScrollArea, QWidget,
 )
 
-from transcript_shelf import credential, net, progress, theme, ui
+from transcript_shelf import credential, net, opener, progress, theme, ui
 from transcript_shelf.background import Background
 from transcript_shelf.inbox import InboxChecks
 from transcript_shelf.linestore import LineStore
@@ -975,7 +975,86 @@ def test_drop_file_button_shows_only_on_download_failures(make_fake, qtbot, fake
     shown = {needs_texts(r)[1]: not button(r, "dropFileButton").isHidden() for r in needs_rows(window)}
     assert shown == {"One": True, "Two": False, "Details": False, "Three": True}
     order = [b.objectName() for b in needs_rows(window)[0].findChildren(QPushButton)]
-    assert order == ["retryButton", "dropFileButton", "clearButton"]  # the design's order
+    assert order == ["retryButton", "dropFileButton", "openLinkButton", "clearButton"]  # the design's order
+
+
+def test_open_link_shows_on_every_row_with_a_link(make_fake, qtbot, fake):
+    fake.seed_failed("https://a.example/1", "download", "Gone.", title="Download")
+    fake.seed_failed("https://a.example/2", "transcribe", "Stopped.", title="Transcribe")
+    fake.seed_failed("https://x.com/a/article/3", "details", "This link leads to an X Article.", title="Details")
+    fake.seed_failed("https://a.example/4", "transcribe", "Stopped.", file_path="C:/clips/a.mp4")
+    fake.seed_failed("", "transcribe", "Stopped.", file_path="C:/clips/b.mp4")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 5)
+    shown = {needs_texts(r)[1]: r.findChild(QPushButton, "openLinkButton") is not None for r in needs_rows(window)}
+    assert shown == {"Download": True, "Transcribe": True, "Details": True, "a.mp4": True, "b.mp4": False}
+    third = button(needs_rows(window)[2], "openLinkButton")
+    assert (third.text(), third.accessibleName(), third.isVisible()) == ("Open link", "Open link number 3", True)
+    assert third.focusPolicy() == button(needs_rows(window)[2], "retryButton").focusPolicy()
+
+
+def test_open_link_opens_the_rows_own_link_and_changes_nothing(make_fake, qtbot, fake, opened):
+    fake.seed_failed("https://a.example/1", "download", "Gone.", title="One")
+    row = fake.seed_failed("https://x.com/a/status/2?s=20&t=a%20b", "details", "Not read.", title="Two")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 2)
+    before, reply = fake.snapshot(), window.replyLine.text()
+    qtbot.mouseClick(button(needs_rows(window)[1], "openLinkButton"), Qt.MouseButton.LeftButton)
+    assert opened == ["https://x.com/a/status/2?s=20&t=a%20b"]
+    qtbot.wait(60)
+    assert fake.snapshot() == before and fake.items[row.id].state == "failed" and len(needs_rows(window)) == 2
+    assert window.replyLine.text() == reply
+
+
+@pytest.mark.parametrize("link", ["http://a.example/1?u=http://b.example/", "HTTP://a.example/1?u=http://b.example/"])
+def test_an_http_link_is_opened_as_https(make_fake, qtbot, fake, opened, link):
+    fake.seed_failed(link, "download", "Gone.", title="One")
+    window = make_fake()
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    qtbot.mouseClick(button(needs_rows(window)[0], "openLinkButton"), Qt.MouseButton.LeftButton)
+    assert opened == ["https://a.example/1?u=http://b.example/"]
+    assert opener.allowed(opened[0]) and not opener.allowed(link)
+
+
+@pytest.mark.parametrize("error", [OSError("no app"), ValueError("not allowed")])
+def test_a_link_that_cannot_be_opened_says_so(make_fake, qtbot, fake, error):
+    def refuse(target):
+        raise error
+    fake.seed_failed("https://a.example/1", "download", "Gone.", title="One")
+    window = make_fake(open_outside=refuse)
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    qtbot.mouseClick(button(needs_rows(window)[0], "openLinkButton"), Qt.MouseButton.LeftButton)
+    assert window.replyLine.text() == "› That link could not be opened."
+    assert window.replyLine.property("kind") == "bad" and len(needs_rows(window)) == 1
+
+
+@pytest.mark.parametrize("width", [400, 879, 880, 1040, 1600])
+def test_every_needs_you_button_fits_at_the_smallest_width(make_fake, qtbot, fake, width):
+    """The narrow window's tabs (from 400), the narrowest three columns (880) and wider: every button is whole and inside its
+    row, none over another, and the window may be as small as it was."""
+    offer = engine_row(fake, title="Every button there can be", file_path=None)
+    fake.items[offer.id] = fake._with(fake.items[offer.id], step="download")  # no real row offers all five at once
+    window = make_fake(device_switcher=Devices(), device_of=lambda: "gpu")
+    window.resize(width, 760)
+    wait_for(qtbot, lambda: len(needs_rows(window)) == 1)
+    if window._narrow:
+        qtbot.mouseClick(window._tabs["needs"], Qt.MouseButton.LeftButton)
+    row = needs_rows(window)[0]
+    wait_for(qtbot, lambda: button(row, "clearButton").isVisible())
+    qtbot.wait(80)
+    buttons = [each for each in row.findChildren(QPushButton) if not each.isHidden()]
+    assert [each.objectName() for each in buttons] == [
+        "retryButton", "useProcessorButton", "dropFileButton", "openLinkButton", "clearButton"]
+    places = [QRect(each.mapTo(row, QPoint(0, 0)), each.size()) for each in buttons]
+    for each, place in zip(buttons, places):
+        assert each.width() >= each.sizeHint().width() and each.height() >= each.sizeHint().height(), each.text()
+        assert row.rect().contains(place), (each.text(), place, row.rect())
+    assert not any(a.intersects(b) for n, a in enumerate(places) for b in places[n + 1:])
+    assert [(p.y(), p.x()) for p in places] == sorted((p.y(), p.x()) for p in places)  # read in the design's order
+    viewport = window.findChild(QScrollArea, "needsScroll").viewport()
+    assert row.width() <= viewport.width()  # nothing is off the column's side
+    assert (window.minimumWidth(), window.width()) == (400, width)
+    assert window.centralWidget().minimumSizeHint().width() <= 400 or not window._narrow
 
 
 def test_all_rows_reachable_with_200_waiting(make_fake, qtbot, fake):
@@ -3470,7 +3549,7 @@ def test_use_the_processor_instead_shows_only_on_an_engine_failure_row_on_the_gr
     use = button(row, "useProcessorButton")
     assert use.text() == "Use the processor instead" and use.accessibleName() == "Use the processor instead for number 1"
     assert [b.objectName() for b in row.findChildren(QPushButton)] == [
-        "retryButton", "useProcessorButton", "dropFileButton", "clearButton"]
+        "retryButton", "useProcessorButton", "dropFileButton", "openLinkButton", "clearButton"]
     assert (marked.id, same_words.id, other_words.id, on_cpu.id) == (1, 2, 3, 4)
 
 
