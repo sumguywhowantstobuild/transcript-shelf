@@ -20,7 +20,8 @@ each batch the worker also looks for notes a person deleted or changed by hand a
 commits or restores them.
 
 An X link that leads to an X Article is filed as the article's text: an article's own address straight away, a post once
-yt-dlp says its link leads to one (``_file_article``).
+yt-dlp says its link leads to one (``_file_article``). A written X post is filed as its words, also when it links to a web
+page (``_file_post``); one that links to a YouTube, TikTok, Facebook or Instagram video is filed as that video.
 
 A video or a dropped file also keeps captions for its filing right after the note is written (``captions_store``, named by
 the link row's id): the helper's short lines (``subtitles.srt``) when the store's check accepts them, which records
@@ -637,7 +638,7 @@ def _audio(item: Item, ctx: Context, info: VideoInfo) -> tuple[Path, Path, Video
     ctx.line.set_run_dir(item.id, str(run_dir))
     if item.run_dir:
         _remove_unfinished(ctx.settings.home, item.run_dir)
-    audio = download_audio(ctx.tools, item.url, run_dir, info, on_bytes=ctx.on_bytes)
+    audio = download_audio(ctx.tools, info.found_at or item.url, run_dir, info, on_bytes=ctx.on_bytes)
     measured = probe_duration(ctx.tools, audio)  # one measurement serves the check and a missing duration
     check_length(info.duration_seconds, measured)
     ctx.line.set_audio(item.id, str(audio))

@@ -1893,6 +1893,41 @@ def test_a_long_written_post_is_filed_whole(ctx, line, no_video, ytdlp_calls, st
     assert [s for s, _ in steps] == ["download", "details", "check", "write"]
 
 
+@pytest.mark.parametrize("stderr", [
+    "ERROR: Unsupported URL: https://example.org/page", "ERROR: [bbc] technology: Unable to extract playlist data",
+])
+def test_a_written_post_that_links_to_a_web_page_is_filed_as_its_words(ctx, line, no_video, ytdlp_calls, steps,
+                                                                       monkeypatch, stderr):
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", stderr)
+    ctx, embed = x_ctx(ctx)
+    outcome = process(start(line, X_LINK), ctx)
+    assert (outcome.kind, outcome.platform, outcome.title) == ("filed", "x", X_WORDS)
+    assert body_of(outcome.note)[-1] == X_WORDS and embed.asked == [oembed_url(X_LINK)]
+    assert downloads(ytdlp_calls()) == [] and [s for s, _ in steps] == ["download", "details", "check", "write"]
+
+
+def test_an_x_post_that_links_to_a_youtube_video_still_gives_the_transcript(ctx, line, ytdlp_calls):
+    ctx, _ = x_ctx(ctx)
+    outcome = process(start(line, X_LINK), ctx)  # the fake's video is a YouTube one
+    assert (outcome.kind, outcome.platform) == ("filed", "youtube")
+    assert len(downloads(ytdlp_calls())) == 1
+
+
+def test_a_large_preview_of_a_youtube_video_is_downloaded_from_youtube(ctx, line, ytdlp_calls, monkeypatch):
+    address = "https://youtu.be/abc123"
+    monkeypatch.setenv("FAKE_YTDLP_FAIL_FOR", "x.com/")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", f"ERROR: [twitter] {SID}: No video formats found!")
+    post = {"rest_id": SID, "card": {"legacy": {"name": "summary_large_image", "url": "https://t.co/MU1"}},
+            "legacy": {"full_text": "MU words", "entities": {"urls": [{"url": "https://t.co/MU1", "expanded_url": address}]}}}
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", base64.b64encode(
+        json.dumps({"data": {"tweetResult": {"result": post}}}).encode("utf-8")).decode("ascii"))
+    ctx, embed = x_ctx(ctx)
+    outcome = process(start(line, X_LINK), ctx)
+    assert (outcome.kind, outcome.platform) == ("filed", "youtube") and embed.asked == []
+    assert front_matter(outcome.note)["url"] == "https://www.youtube.com/watch?v=abc123"
+    assert [call[-1] for call in downloads(ytdlp_calls())] == [address]
+
+
 def test_a_short_written_post_is_never_asked_for_twice(ctx, line, no_video, ytdlp_calls):
     ctx, _ = x_ctx(ctx)
     assert process(start(line, X_LINK), ctx).kind == "filed"

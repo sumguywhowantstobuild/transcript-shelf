@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from test_xpost import dump, x_answer
 from transcript_shelf import download as download_module
 from transcript_shelf import proc
 from transcript_shelf.progress import Progress, ProgressBox, now_view
@@ -1161,7 +1162,233 @@ def test_only_an_unsupported_article_address_is_an_article(tools, monkeypatch, s
     with pytest.raises(StepFailed) as raised:
         fetch_info(tools, X_URL)
     assert not isinstance(raised.value, LinksToArticle), stderr
-    assert raised.value.message == download_reason(stderr)  # the other reasons are what they were
+    assert failure(fetch_info, tools, URL) == ("download", download_reason(stderr))  # the other reasons are what they were
+
+
+# -- an X post that links to a web page ----------------------------------------------------------------------------
+
+NOT_OPENED = ["--use-extractors", "default,-generic,end"]
+UNSUPPORTED = "ERROR: Unsupported URL: https://example.org/page"
+NO_FORMATS = "ERROR: [twitter] 1234567890123: No video formats found!" + BUG_REPORT
+
+
+def x_post(card=None, media=None, quoted=None, wrapped=False, **legacy) -> str:
+    """The page dump of a made-up post, with the name of its card and the kinds of its own and its quoted post's media."""
+    changes = {}
+    if card is not None:
+        changes["card"] = {"rest_id": "card://1", "legacy": {"name": card, "url": "https://t.co/MU1"}}
+    if quoted is not None:
+        inner = {"rest_id": "999", "legacy": {"extended_entities": {"media": [{"type": quoted}]}}}
+        changes["quoted_status_result"] = {"result": {"tweet": inner} if wrapped else inner}
+    if media is not None:
+        legacy["extended_entities"] = {"media": [{"type": media}]}
+    return dump(x_answer(None, legacy={"full_text": "MU words", **legacy}, **changes))
+
+
+@pytest.mark.parametrize("build", [
+    lambda tools, tmp, url: metadata_command(tools, url),
+    lambda tools, tmp, url: download_command(tools, url, tmp, INFO),
+    lambda tools, tmp, url: post_pages_command(tools, url),
+])
+def test_only_an_x_posts_calls_leave_ordinary_pages_unopened(tools, tmp_path, build):
+    for url in (X_URL, X_URL + "?s=20", "https://twitter.com/i/web/status/1234567890123"):
+        command = build(tools, tmp_path, url)
+        assert has_flag(command[:command.index("--")], NOT_OPENED), url
+        assert command[-2:] == ["--", url]
+    for url in (URL, "https://example.org/page", "https://x.com/i/broadcasts/1yNGaQLWpejGj", "https://t.co/AbCdEf1234"):
+        assert "--use-extractors" not in build(tools, tmp_path, url), url
+
+
+@pytest.mark.parametrize("stderr", [
+    UNSUPPORTED,
+    "WARNING: [twitter] something passing\n" + UNSUPPORTED,
+    "ERROR: Unsupported URL: https://www.youtube.com/about",
+    "ERROR: [bbc] technology: Unable to extract playlist data" + BUG_REPORT,
+    "ERROR: [DRM] The requested site is known to use DRM protection. It will NOT be supported.\n       Please DO NOT open",
+    "ERROR: [vimeo] 123: This video is private. Sign in",
+    "ERROR: [twitter:shortener] MU1: Unable to download webpage: HTTP Error 403: Forbidden",
+    "ERROR: [twitter:shortener] MU1: Unable to download webpage: HTTP Error 404: Not Found",
+    "ERROR: [instagram:user] mu: Unable to extract data" + BUG_REPORT,
+    "ERROR: Unsupported URL: https://www.facebook.com/mu",
+    "ERROR: Unsupported URL: https://example.org/fb.watch/MU1",
+])
+def test_a_failure_of_the_page_an_x_post_links_to_leaves_the_posts_words(tools, calls, monkeypatch, stderr):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", stderr)
+    with pytest.raises(NoVideo):
+        fetch_info(tools, X_URL)
+    # yt-dlp's own words are enough and X is not asked again, unless its short address hides where the link leads
+    assert len(calls()) == (2 if "shortener" in stderr else 1)
+    with pytest.raises(StepFailed) as raised:  # any other link fails for the reason it always did
+        fetch_info(tools, "https://example.org/page")
+    assert not isinstance(raised.value, NoVideo) and raised.value.message == download_reason(stderr)
+
+
+@pytest.mark.parametrize("stderr", [
+    "ERROR: [youtube] abc123: Private video. Sign in if you've been granted access to this video",
+    "ERROR: [youtube:tab] abc: Unable to download API page: timed out",
+    "ERROR: [TikTok] 1: Video not available, status code 10204",
+    "ERROR: [vm.tiktok] MU1: Unable to download webpage: timed out",
+    "ERROR: [facebook:reel] 1: Cannot parse data",
+    "ERROR: [Instagram] 1: You need to log in to access this content",
+    "ERROR: [twitter] 1234567890123: Unable to download JSON metadata: timed out",
+    "ERROR: [twitter:broadcast] 1: Broadcast no longer exists",
+    "ERROR: something with no site",
+    "WARNING: Unsupported URL: https://example.org/page\nERROR: [twitter] 1: Account suspended",
+    UNSUPPORTED + "\nERROR: [twitter] 1: Account suspended",
+    "Unsupported URL: https://example.org/page",
+    "",
+])
+def test_a_failure_of_x_or_of_a_linked_video_is_still_a_failure(tools, monkeypatch, stderr):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", stderr)
+    with pytest.raises(StepFailed) as raised:
+        fetch_info(tools, X_URL)
+    assert not isinstance(raised.value, NoVideo)
+    assert raised.value.message == download_reason(stderr)
+
+
+@pytest.mark.parametrize("answer", [
+    x_post("summary_large_image"), x_post("3691233323:summary_large_image"), x_post("summary_large_image", "photo"),
+    x_post("summary_large_image", quoted="photo"),
+])
+def test_a_post_with_a_large_link_preview_and_no_video_leaves_its_words(tools, calls, monkeypatch, answer):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", NO_FORMATS)
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", answer)
+    with pytest.raises(NoVideo):
+        fetch_info(tools, X_URL)
+    assert ["--dump-pages" in call for call in calls()] == [False, True]
+
+
+def linking(address, card="summary_large_image", **more) -> str:
+    """The dump of a post with two links, the second one the preview's, as X ties them together: by the short address."""
+    urls = [{"url": "https://t.co/MU0", "expanded_url": "https://youtu.be/another"},
+            {"url": "https://t.co/MU1", "expanded_url": address}]
+    return x_post(card, entities={"urls": urls}, **more)
+
+
+@pytest.mark.parametrize("address", [
+    "https://youtu.be/abc123", "https://www.youtube.com/watch?v=abc123", "http://www.tiktok.com/@mu/video/1",
+    "https://www.facebook.com/reel/1", "https://www.instagram.com/reel/MU/",
+])
+def test_a_large_preview_of_a_video_sites_link_gives_that_video(tools, calls, monkeypatch, address):
+    monkeypatch.setenv("FAKE_YTDLP_FAIL_FOR", "x.com/")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", NO_FORMATS)
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", linking(address))
+    info = fetch_info(tools, X_URL)
+    assert (info.platform, info.video_id, info.found_at) == ("youtube", "abc123", address)  # the fake's one video
+    assert [call[-1] for call in calls()] == [X_URL, X_URL, address]
+    assert has_flag(calls()[2], NOT_OPENED)  # an ordinary page of that site gives no video either
+
+
+@pytest.mark.parametrize("address", [
+    "https://example.org/page", "https://youtube.com.evil.example/watch?v=1", "https://x.com/mu/status/2", "youtu.be/abc123",
+    "ftp://youtu.be/abc123", "--exec youtu.be", "https://[youtu.be", "", None, 5,
+])
+def test_a_large_preview_of_any_other_link_leaves_the_words(tools, calls, monkeypatch, address):
+    monkeypatch.setenv("FAKE_YTDLP_FAIL_FOR", "x.com/")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", NO_FORMATS)
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", linking(address))
+    with pytest.raises(NoVideo):
+        fetch_info(tools, X_URL)
+    assert [call[-1] for call in calls()] == [X_URL, X_URL]  # that page is never opened
+
+
+@pytest.mark.parametrize("address", [
+    "https://fb.watch/MU1/", "https://www.facebook.com/share/v/MU1/", "https://www.facebook.com/share/r/MU1/",
+    "https://www.instagram.com/share/reel/MU1",
+])
+def test_a_share_address_only_the_generic_reader_follows_is_asked_for_by_itself(tools, calls, monkeypatch, address):
+    monkeypatch.setenv("FAKE_YTDLP_FAIL_FOR", "x.com/")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", f"ERROR: Unsupported URL: {address}")
+    assert fetch_info(tools, X_URL).found_at == address
+    assert [call[-1] for call in calls()] == [X_URL, address] and "--use-extractors" not in calls()[1]
+    monkeypatch.setenv("FAKE_YTDLP_FAIL_FOR", "http")  # and when it fails too, that failure is shown
+    with pytest.raises(StepFailed) as raised:
+        fetch_info(tools, X_URL)
+    assert not isinstance(raised.value, NoVideo) and raised.value.message == FAILED
+
+
+SHORTENER = "ERROR: [twitter:shortener] MU1: Unable to download webpage: HTTP Error 429: Too Many Requests"
+
+
+def test_a_refused_short_address_of_a_video_is_asked_for_by_its_own(tools, calls, monkeypatch):
+    address = "https://www.tiktok.com/@mu/video/1"
+    monkeypatch.setenv("FAKE_YTDLP_FAIL_FOR", "x.com/")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", SHORTENER)
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", linking(address, "summary"))
+    assert fetch_info(tools, X_URL).found_at == address
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", linking("https://example.org/page", "summary"))
+    with pytest.raises(NoVideo):
+        fetch_info(tools, X_URL)
+    assert [call[-1] for call in calls()] == [X_URL, X_URL, address, X_URL, X_URL]
+
+
+def test_a_large_preview_of_a_page_on_a_video_site_leaves_the_words(tools, monkeypatch):
+    page = "https://www.facebook.com/mu"
+    for said in (f"ERROR: Unsupported URL: {page}", "ERROR: [generic] mu: Unable to download webpage: HTTP Error 400"):
+        replies = {X_URL: NO_FORMATS, page: said}
+
+        def fake(cmd, replies=replies, **options):
+            return proc.Result(1, linking(page) if "--dump-pages" in cmd else "", replies[cmd[-1]])
+
+        monkeypatch.setattr(download_module, "run", fake)
+        with pytest.raises(NoVideo):
+            fetch_info(tools, X_URL)
+
+
+def test_a_long_posts_large_preview_is_found_among_its_own_links(tools, monkeypatch):
+    urls = [{"url": "https://t.co/MU1", "expanded_url": "https://youtu.be/abc123"}]
+    answer = x_answer("MU a long text", card={"legacy": {"name": "summary_large_image", "url": "https://t.co/MU1"}})
+    answer["data"]["tweetResult"]["result"]["note_tweet"]["note_tweet_results"]["result"]["entity_set"] = {"urls": urls}
+    monkeypatch.setenv("FAKE_YTDLP_FAIL_FOR", "x.com/")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", NO_FORMATS)
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", dump(answer))
+    assert fetch_info(tools, X_URL).found_at == "https://youtu.be/abc123"
+
+
+@pytest.mark.parametrize("urls", [None, "strange", [None, "strange", {}], [{"url": "https://t.co/MU2", "expanded_url": URL}]])
+def test_a_large_preview_whose_link_is_not_known_leaves_the_words(tools, monkeypatch, urls):
+    monkeypatch.setenv("FAKE_YTDLP_FAIL_FOR", "x.com/")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", NO_FORMATS)
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", x_post("summary_large_image", entities={"urls": urls}))
+    with pytest.raises(NoVideo):
+        fetch_info(tools, X_URL)
+
+
+def test_a_large_preview_of_a_video_that_fails_shows_that_failure(tools, monkeypatch):
+    replies = {X_URL: NO_FORMATS, "https://youtu.be/abc123": "ERROR: [youtube] abc123: Private video"}
+
+    def fake(cmd, **options):
+        return proc.Result(1, linking("https://youtu.be/abc123") if "--dump-pages" in cmd else "", replies[cmd[-1]])
+
+    monkeypatch.setattr(download_module, "run", fake)
+    with pytest.raises(StepFailed) as raised:
+        fetch_info(tools, X_URL)
+    assert not isinstance(raised.value, NoVideo) and raised.value.message == REMOVED
+
+
+def test_a_video_found_at_the_link_itself_names_no_other_address(tools):
+    assert fetch_info(tools, X_URL).found_at == "" and fetch_info(tools, URL).found_at == ""
+
+
+@pytest.mark.parametrize("answer", [
+    "", x_post(), x_post("amplify"), linking("https://youtu.be/abc123", "amplify"),
+    linking("https://youtu.be/abc123", media="video"), x_post("player"), x_post("summary_large_image", "video"),
+    x_post("summary_large_image", "animated_gif"), x_post("summary_large_image", quoted="video"),
+    x_post("summary_large_image", quoted="video", wrapped=True),
+    x_post("summary_large_image", extended_entities="strange"), x_post("summary_large_image", "video", quoted="photo"),
+    dump(x_answer(None, sid="999", card={"legacy": {"name": "summary_large_image"}})),
+])
+def test_a_video_x_gives_no_formats_for_is_still_a_failure(tools, monkeypatch, answer):
+    """The post has a video of its own, or X's answer does not tell: its words alone would hide that."""
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", NO_FORMATS)
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", answer)
+    with pytest.raises(StepFailed) as raised:
+        fetch_info(tools, X_URL)
+    assert not isinstance(raised.value, NoVideo) and raised.value.message == SITE_CHANGED
 
 
 def test_the_download_call_keeps_a_plain_step_failed_for_the_no_video_words(tools, tmp_path, monkeypatch):

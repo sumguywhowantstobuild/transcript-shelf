@@ -12,9 +12,10 @@ import os
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from transcript_shelf.links import platform_for_host
 from transcript_shelf.names import safe_id
 from transcript_shelf.proc import Result, run, run_watched
 from transcript_shelf.startup import Tools
@@ -50,6 +51,18 @@ _GLOBAL_FLAGS = [
     "--no-remote-components", "--no-playlist", "--playlist-items", "1", "--impersonate", "chrome",
     "--match-filters", "!is_live",
 ]
+# For an X post yt-dlp goes on to the page the post links to. Without its generic reader it takes a video only from the
+# sites it knows (a YouTube link still gives that video), never from an ordinary page, whose video is not the post's.
+# "end" makes it word that as "Unsupported URL", which ``_links_to_article`` and ``_linked_from_post`` read.
+_X_POST_FLAGS = ["--use-extractors", "default,-generic,end"]
+_VIDEO_SITES = ("youtube", "tiktok", "facebook", "instagram")  # an X post linking there is shared for that video
+# The share addresses of a video that only the generic reader follows, so an X post's is asked about by itself.
+_SHARED_VIDEO = re.compile(r"https?://(?:fb\.watch/|(?:www\.|m\.)?facebook\.com/share/[vr]/|(?:www\.)?instagram\.com/share/)",
+                           re.IGNORECASE)
+# yt-dlp's names that say something else than their site's: X's short address of the page linked to and a profile are
+# pages, and TikTok's short address is a video.
+_PAGE_READERS = ("twitter:shortener", "instagram:user")
+_VIDEO_READERS = ("vm.tiktok",)
 # The format asked for (-f) comes from the platform, only the exact names listed here get anything but sound-only.
 # TikTok's web extraction adds the post's attached song as its one audio-only format, so ``ba`` there is the
 # song, not the video's sound: TikTok asks for the best format holding video and sound first, and sound only
@@ -72,8 +85,8 @@ class StepFailed(Exception):
 
 
 class NoVideo(StepFailed):
-    """yt-dlp found no video in the post (``fetch_info`` only). The worker may still save an X post as text; for
-    any other link it is an ordinary download failure."""
+    """yt-dlp found no video in the post, or an X post only links to a page with none to take (``fetch_info`` only). The
+    worker may still save an X post as text; for any other link it is an ordinary download failure."""
 
 
 class LinksToArticle(StepFailed):
@@ -90,6 +103,7 @@ class VideoInfo:
     duration_seconds: int | None
     page_url: str
     is_live: bool
+    found_at: str = ""  # the video's own address, when an X post only previews it and yt-dlp can't get to it from the post
 
 
 def platform_for(extractor_key: str) -> str:
@@ -101,19 +115,26 @@ def platform_for(extractor_key: str) -> str:
     return "x" if key.startswith("twitter") else "other"  # yt-dlp still names X's extractors Twitter*
 
 
-def metadata_command(tools: Tools, url: str) -> list[str]:
-    return [*tools.ytdlp, *_GLOBAL_FLAGS, "-j", "--skip-download", "--", url]
+def _flags_for(url: str, linked_from_post: bool = False) -> list[str]:
+    from transcript_shelf import xpost  # its note writer reads this module, so it is imported late
+
+    known_sites_only = linked_from_post or xpost.status_id(url) is not None
+    return [*_GLOBAL_FLAGS, *_X_POST_FLAGS] if known_sites_only else _GLOBAL_FLAGS
+
+
+def metadata_command(tools: Tools, url: str, linked_from_post: bool = False) -> list[str]:
+    return [*tools.ytdlp, *_flags_for(url, linked_from_post), "-j", "--skip-download", "--", url]
 
 
 def post_pages_command(tools: Tools, url: str) -> list[str]:
     # --no-quiet because yt-dlp prints the page dump as ordinary output; nothing is written to a file.
-    return [*tools.ytdlp, *_GLOBAL_FLAGS, "--skip-download", "--dump-pages", "--no-quiet", "--", url]
+    return [*tools.ytdlp, *_flags_for(url), "--skip-download", "--dump-pages", "--no-quiet", "--", url]
 
 
 def download_command(tools: Tools, url: str, run_dir: Path, info: VideoInfo) -> list[str]:
     # yt-dlp reads % in an output name as a template field, so a % in the folder is doubled.
     name = str(run_dir / f"{info.platform}-{safe_id(info.video_id)}").replace("%", "%%")
-    return [*tools.ytdlp, *_GLOBAL_FLAGS, "-f", _FORMAT_FOR.get(info.platform, _SOUND_ONLY), *_DOWNLOAD_FLAGS,
+    return [*tools.ytdlp, *_flags_for(url), "-f", _FORMAT_FOR.get(info.platform, _SOUND_ONLY), *_DOWNLOAD_FLAGS,
             "-o", name + ".%(ext)s",
             "--print", "after_move:filepath", "--", url]
 
@@ -326,6 +347,9 @@ _REASONS = [
 _LINK_IN_TEXT = re.compile(r"https?://\S+", re.IGNORECASE)
 _HTTP_5XX = re.compile(r"http error 5\d\d", re.IGNORECASE)
 _UNSUPPORTED = re.compile(r"\s*error:\s*(?:\[[^\]\n]*\]\s*)?unsupported url:\s*(\S+)", re.IGNORECASE)
+_ERROR_FROM = re.compile(r"\s*error:\s*\[([^\]\n]*)\]", re.IGNORECASE)  # the site an ``ERROR:`` line is about
+_X_SHORT_ADDRESS = re.compile(r"\s*error:\s*\[twitter:shortener\]", re.IGNORECASE)
+_X_NO_FORMATS = re.compile(r"\s*error:\s*\[twitter\]\s*[0-9]+:\s*no video formats found", re.IGNORECASE | re.ASCII)
 # What yt-dlp puts before its message on a line: "ERROR: " or "WARNING: ", the extractor in brackets ("[youtube]",
 # "[youtube:tab]") and the video id ("abc123:"). The id is part of a stranger's link, so it is never read.
 _LINE_PREFIX = re.compile(r"\s*(?:(?:error|warning):\s*)?\[[^\]\n]*\]\s*(?:[^\s:]+:(?=\s|$))?", re.IGNORECASE)
@@ -338,7 +362,7 @@ def download_reason(stderr: str) -> str:
     none, the whole text is read. On each line the ``ERROR: [extractor] <id>:`` prefix and any link are
     blanked first, so neither a video id nor a pasted link can choose the reason. Anything not recognised,
     empty text included, gets the general message."""
-    errors = [line for line in stderr.splitlines() if line.lstrip().lower().startswith("error:")]
+    errors = _error_lines(stderr)
     lines = errors if errors else stderr.splitlines()
     text = _LINK_IN_TEXT.sub(" ", "\n".join(_without_prefix(line) for line in lines)).lower()
     for pattern, message in _REASONS:
@@ -364,15 +388,27 @@ def _stderr_tail(path: Path) -> str:
         return ""
 
 
-def fetch_info(tools: Tools, url: str, sleep: Callable[[float], None] = time.sleep) -> VideoInfo:
+def fetch_info(tools: Tools, url: str, sleep: Callable[[float], None] = time.sleep, *,
+               linked_from_post: bool = False) -> VideoInfo:
     """Ask yt-dlp about the video without downloading it. An HTTP 5xx answer (a site's passing trouble) is
     tried once more after ``RETRY_WAIT_SECONDS``; the second answer is final. A live stream is refused:
-    yt-dlp's match filter skips it, so it prints nothing and exits 0."""
-    command = metadata_command(tools, url)
+    yt-dlp's match filter skips it, so it prints nothing and exits 0. An X post that has only its words to give, whatever
+    it links to, is ``NoVideo``; one that previews a video of a site in ``_VIDEO_SITES`` gives that video. The address of such
+    a preview is asked about with ``linked_from_post``: an ordinary page there is ``NoVideo`` too."""
+    command = metadata_command(tools, url, linked_from_post)
     result = _start_ytdlp(tools, command)
     if result.code != 0 and _HTTP_5XX.search(result.err):
         sleep(RETRY_WAIT_SECONDS)
         result = _start_ytdlp(tools, command)
+    if result.code != 0 and linked_from_post and _is_about_a_page(result.err):
+        raise NoVideo("download", NO_VIDEO_MESSAGE)
+    if result.code != 0 and not _links_to_article(result.err):
+        linked = _linked_from_post(tools, url, result.err)
+        if linked is not None:
+            if re.match(r"https?://", linked) and platform_for_host(linked) in _VIDEO_SITES:
+                shared = _SHARED_VIDEO.match(linked) is not None
+                return replace(fetch_info(tools, linked, sleep, linked_from_post=not shared), found_at=linked)
+            raise NoVideo("download", NO_VIDEO_MESSAGE)
     result = _checked(result)
     if not result.out.strip():
         raise StepFailed("download", LIVE_MESSAGE)
@@ -502,6 +538,48 @@ def _links_to_article(stderr: str) -> bool:
 
     addresses = (found[1] for found in map(_UNSUPPORTED.match, stderr.splitlines()) if found)
     return any(xarticle.post_id(url) is not None or xarticle.is_entity_link(url) for url in addresses)
+
+
+def _linked_from_post(tools: Tools, url: str, stderr: str) -> str | None:
+    """None when yt-dlp's failure is about the X post at ``url`` itself, or about a linked video of ``_VIDEO_SITES``: that
+    link is there for the video, so its failure is shown and can be tried again. Else the post has no video of its own, and
+    this is the address it leads to when yt-dlp did not go there and it may be a video, or "". yt-dlp follows a link only
+    when the post has no video, but a post with a large link preview ends in "No video formats found", as a video X gives
+    nothing for does: X's own answer tells which."""
+    from transcript_shelf import xpost  # its note writer reads this module, so it is imported late
+
+    sid = xpost.status_id(url)
+    errors = _error_lines(stderr)
+    if sid is None or not errors:
+        return None
+    if all(map(_X_NO_FORMATS.match, errors)):
+        return xpost.previewed_link(post_pages(tools, url), sid)
+    if all(map(_X_SHORT_ADDRESS.match, errors)):  # the linked site refused; which site it is, only X's answer tells
+        return xpost.previewed_link(post_pages(tools, url), sid) or ""
+    if not _is_about_a_page(stderr):
+        return None
+    addresses = (found[1] for found in map(_UNSUPPORTED.match, errors) if found)
+    return next((address for address in addresses if _SHARED_VIDEO.match(address)), "")
+
+
+def _error_lines(stderr: str) -> list[str]:
+    return [line for line in stderr.splitlines() if line.lstrip().lower().startswith("error:")]
+
+
+def _is_about_a_page(stderr: str) -> bool:
+    """Whether every ``ERROR:`` line is about a page that is no video of ``_VIDEO_SITES`` and no part of X."""
+    errors = _error_lines(stderr)
+    return bool(errors) and all(map(_names_a_page, errors))
+
+
+def _names_a_page(line: str) -> bool:
+    if _UNSUPPORTED.match(line):
+        return True
+    site = _ERROR_FROM.match(line)
+    if site is None:
+        return False
+    reader = site[1].lower()
+    return reader in _PAGE_READERS or (reader not in _VIDEO_READERS and platform_for(reader) == "other")
 
 
 def _checked(result: Result) -> Result:
