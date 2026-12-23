@@ -74,7 +74,7 @@ class NowView:
 
 CHIPS = ("DOWNLOAD", "TRANSCRIBE", "FILE")
 CHIPS_FOR = {"video": CHIPS, "post": ("GET POST", "FILE"), "file": ("TRANSCRIBE", "FILE")}
-POST_DETAIL = "Text as given by X's embed; may be cut short."
+POST_DETAIL = "saving the post's words"
 FILE_DETAILS = "looking up the link's details"  # a file with a link: the site is asked about the link first
 IDLE = "Idle."
 IDLE_PHONE = "Idle. New shares from your phone start on their own."  # the window's, while a phone route exists

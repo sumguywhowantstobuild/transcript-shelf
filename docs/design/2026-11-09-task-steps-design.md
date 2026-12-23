@@ -159,7 +159,7 @@ What goes wrong:
 2. The tool asks for the post's details as usual. When yt-dlp reports no video in the post, the tool asks X's public
    embed service (`publish.x.com/oembed`, no login, no key; tested 2026-11-09) for the post's words and author.
 3. The note is filed under `x` with the post's words in place of a transcript: title (the first words), author, link,
-   date, tags, review mark `new`. No download, no engine; it takes a second or two.
+   date, tags, review mark `new`. No download, no engine; it takes a second or two (a long post, a few more).
 4. **A post with a video** is transcribed as usual, and its words go above the transcript (my call: they are free to
    get and often say what the video is about).
 
@@ -168,8 +168,9 @@ What goes wrong:
   (deleted, protected, or X refused).` `retry` tries again; it stays failed if the post is gone.
 - **X changes or closes its embed service:** every written post fails with the same message; the video route is
   unaffected. Recheck the service then; a fix is a code change.
-- **A long post:** the embed may cut it short; the note keeps what X gives and says `Text as given by X's embed; may be
-  cut short.` To check at the prototype with a real long post of Ariel's.
+- **A long post** (changed 2026-12-23, checked with real long posts): the embed cuts it short, so yt-dlp is asked once more
+  for X's own answer, which holds the whole text (a few seconds, a minute at most). If that can't be had, the note keeps
+  the preview and a line after it says the words may be cut short.
 - **Threads:** only the shared post, not the whole thread (Ariel's pick, 2026-11-06: words and author).
 - **A written or photo-only post from Facebook or Instagram:** not covered (Ariel named X only). It fails at step
   `download`: `No video in this post; only X's written posts are saved as text.`
@@ -367,9 +368,9 @@ must decide whether the checker ships with the tool or is skipped when absent.
 
 Approved by Ariel 2026-11-10, drawn the same way.
 - **Written X post (9):** the note in Obsidian: title from the first words, then author, link, date, site, tags and
-  review mark, and the post's words. A post with a video puts its words above the transcript; a long one carries "Text
-  as given by X's embed; may be cut short." A post that can't be read makes no note and fails as written in task 9. On
-  the board it runs as Get post, File.
+  review mark, and the post's words. A post with a video puts its words above the transcript. A long one is saved
+  whole (since 2026-12-23); if only X's preview could be read, a line after its words says they may be cut short. A
+  post that can't be read makes no note and fails as written in task 9. On the board it runs as Get post, File.
 - **From a command (10):** `transcriber add <link> [tags]` puts a link in the line and returns at once, open window or
   not; `--file <list>` adds one link per line. `transcriber run <links>` does the work and waits, for an automation that
   needs the result, and refuses while the window is open so two never work at once. Answers match the window's replies.

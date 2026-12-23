@@ -5,6 +5,8 @@ only those of the post's own blockquote. The recorded answers here are made up (
 session read, with a made-up author, words, date and id); no test reaches the internet.
 """
 
+import base64
+import json
 import random
 import string
 import time
@@ -14,7 +16,8 @@ import pytest
 
 from transcript_shelf.net import NetError
 from transcript_shelf.xpost import (
-    HTML_MAX, XPost, XPostError, fetch_post, oembed_url, post_title, status_id,
+    DUMP_LINE_MAX, HTML_MAX, TEXT_MAX, XPost, XPostError, fetch_post, looks_cut, oembed_url, post_title, status_id,
+    whole_text,
 )
 
 SID = "1234567890123"
@@ -538,3 +541,121 @@ def test_no_words_gives_the_author_then_nothing():
 
 def test_a_hand_made_author_is_cleaned_in_the_title():
     assert post_title(post("", "pen\nny\x00")) == "X post by pen ny"
+
+
+# -- a long post: the embed cuts it, yt-dlp's page dump holds the whole of it ---------------------------------------
+
+LONG = "The whole of a long made-up post.\n\nIts R&D <notes> run on\n\nto the very last word."
+
+
+def dump_line(value) -> str:
+    return base64.b64encode(json.dumps(value).encode("utf-8")).decode("ascii")
+
+
+def x_answer(text: object = LONG, sid: object = SID, wrapped: bool = False, short: object = "The whole of a long made-up",
+             **changes) -> dict:
+    """X's answer for one post, shaped like the real ones read on 2026-12-23, with made-up words. ``text=None`` is a post
+    X does not mark as long. ``short`` is X's own short text: a long post's is cut with no ellipsis."""
+    post = {"__typename": "Tweet", "rest_id": sid, "legacy": {"full_text": short}}
+    if text is not None:
+        post["note_tweet"] = {"is_expandable": True, "note_tweet_results": {"result": {"id": "MU-1", "text": text}}}
+    post.update(changes)
+    result = {"__typename": "TweetWithVisibilityResults", "tweet": post} if wrapped else post
+    return {"data": {"tweetResult": {"result": result}}}
+
+
+def dump(*answers) -> str:
+    """yt-dlp's output with ``--dump-pages``: its own lines, and each answer as one base64 line."""
+    lines = [f"[twitter] Extracting URL: {LINK}", f"[twitter] {SID}: Downloading guest token",
+             "[twitter] Dumping request to https://api.x.com/1.1/guest/activate.json", dump_line({"guest_token": "0000"})]
+    for value in answers:
+        lines += ["[twitter] Dumping request to https://x.com/i/api/graphql/MU/TweetResultByRestId", dump_line(value)]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("text", [
+    "words and more words…",
+    "words and more words… https://t.co/AbCdEf1234",
+    "words and more words… pic.twitter.com/AbCdEf1234",
+    "words and more words… pic.x.com/AbCdEf1234",
+    "first line\n\npress “S”… pic.twitter.com/AbCdEf1234\n",
+])
+def test_a_preview_that_ends_in_an_ellipsis_looks_cut(text):
+    assert looks_cut(text)
+
+
+@pytest.mark.parametrize("text", [
+    "", WORDS, "well… then it went on", "words https://t.co/AbCdEf1234", "words... https://t.co/AbCdEf1234",
+    "a … b pic.twitter.com/AbCdEf1234", "words… and https://t.co/AbCdEf1234",
+])
+def test_a_whole_preview_does_not_look_cut(text):
+    assert not looks_cut(text)
+
+
+def test_looks_cut_is_quick_on_long_hostile_text():
+    started = time.perf_counter()
+    for text in ("… " * 100_000, "…" * 200_000, "… https://t.co/a" * 20_000 + " x", "…" + " " * 200_000 + "x"):
+        looks_cut(text)
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_the_whole_text_is_read_from_the_page_dump(wrapped):
+    assert whole_text(dump(x_answer(wrapped=wrapped)), SID) == LONG
+
+
+def test_the_whole_text_is_found_with_windows_line_ends():
+    assert whole_text(dump(x_answer()).replace("\n", "\r\n"), SID) == LONG
+
+
+@pytest.mark.parametrize("short", ["to be continued…", "to be continued… https://t.co/AbCdEf1234"])
+def test_a_post_whose_author_wrote_the_ellipsis_has_no_other_text(short):
+    """X's own short text ends that way too: the preview is all there is, which is not the same as not knowing."""
+    assert whole_text(dump(x_answer(None, short=short)), SID) == ""
+
+
+@pytest.mark.parametrize("short", ["The whole of a long made-up", "cut here https://t.co/AbCdEf1234", "", None, 5])
+def test_an_answer_with_no_long_text_and_no_ellipsis_of_its_own_is_not_known(short):
+    """The embed added the ellipsis, so the post is a long one whose whole text X no longer gives where it did."""
+    assert whole_text(dump(x_answer(None, short=short)), SID) is None
+    assert whole_text(dump(x_answer(None, legacy=None)), SID) is None
+
+
+@pytest.mark.parametrize("out", [
+    "", "\n\n", "ERROR: nothing here", dump(), dump({}), dump([]), dump(None), dump("text"), dump({"data": None}),
+    dump({"data": {"tweetResult": None}}), dump({"data": {"tweetResult": {"result": []}}}),
+    dump({"data": {"tweetResult": {"result": {"__typename": "TweetUnavailable"}}}}),
+    dump(x_answer(sid="999")), dump(x_answer(sid=None)), dump(x_answer(sid=int(SID))),
+    dump(x_answer(5)), dump(x_answer("")), dump(x_answer("  \n ")), dump(x_answer(["a"])),
+    dump(x_answer(note_tweet="text")), dump(x_answer(note_tweet={"note_tweet_results": None})),
+    dump(x_answer(note_tweet={})), dump(x_answer(tweet="text", wrapped=False, rest_id="999")),
+    "eyJkYXRh", "!!!!", "AAAA", "é" * 40,
+])
+def test_an_answer_that_does_not_hold_the_post_is_not_known(out):
+    assert whole_text(out, SID) is None
+
+
+def test_only_the_links_own_post_is_read():
+    """A quoted post sits inside the answer, and another post's answer may be in the dump: neither is taken for the link's."""
+    quoted = x_answer("MU someone else's words", sid="999")["data"]["tweetResult"]
+    mine = x_answer(quoted_status_result=quoted)
+    assert whole_text(dump(x_answer("MU another post", sid="999"), mine), SID) == LONG
+    assert whole_text(dump(x_answer(None, short="mine…", quoted_status_result=quoted)), SID) == ""
+
+
+def test_the_whole_text_is_cleaned_like_the_embeds():
+    dirty = "\n\none\u202e\u0000 two  \r\nthree\u2028four\n\n"
+    found = whole_text(dump(x_answer(dirty)), SID)
+    assert found == reading("<p>one\u202e\u0000 two  <br>three\u2028four</p>").text and "\u0000" not in found
+
+
+def test_a_text_past_the_limit_is_cut_and_a_huge_line_is_never_decoded():
+    assert whole_text(dump(x_answer("a" * TEXT_MAX)), SID) == "a" * TEXT_MAX
+    assert len(whole_text(dump(x_answer("a" * (TEXT_MAX * 2))), SID)) == TEXT_MAX
+    assert whole_text(dump(x_answer(filler="a" * DUMP_LINE_MAX)), SID) is None
+
+
+def test_deeply_nested_json_is_not_known_rather_than_a_crash():
+    deep = base64.b64encode(b"[" * 200_000).decode("ascii")
+    assert whole_text(deep, SID) is None
+    assert whole_text(deep + "\n" + dump(x_answer()), SID) == LONG  # and it does not hide the real answer

@@ -21,7 +21,7 @@ from transcript_shelf.download import (
     FAILED_MESSAGE, LOGIN_MESSAGE, NO_VIDEO_MESSAGE, REMOVED_MESSAGE, RETRY_WAIT_SECONDS, SITE_CHANGED_MESSAGE,
     NoVideo, StepFailed, VideoInfo, download, download_command, download_reason, fetch_info, inside_run_dir,
     check_length, format_length, length_mismatch, metadata_command, parse_metadata, platform_for, probe_duration,
-    update_command, update_ytdlp,
+    post_pages, post_pages_command, update_command, update_ytdlp,
 )
 from transcript_shelf.line import MemoryLine
 from transcript_shelf.startup import Tools
@@ -1131,3 +1131,40 @@ def test_the_download_call_keeps_a_plain_step_failed_for_the_no_video_words(tool
     with pytest.raises(StepFailed) as raised:
         download(tools, X_URL, tmp_path, INFO)
     assert not isinstance(raised.value, NoVideo) and raised.value.message == NO_VIDEO
+
+
+# -- the page dump of an X post (a long post's whole words) --------------------------------------------------------
+
+def test_post_pages_command_is_controlled_and_downloads_nothing(tools):
+    command = post_pages_command(tools, X_URL)
+    assert command[:2] == tools.ytdlp and command[-2:] == ["--", X_URL]
+    text = "\0".join(command)
+    for flags in GLOBAL_FLAGS:
+        assert "\0".join(flags) in text
+    assert {"--skip-download", "--dump-pages", "--no-quiet"} <= set(command)
+    assert not {"-j", "-x", "-o", "--print", "--write-pages"} & set(command)  # nothing is written to a file
+
+
+def test_post_pages_gives_the_dump_even_when_yt_dlp_ends_in_no_video(tools, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", "MU a dump")
+    assert post_pages(tools, X_URL).strip() == "MU a dump"
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: [twitter] 1: No video could be found in this tweet")
+    assert post_pages(tools, X_URL).strip() == "MU a dump"
+
+
+def test_post_pages_has_a_time_limit_and_starts_in_the_apps_folder(tools, tmp_path, monkeypatch):
+    tools = replace(tools, home=tmp_path / "home")
+    seen: list = []
+
+    def fake(cmd, env=None, cwd=None, input_text=None, timeout=None):
+        seen.append((cwd, timeout))
+        return proc.Result(-1, "MU half a dump", "", timed_out=True)
+
+    monkeypatch.setattr(download_module, "run", fake)
+    assert post_pages(tools, X_URL) == ""  # a stuck call gives nothing
+    assert seen == [(tmp_path / "home", 60)]
+
+
+def test_post_pages_gives_nothing_when_yt_dlp_cannot_start(tools, tmp_path):
+    assert post_pages(replace(tools, ytdlp=[str(tmp_path / "no-such.exe")]), X_URL) == ""

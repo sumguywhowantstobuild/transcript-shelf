@@ -7,7 +7,7 @@ Useful short videos are easy to watch and hard to keep. To keep one, you have to
 ## What it does
 - Paste a link into the window (with tags if you like), or share a post from your Android phone, and the transcript
   note appears in your transcripts folder, one subfolder per site. A video or sound file you drop on the window works
-  too, and a written X post is saved as its words.
+  too, and a written X post is saved as its words, long posts included.
 - Shows what is running, what waits, what needs you and what was filed, tells you when everything is done, and
   carries on after you close it, a crash or a power cut.
 - Keeps transcripts as a plain folder (no Git needed) or as a study library with its history, an optional private

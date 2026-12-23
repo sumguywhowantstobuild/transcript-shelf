@@ -817,7 +817,7 @@ def test_hostile_text_stays_text_in_replies():
 
 # -- written X posts: the chips on the post route -------------------------------------------------------------
 
-POST_DETAIL = "Text as given by X's embed; may be cut short."
+POST_DETAIL = "saving the post's words"
 
 
 def test_chips_for_each_route():

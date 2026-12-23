@@ -38,6 +38,7 @@ PROGRESS_PREFIX = "[st-bytes] "  # starts each progress line yt-dlp prints, so i
 _STDERR_NAME = "ytdlp-download.err"  # yt-dlp's stderr, kept in the run folder for diagnosis
 _MAX_BYTE_DIGITS = 15  # a count with more digits than this (a thousand terabytes) is rubbish, not progress
 _UPDATE_SECONDS = 120  # a stuck update must not hold up the line for ever
+_POST_PAGES_SECONDS = 60  # reading a post again takes a few seconds; the preview is filed when it takes longer
 _PROBE_SECONDS = 30  # FFprobe reads a header in a moment; one that takes longer is stuck and must not hold up the line
 
 # Controlled settings on every call: no outside configuration or plugins, only Deno as a
@@ -95,6 +96,11 @@ def platform_for(extractor_key: str) -> str:
 
 def metadata_command(tools: Tools, url: str) -> list[str]:
     return [*tools.ytdlp, *_GLOBAL_FLAGS, "-j", "--skip-download", "--", url]
+
+
+def post_pages_command(tools: Tools, url: str) -> list[str]:
+    # --no-quiet because yt-dlp prints the page dump as ordinary output; nothing is written to a file.
+    return [*tools.ytdlp, *_GLOBAL_FLAGS, "--skip-download", "--dump-pages", "--no-quiet", "--", url]
 
 
 def download_command(tools: Tools, url: str, run_dir: Path, info: VideoInfo) -> list[str]:
@@ -366,6 +372,17 @@ def fetch_info(tools: Tools, url: str, sleep: Callable[[float], None] = time.sle
     if info.is_live:
         raise StepFailed("download", LIVE_MESSAGE)
     return info
+
+
+def post_pages(tools: Tools, url: str) -> str:
+    """What yt-dlp prints about an X post with its page dump on: every answer it got from X, for ``xpost.whole_text`` to
+    read. The exit code says nothing here (a post with no video ends in an error after its answer was printed). Empty
+    when yt-dlp could not start or took too long; never raises for either."""
+    try:
+        result = run(post_pages_command(tools, url), cwd=tools.home, timeout=_POST_PAGES_SECONDS)
+    except OSError:
+        return ""
+    return "" if result.timed_out else result.out
 
 
 def _ignore_bytes(count: int) -> None:

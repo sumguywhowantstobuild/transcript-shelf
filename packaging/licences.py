@@ -100,7 +100,7 @@ class Sources:
 
 
 # ---- the texts kept in this repository ------------------------------------------------------------------------------------
-# (path under packaging/licence_texts, the address it was fetched from, SHA-256). Qt 6.12.0, Python 3.14.10, libyaml 0.2.5,
+# (path under packaging/licence_texts, the address it was fetched from, SHA-256). Qt 6.12.0, Python 3.14.11, libyaml 0.2.5,
 # Mesa 11.2.2 and LLVM 3.6.2 are the versions the shipped files report (see ``COMPONENTS``); a moved pin means fetching these
 # again (``check-sources`` says which row changed).
 VENDORED: tuple[tuple[str, str, str], ...] = (
@@ -152,7 +152,7 @@ VENDORED: tuple[tuple[str, str, str], ...] = (
     ("qt/third-party/gui-xsvg-LICENSE.XSVG.txt", "https://raw.githubusercontent.com/qt/qtbase/v6.12.0/src/gui/util/LICENSE.XSVG.txt", "3a946598a9f674d44df764279ca0b85b5d6faba08f3bc75d8e0fcf6cd729a9bd"),
     ("qt/third-party/libtiff-COPYRIGHT", "https://raw.githubusercontent.com/qt/qtimageformats/v6.12.0/src/3rdparty/libtiff/COPYRIGHT", "fbd6fed7938541d2c809c0826225fc85e551fdbfa8732b10f0c87e0847acafd7"),
     ("qt/third-party/libwebp-COPYING", "https://raw.githubusercontent.com/qt/qtimageformats/v6.12.0/src/3rdparty/libwebp/COPYING", "5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf"),
-    ("python/license.rst", "https://raw.githubusercontent.com/python/cpython/v3.14.10/Doc/license.rst", "8a7329b25131f64b2bea284155f0824876b1af9f4a2f970e6335751d97dfa6dd"),
+    ("python/license.rst", "https://raw.githubusercontent.com/python/cpython/v3.14.11/Doc/license.rst", "8a7329b25131f64b2bea284155f0824876b1af9f4a2f970e6335751d97dfa6dd"),
     ("libyaml/License", "https://raw.githubusercontent.com/yaml/libyaml/0.2.5/License", "c40112449f254b9753045925248313e9270efa36d226b22d82d4cc6c43c57f29"),
     ("mesa/license.html", "https://gitlab.freedesktop.org/mesa/mesa/-/raw/mesa-11.2.2/docs/license.html", "288ddfae338be168ef2492c21de42ee2f5c8ebc5a734b4e58b37007141bc2d6d"),
     ("llvm/LICENSE.TXT", "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-3.6.2/llvm/LICENSE.TXT", "e3bc36440fc927c62d5cc24efeefe225a14d4e34ffeb0c92e430625cce9ee444"),

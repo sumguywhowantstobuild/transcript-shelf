@@ -2,6 +2,7 @@
 and FFprobe, and the real note check. The failure tests also prove what a failure leaves behind: the audio kept,
 the repo untouched."""
 
+import base64
 import hashlib
 import json
 import os
@@ -1703,6 +1704,101 @@ def test_work_one_hands_a_written_post_to_finished_and_a_refusal_to_the_line(ctx
     assert failed == [("https://x.com/pennyfield/status/1234567890124", "details",
                        "This X post can't be read (deleted, protected, or X refused).")]
     assert line.snapshot().failed[0].step == "details"
+
+
+# -- long X posts: the embed cuts them, the whole words come from yt-dlp's page dump ------------------------
+
+WHOLE = "The first words of a long post.\n\nStep 3. Press “S”\n\nStep 4. MU the last step & the last word."
+CUT_HTML = ('<blockquote class="twitter-tweet"><p>The first words of a long post.<br><br>Step 3. Press “S”… '
+            '<a href="https://t.co/AbCdEf1234">pic.twitter.com/AbCdEf1234</a></p>&mdash; pennyfield (@pennyfield) '
+            f'<a href="{X_LINK}">June 9, 2031</a></blockquote>')
+CUT_EMBED = {**EMBED, "html": CUT_HTML}
+MAY_BE_CUT = "Only X's preview of this post could be read, so its words may be cut short here. The post's own page has the whole of it."
+
+
+def pages(text=WHOLE, sid=SID, short="The first words") -> str:
+    """yt-dlp's page dump for one X post, in the shape read from X on 2026-12-23."""
+    post = {"__typename": "Tweet", "rest_id": sid, "legacy": {"full_text": short}}
+    if text is not None:
+        post["note_tweet"] = {"note_tweet_results": {"result": {"text": text}}}
+    answer = json.dumps({"data": {"tweetResult": {"result": post}}}).encode("utf-8")
+    return "[twitter] Dumping request to https://x.com/i/api/graphql/MU\n" + base64.b64encode(answer).decode("ascii")
+
+
+def page_calls(calls) -> list:
+    return [c for c in calls if "--dump-pages" in c]
+
+
+def body_of(note) -> list[str]:
+    text = note.read_text(encoding="utf-8")
+    assert check_note(f"x/{note.name}", text) == []
+    return [row for row in text.partition("\n---\n")[2].splitlines() if row]
+
+
+def test_a_long_written_post_is_filed_whole(ctx, line, no_video, ytdlp_calls, steps, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", pages())
+    ctx, _ = x_ctx(ctx, Embed(CUT_EMBED))
+    outcome = process(start(line, X_LINK), ctx)
+    assert outcome.kind == "filed" and outcome.title == "The first words of a long post."
+    assert body_of(outcome.note) == [
+        "# The first words of a long post.", f"Source: <{X_LINK}>", "Posted: June 9, 2031",
+        "The first words of a long post.", "Step 3. Press “S”", "Step 4. MU the last step &amp; the last word."]
+    assert front_matter(outcome.note)["creator"] == "pennyfield"
+    assert len(page_calls(ytdlp_calls())) == 1 and page_calls(ytdlp_calls())[0][-1] == X_LINK
+    assert [s for s, _ in steps] == ["download", "details", "check", "write"]
+
+
+def test_a_short_written_post_is_never_asked_for_twice(ctx, line, no_video, ytdlp_calls):
+    ctx, _ = x_ctx(ctx)
+    assert process(start(line, X_LINK), ctx).kind == "filed"
+    assert len(metadata_calls(ytdlp_calls())) == 1 and page_calls(ytdlp_calls()) == []
+
+
+@pytest.mark.parametrize("answer", ["", "not a dump", pages(sid="999"), pages(5), pages(None)])
+def test_a_long_post_whose_whole_words_cannot_be_had_says_so(ctx, line, no_video, monkeypatch, answer):
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", answer)
+    ctx, _ = x_ctx(ctx, Embed(CUT_EMBED))
+    outcome = process(start(line, X_LINK), ctx)
+    assert outcome.kind == "filed"
+    assert body_of(outcome.note)[3:] == [
+        "The first words of a long post.", "Step 3. Press “S”… pic.twitter.com/AbCdEf1234", MAY_BE_CUT]
+
+
+def test_a_post_its_author_ended_with_an_ellipsis_carries_no_warning(ctx, line, no_video, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", pages(None, short="to be continued…"))
+    ctx, _ = x_ctx(ctx, Embed({**EMBED, "html": "<blockquote><p>to be continued…</p></blockquote>"}))
+    assert body_of(process(start(line, X_LINK), ctx).note)[-1] == "to be continued…"
+
+
+def test_a_bug_in_reading_the_whole_words_still_files_the_preview(ctx, line, no_video, monkeypatch):
+    monkeypatch.setattr(worker, "whole_text", lambda out, sid: 1 / 0)
+    ctx, _ = x_ctx(ctx, Embed(CUT_EMBED))
+    assert body_of(process(start(line, X_LINK), ctx).note)[-1] == MAY_BE_CUT
+
+
+def test_markup_in_a_long_posts_whole_words_never_becomes_markup(ctx, line, no_video, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", pages("![p](https://e.invalid/p.png) <img src=x>\n---\n# heading\n[[a]] <b>b</b>"))
+    ctx, _ = x_ctx(ctx, Embed(CUT_EMBED))
+    outcome = process(start(line, X_LINK), ctx)
+    body = "\n".join(body_of(outcome.note)[1:])
+    assert "![" not in body and "](" not in body and "[[" not in body and "<img" not in body and "<b>" not in body
+    assert "\n---" not in body and "\n# " not in body and "p.png" in body
+
+
+def test_a_long_video_posts_words_are_whole_above_the_transcript(ctx, line, repo, x_video, ytdlp_calls, monkeypatch):
+    monkeypatch.setenv("FAKE_YTDLP_PAGES", pages())
+    ctx, _ = x_ctx(ctx, Embed(CUT_EMBED))
+    assert process(start(line, X_LINK), ctx).kind == "filed"
+    rows = body_of(repo / X_VIDEO_NOTE)
+    assert rows[2:5] == ["The first words of a long post.", "Step 3. Press “S”", "Step 4. MU the last step &amp; the last word."]
+    assert rows[5].startswith("[0:00] ") and len(page_calls(ytdlp_calls())) == 1
+
+
+def test_a_long_video_posts_preview_carries_the_warning_before_the_transcript(ctx, line, repo, x_video):
+    ctx, _ = x_ctx(ctx, Embed(CUT_EMBED))
+    assert process(start(line, X_LINK), ctx).kind == "filed"
+    rows = body_of(repo / X_VIDEO_NOTE)
+    assert rows[4] == MAY_BE_CUT and rows[5].startswith("[0:00] ")
 
 
 # -- which address the embed is asked about on the video route ------------------------------------------------------
