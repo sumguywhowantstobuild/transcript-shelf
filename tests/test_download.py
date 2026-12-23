@@ -19,7 +19,8 @@ from transcript_shelf import proc
 from transcript_shelf.progress import Progress, ProgressBox, now_view
 from transcript_shelf.download import (
     FAILED_MESSAGE, LOGIN_MESSAGE, NO_VIDEO_MESSAGE, REMOVED_MESSAGE, RETRY_WAIT_SECONDS, SITE_CHANGED_MESSAGE,
-    NoVideo, StepFailed, VideoInfo, download, download_command, download_reason, fetch_info, inside_run_dir,
+    LinksToArticle, NoVideo, StepFailed, VideoInfo, download, download_command, download_reason, fetch_info,
+    inside_run_dir,
     check_length, format_length, length_mismatch, metadata_command, parse_metadata, platform_for, probe_duration,
     post_pages, post_pages_command, update_command, update_ytdlp,
 )
@@ -1123,6 +1124,44 @@ def test_a_link_cannot_choose_the_no_video_reason():
     assert download_reason(stderr) == FAILED_MESSAGE
     # the video id before the colon is not read either
     assert download_reason("ERROR: [twitter] thereisnovideointhispost: the network dropped") == FAILED_MESSAGE
+
+
+ARTICLE_UNREADABLE = "This link leads to an X Article the app couldn't read. Open the link to read it on X."
+ARTICLE_URL = "https://x.com/i/article/2127000000000000001"
+
+
+@pytest.mark.parametrize("stderr", [
+    f"ERROR: Unsupported URL: {ARTICLE_URL}",
+    "ERROR: Unsupported URL: https://x.com/mu_author/article/2127000000000000001",
+    "ERROR: [generic] Unsupported URL: http://twitter.com/i/article/2127000000000000001?s=20",
+    f"WARNING: [generic] Falling back on generic information extractor\nERROR: Unsupported URL: {ARTICLE_URL}",
+])
+def test_an_article_address_in_yt_dlps_error_is_its_own_failure(tools, monkeypatch, stderr):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", stderr)
+    with pytest.raises(LinksToArticle) as raised:
+        fetch_info(tools, X_URL)
+    assert (raised.value.step, raised.value.message) == ("details", ARTICLE_UNREADABLE)
+    assert isinstance(raised.value, StepFailed)  # so a caller that knows nothing of it still reports a failure
+
+
+@pytest.mark.parametrize("stderr", [
+    "ERROR: Unsupported URL: https://example.org/i/article/2127000000000000001",
+    "ERROR: Unsupported URL: https://x.com.evil.example/i/article/2127000000000000001",
+    f"ERROR: Unsupported URL: https://example.org/?next={ARTICLE_URL}",
+    "ERROR: Unsupported URL: https://x.com/mu_author/status/2127000000000000001",
+    f"WARNING: Unsupported URL: {ARTICLE_URL}\nERROR: Unsupported URL: https://example.org/page",
+    f"ERROR: [generic] {ARTICLE_URL}: Unable to download webpage: timed out",
+    f"ERROR: [twitter] {ARTICLE_URL}: No video could be found in this tweet",
+    f"ERROR: Private video. See {ARTICLE_URL}",
+])
+def test_only_an_unsupported_article_address_is_an_article(tools, monkeypatch, stderr):
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", stderr)
+    with pytest.raises(StepFailed) as raised:
+        fetch_info(tools, X_URL)
+    assert not isinstance(raised.value, LinksToArticle), stderr
+    assert raised.value.message == download_reason(stderr)  # the other reasons are what they were
 
 
 def test_the_download_call_keeps_a_plain_step_failed_for_the_no_video_words(tools, tmp_path, monkeypatch):

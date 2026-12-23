@@ -1428,6 +1428,151 @@ def test_the_contexts_default_get_json_is_the_net_modules(ctx):
     assert ctx.get_json is net.get_json
 
 
+# -- X Articles --------------------------------------------------------------------------------------------------
+
+ARTICLE_LINK = f"https://x.com/pennyfield/article/{SID}"
+ARTICLE_NOTE = f"x/2026-11-02-mu-a-made-up-title-{SID}.md"
+ARTICLE_UNREADABLE = "This link leads to an X Article the app couldn't read. Open the link to read it on X."
+ARTICLE_LINK_UNREADABLE = ("This link leads to an X Article, but the app can't read this kind of link. Share the post "
+                           "the article came with instead.")
+
+
+def article_answer(post_id=SID) -> dict:
+    """A made-up article in the shape of X's answer."""
+    block = {"key": "mu", "type": "unstyled", "text": "MU the article's words", "entity_ranges": []}
+    return {"data": {"tweet_result_by_rest_id": {"rest_id": post_id, "result": {
+        "core": {"user_results": {"result": {"core": {"name": "MU Author"}}}},
+        "article": {"article_results": {"result": {
+            "title": "MU a made-up title",
+            "content_state": {"blocks": [block], "entity_map": []},
+            "metadata": {"first_published_at_secs": 1795996800},
+        }}},
+    }}}}
+
+
+class XArticles:
+    """X's answer about an article, handed to the worker through ``Context.x_article``; keeps the numbers asked for."""
+
+    def __init__(self, answer=None, error: BaseException | None = None) -> None:
+        self.answer, self.error, self.asked = answer, error, []
+
+    def __call__(self, post_id):
+        self.asked.append(post_id)
+        if self.error is not None:
+            raise self.error
+        return article_answer(post_id) if self.answer is None else self.answer
+
+
+@pytest.fixture
+def links_to_article(monkeypatch):
+    """yt-dlp's answer for a post whose only link is an article (it follows the link and cannot read it)."""
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setenv("FAKE_YTDLP_STDERR", "ERROR: Unsupported URL: https://x.com/i/article/2127000000000000001")
+
+
+def article_ctx(ctx, articles=None, **changes) -> tuple[Context, XArticles]:
+    articles = articles if articles is not None else XArticles()
+    return replace(ctx, x_article=articles, get_json=Embed(), **changes), articles
+
+
+def test_the_contexts_default_x_article_is_the_net_modules(ctx):
+    assert ctx.x_article is net.x_article
+
+
+def test_an_article_shared_as_a_post_is_filed(ctx, line, repo, links_to_article, steps, ytdlp_calls, engine_calls):
+    heard = []
+    ctx, articles = article_ctx(ctx, on_info=lambda title, platform: heard.append((title, platform)))
+    outcome = process(start(line, X_LINK + "?s=20", "Python"), ctx)
+    assert outcome == Outcome("filed", repo / ARTICLE_NOTE, f"Filed {ARTICLE_NOTE}", "MU a made-up title", "x",
+                              ("python",))
+    assert repo_files(repo) == [ARTICLE_NOTE] and articles.asked == [SID] and ctx.get_json.asked == []
+    meta = front_matter(repo / ARTICLE_NOTE)
+    assert rules.check(meta) == []
+    assert (meta["platform"], meta["video_id"], meta["creator"], meta["url"]) == ("x", SID, "MU Author", X_LINK)
+    text = (repo / ARTICLE_NOTE).read_text(encoding="utf-8")
+    assert text.endswith(f"Source: <{X_LINK}>\n\nPosted: November 30, 2026\n\nMU the article's words\n")
+    assert heard == [("X Article", "x"), ("MU a made-up title", "x")]
+    assert [s for s, _ in steps] == ["download", "details", "check", "write"]
+    assert downloads(ytdlp_calls()) == [] and len(metadata_calls(ytdlp_calls())) == 1 and engine_calls() == []
+    assert line.outbox_pending() == [(ARTICLE_NOTE, hashlib.sha256(text.encode("utf-8")).hexdigest())]
+
+
+def test_an_article_address_is_filed_without_asking_yt_dlp(ctx, line, repo, steps, ytdlp_calls):
+    ctx, articles = article_ctx(ctx)
+    assert process(start(line, ARTICLE_LINK), ctx).kind == "filed"
+    assert repo_files(repo) == [ARTICLE_NOTE] and articles.asked == [SID] and ytdlp_calls() == []
+    assert front_matter(repo / ARTICLE_NOTE)["url"] == ARTICLE_LINK
+    assert [s for s, _ in steps] == ["download", "details", "check", "write"]
+
+
+def test_both_addresses_of_one_article_file_one_note(ctx, line, repo, links_to_article):
+    ctx, articles = article_ctx(ctx)
+    process(start(line, ARTICLE_LINK), ctx)
+    before = (repo / ARTICLE_NOTE).read_bytes()
+    line.done(current(line).id)
+    outcome = process(start(line, X_LINK), ctx)
+    assert outcome == Outcome("duplicate", repo / ARTICLE_NOTE, f"Already filed as {ARTICLE_NOTE}", "X Article", "x")
+    assert repo_files(repo) == [ARTICLE_NOTE] and (repo / ARTICLE_NOTE).read_bytes() == before
+    assert articles.asked == [SID]  # the second share never asked X for the article
+
+
+@pytest.mark.parametrize("given", [
+    dict(error=NetError("X did not give an answer this can use.", 429)),
+    dict(error=ValueError("not a post number")),
+    dict(answer={"data": {"tweet_result_by_rest_id": {"rest_id": SID}}}),  # a post that only links to someone's article
+    dict(answer=article_answer("999")),
+    dict(answer=[]),
+])
+def test_an_article_x_does_not_give_says_so_and_retries(ctx, line, repo, links_to_article, steps, given):
+    ctx, articles = article_ctx(ctx, XArticles(**given))
+    assert failure(process, start(line, X_LINK), ctx) == ("details", ARTICLE_UNREADABLE)
+    assert repo_files(repo) == [] and [s for s, _ in steps] == ["download", "details"]
+    failed = current(line).id
+    line.fail(failed, "details", "x")
+    assert line.retry(failed)
+    articles.answer, articles.error = None, None
+    assert process(line.next(), ctx).kind == "filed" and repo_files(repo) == [ARTICLE_NOTE]
+
+
+@pytest.mark.parametrize("link", [LINK, "https://t.co/AbCdEf", "https://x.com/pennyfield"])
+def test_another_link_that_leads_to_an_article_says_so_and_asks_nobody(ctx, line, repo, links_to_article, link):
+    ctx, articles = article_ctx(ctx)
+    assert failure(process, start(line, link), ctx) == ("details", ARTICLE_UNREADABLE)
+    assert articles.asked == [] and repo_files(repo) == []
+
+
+@pytest.mark.parametrize("link", [f"https://x.com/i/article/{SID}", "https://twitter.com/i/article/2127?s=20"])
+def test_an_i_article_link_says_what_to_share_and_asks_nobody(ctx, line, repo, ytdlp_calls, link):
+    ctx, articles = article_ctx(ctx)
+    assert failure(process, start(line, link), ctx) == ("details", ARTICLE_LINK_UNREADABLE)
+    assert articles.asked == [] and ytdlp_calls() == [] and repo_files(repo) == []
+
+
+@pytest.mark.parametrize("link", [f"https://x.com/pennyfield/article/{'9' * 21}",
+                                  f"https://x.com/pennyfield/status/{'9' * 21}"])
+def test_a_number_no_post_can_have_gives_the_honest_message(ctx, line, repo, links_to_article, monkeypatch, link):
+    """The real ``net.x_article``, which refuses such a number before anything is sent."""
+    def sent(*args):
+        raise AssertionError("something was sent")
+
+    monkeypatch.setattr(net, "_ask", sent)
+    assert failure(process, start(line, link), ctx) == ("details", ARTICLE_UNREADABLE)
+    assert repo_files(repo) == []
+
+
+def test_a_deleted_article_is_refused_until_again(ctx, line, repo):
+    path = _write_deleted(repo, [{"platform": "x", "video_id": SID, "title": "MU gone", "deleted_on": "2026-11-01"}])
+    ctx, articles = article_ctx(ctx)
+    outcome = process(start(line, ARTICLE_LINK, "ai"), ctx)
+    assert outcome == Outcome("deleted", None, "You deleted this on 2026-11-01: MU gone", "MU gone", "x",
+                              url=ARTICLE_LINK, topic="ai", deleted_on=date(2026, 11, 1), video_id=SID)
+    assert articles.asked == [] and repo_files(repo) == ["deleted.json"]
+    line.done(current(line).id)
+    line.add(ARTICLE_LINK, "", again=True)
+    assert process(line.next(), ctx).kind == "filed"
+    assert json.loads(path.read_text(encoding="utf-8")) == []
+
+
 def test_written_post_files_text_note(ctx, line, repo, no_video, steps, ytdlp_calls, engine_calls):
     ctx, embed = x_ctx(ctx)
     outcome = process(start(line, X_LINK, "Python, n8n"), ctx)

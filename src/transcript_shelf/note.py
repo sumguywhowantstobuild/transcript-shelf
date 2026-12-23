@@ -1,12 +1,14 @@
 """The transcript note: front matter, body, file name.
 
-Titles, creators and caption text come from strangers. Three rules keep them harmless:
+Titles, creators, caption text and articles come from strangers. Three rules keep them harmless:
 
 * Front matter text is one quoted YAML line (``yaml_text``) made only of characters YAML accepts; line
   breaks become spaces and control characters are removed, so a value can never spill onto another line.
 * Body text is escaped for literal display (``escape_body``): every character Markdown or Obsidian gives a
   meaning is backslash-escaped, ``& < >`` become entities, and the text is one line, so a pasted caption
   cannot become an image, link, HTML, wikilink, heading, list, table, callout, embed, math or hidden comment.
+  The one exception is an article's code, written as it is inside a fence (``_code_blocks``): the fence alone keeps it
+  harmless, so it has no language name, is longer than any run of backticks in the code, and never holds ``<%``.
 * The only live links are the tool's own: the source link and the YouTube times. Their addresses go through
   ``safe_url`` (or are built from the video id by ``youtube_time_link``).
 """
@@ -22,6 +24,7 @@ from transcript_shelf.names import safe_id
 from transcript_shelf.paragraphs import Paragraph, format_time, youtube_time_link
 
 if TYPE_CHECKING:
+    from transcript_shelf.xarticle import Article, Piece
     from transcript_shelf.xpost import XPost
 
 _HEADING_MAX = 120
@@ -37,6 +40,11 @@ _UNWANTED = re.compile("[^\x20-\x7e\xa0-퟿-�\U00010000-\U0010ffff]")
 _BODY_ESCAPES = {ord(char): "\\" + char for char in "\\`*_[]()#!|~=$%^"}
 _BODY_ESCAPES.update({ord("&"): "&amp;", ord("<"): "&lt;", ord(">"): "&gt;"})
 _LEADING_NUMBER = re.compile(r"\d+(?=\.)")
+# Every character some program takes for the end of a line (tabs are not one).
+_LINE_ENDS = re.compile("\r\n|[\n\x0b\x0c\r\x85\u2028\u2029]")
+_MARKS = {"heading": "## ", "subheading": "### ", "bullet": "- ", "quote": "> "}
+MISSING_PART = ("A part of this article couldn't be read, so it is missing here. "
+                "The article's own page has it.")
 
 # Percent-encoded: the characters that can close or open a Markdown link, plus everything that is not printable
 # ASCII (whitespace, control characters, non-ASCII). A "%" is left alone so an encoded address is not changed.
@@ -50,9 +58,19 @@ def clean_line(text: str) -> str:
     return " ".join(text.split())
 
 
+def clean_code(text: str) -> str:
+    """Code as it is typed: uniform line ends, a tab as four spaces, the characters ``clean_line`` removes gone, and no
+    blank line at either end."""
+    lines = [_UNWANTED.sub("", line.replace("\t", "    ")) for line in _LINE_ENDS.split(text)]
+    kept = [number for number, line in enumerate(lines) if line.strip()]
+    return "\n".join(lines[kept[0] : kept[-1] + 1]) if kept else ""
+
+
 def yaml_text(value: str) -> str:
-    """A quoted, single-line YAML string that reads back as the cleaned text."""
-    return '"' + clean_line(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    """A quoted, single-line YAML string that reads back as the cleaned text. ``<%``, which starts a command of the
+    Obsidian plugin Templater (it reads a new note's front matter too), is written ``\\x3c%``."""
+    quoted = clean_line(value).replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + quoted.replace("<%", "\\x3c%") + '"'
 
 
 def escape_body(text: str) -> str:
@@ -124,6 +142,59 @@ def render_post_note(post: "XPost", status_id: str, tags: list[str], today: date
         blocks.append(f"Posted: {posted}")
     blocks.extend(_text_blocks(post.text))
     return _document(front, blocks)
+
+
+def render_article_note(article: "Article", post_id: str, tags: list[str], today: date, pasted_url: str) -> str:
+    """The note of an X Article: the front matter, title, source and date of a post's note, then the article's pieces.
+    Each marker is the tool's own and every word outside code is escaped. An article with a part that could not be read says
+    so last."""
+    title = clean_line(article.title) or "(untitled)"
+    creator = clean_line(article.author) or "(unknown)"
+    video_id = clean_line(post_id) or "(unknown)"
+    url = safe_url(clean_page_url(pasted_url, "x"))
+
+    front = _front_matter("x", url, title, creator, video_id, 0, tags, today)
+    blocks = [f"# {escape_body(_heading(title))}", f"Source: <{url}>"]
+    posted = escape_body(article.posted)
+    if posted:
+        blocks.append(f"Posted: {posted}")
+    blocks.extend(_article_blocks(article.pieces))
+    if article.incomplete:
+        blocks.append(escape_body(MISSING_PART))
+    return _document(front, blocks)
+
+
+def _article_blocks(pieces: "tuple[Piece, ...]") -> list[str]:
+    """The items of one list are on following lines; a numbered list starts at 1 again after anything else."""
+    blocks: list[list[str]] = []  # each block's lines, joined once at the end: a list can have tens of thousands
+    last, number = "", 0
+    for piece in pieces:
+        if piece.kind == "code":
+            blocks.extend([block] for block in _code_blocks(piece.text))
+        else:
+            if piece.kind == "number":
+                number = number + 1 if last == "number" else 1
+                mark = f"{number}. "
+            else:
+                mark = _MARKS.get(piece.kind, "")
+            line = mark + escape_body(piece.text)
+            if piece.kind == last and last in ("bullet", "number"):
+                blocks[-1].append(line)
+            else:
+                blocks.append([line])
+        last = piece.kind
+    return ["\n".join(lines) for lines in blocks]
+
+
+def _code_blocks(code: str) -> list[str]:
+    """Code in a fence of backticks with no language name (a named block can be run by an Obsidian plugin), longer than
+    any run of backticks inside it. Code holding ``<%`` is written as escaped lines: Templater runs its commands in code
+    blocks too."""
+    if "<%" in code:
+        return _text_blocks(code)
+    longest = max(map(len, re.findall("`+", code)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [f"{fence}\n{code}\n{fence}"]
 
 
 def _heading(title: str) -> str:

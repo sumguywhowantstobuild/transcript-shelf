@@ -27,7 +27,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QTextBlockFormat, QTextCharFormat, QTextOption
+from PySide6.QtGui import (
+    QColor, QFont, QFontMetricsF, QGuiApplication, QTextBlockFormat, QTextCharFormat, QTextOption,
+)
 from PySide6.QtWidgets import (
     QBoxLayout, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
@@ -37,7 +39,7 @@ from transcript_shelf import progress, savefile, theme, ui
 from transcript_shelf.background import Ticket
 from transcript_shelf.captions_store import CAPTIONS_DIR
 from transcript_shelf.commit import NOT_DELETED_CHANGED, DeleteFacts, DeleteResult
-from transcript_shelf.notetext import MAX_BYTES, NoteText, export_text, note_text
+from transcript_shelf.notetext import MAX_BYTES, Block, NoteText, export_text, note_text, same_list
 from transcript_shelf.paragraphs import format_time
 from transcript_shelf.repo import note_path
 from transcript_shelf.window import (
@@ -267,33 +269,68 @@ class _TextView(QTextEdit):
         elif self.lineWrapMode() != QTextEdit.LineWrapMode.WidgetWidth:
             self.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
 
-    def show_blocks(self, note: NoteText, accent: str) -> None:
-        """The blocks as paragraphs, the time of a timed one first in the accent colour. Characters are inserted as they
-        are (``insertText``), one run at a time: nothing here is read as markup."""
+    def show_blocks(self, note: NoteText, accent: str, muted: str) -> None:
+        """The blocks as paragraphs, the time of a timed one first in the accent colour, an X Article's headings, lists,
+        quotes and code each in their look. Characters are inserted as they are (``insertText``), one run at a time: nothing
+        here is read as markup."""
         self.clear()
         time_format = QTextCharFormat()
         time_format.setFont(theme.mono(12))
         time_format.setForeground(QColor(accent))
         body_format = QTextCharFormat()
         body_format.setFont(theme.sans(14))
-        paragraph = QTextBlockFormat()
-        paragraph.setLineHeight(23, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
-        gap = QTextBlockFormat()  # the blank line between two paragraphs, as in the copied text, 14 px high as drawn
-        gap.setLineHeight(14, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+        quiet_format = QTextCharFormat(body_format)
+        quiet_format.setForeground(QColor(muted))
+        formats = {"quote": quiet_format}
+        for kind, font in (("heading", theme.sans(17, QFont.Weight.DemiBold)), ("subheading", theme.sans(14, QFont.Weight.DemiBold)),
+                           ("code", theme.mono(13))):
+            formats[kind] = QTextCharFormat()
+            formats[kind].setFont(font)
+        gap = _line_height(14)  # the blank line between two paragraphs, as in the copied text, 14 px high as drawn
+        places = self._mark_places(note.blocks)
         cursor = self.textCursor()
         cursor.beginEditBlock()
         for index, block in enumerate(note.blocks):
+            paragraph = _line_height(26 if block.kind == "heading" else 21 if block.kind == "code" else 23)
+            if block.mark:
+                # The words stand in one column, wrapped lines too, and the mark hangs to the left of it.
+                margin, width = places[index]
+                paragraph.setLeftMargin(margin)
+                paragraph.setTextIndent(-width)
             if index:
-                cursor.insertBlock(gap, body_format)
+                if not same_list(note.blocks[index - 1], block):
+                    cursor.insertBlock(gap, body_format)
                 cursor.insertBlock(paragraph, body_format)
             else:
                 cursor.setBlockFormat(paragraph)
+            look = formats.get(block.kind, body_format)
             if block.time:
                 cursor.insertText(block.time, time_format)
                 cursor.insertText(" ", body_format)
-            cursor.insertText(block.text, body_format)
+            elif block.mark:
+                cursor.insertText(f"{block.mark} ", look)
+            cursor.insertText(block.text, look)
         cursor.endEditBlock()
         self.moveCursor(self.textCursor().MoveOperation.Start)
+
+    @staticmethod
+    def _mark_places(blocks: tuple[Block, ...]) -> list[tuple[float, float]]:
+        """For each block: where the words of its list start (past the list's widest mark), and its own mark's width."""
+        metrics = QFontMetricsF(theme.sans(14))
+        widths = [metrics.horizontalAdvance(f"{block.mark} ") if block.mark else 0.0 for block in blocks]
+        places: list[tuple[float, float]] = []
+        for end in range(1, len(blocks) + 1):
+            if end == len(blocks) or not same_list(blocks[end - 1], blocks[end]):
+                run = widths[len(places):end]
+                widest = max(run)
+                places += [(widest, width) for width in run]
+        return places
+
+
+def _line_height(pixels: int) -> QTextBlockFormat:
+    paragraph = QTextBlockFormat()
+    paragraph.setLineHeight(pixels, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
+    return paragraph
 
 
 class _Value(QTextEdit):
@@ -636,7 +673,8 @@ class ReadScreen(QWidget):
             return
         self._show_box(False)
         self._left.setCurrentIndex(0)
-        self.textView.show_blocks(note, theme.tokens()["accentText"])
+        colours = theme.tokens()
+        self.textView.show_blocks(note, colours["accentText"], colours["muted"])
         self._values["Platform"].set_text("X, written post" if note.platform == "x" and not note.timed
                                           else progress.site_name(note.platform))
         self._values["Length"].set_text(

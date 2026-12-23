@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from transcript_shelf.download import VideoInfo
-from transcript_shelf.note import note_rel, render_note
+from transcript_shelf.note import note_rel, render_note, yaml_text
 from transcript_shelf.paragraphs import Paragraph
 from transcript_shelf.proc import Result
 from transcript_shelf import repo as repo_module
@@ -930,4 +930,14 @@ def test_find_existing_skips_links_and_junctions(tmp_path, monkeypatch):
                       if Path(p).name == odd.name else real_real(p, *a, **k))
         assert find_existing(tmp_path / "odd-root", "youtube", "odd1") is None
     assert find_existing(plain, "youtube", "zzz1") == good  # an ordinary note is still found
+
+
+def test_front_matter_value_undoes_the_writers_escapes_in_one_pass(tmp_path):
+    """The one reader with no YAML loader: ``\\"``, ``\\\\`` and ``\\x3c`` (the writer's ``<`` in a Templater tag), so a
+    value that really holds the characters ``\\x3c%`` reads back as it was."""
+    path = tmp_path / "note.md"
+    for value in ('<% MU "a" %>', "\\x3c% as characters", "\\\\x3c%", 'MU \\ "<%', "a\\nb"):
+        path.write_text(f"---\ntitle: {yaml_text(value)}\n---\n", encoding="utf-8", newline="\n")
+        assert repo_module._front_matter_value(path, "title") == value
+        assert "<%" not in path.read_text(encoding="utf-8")
 

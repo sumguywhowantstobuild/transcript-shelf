@@ -12,14 +12,16 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QBoxLayout, QFrame, QLabel, QPushButton, QScrollArea, QTextBrowser, QTextEdit
 
 from transcript_shelf import savefile, theme
 from transcript_shelf.download import VideoInfo
-from transcript_shelf.note import render_note, render_post_note
+from transcript_shelf.note import render_article_note, render_note, render_post_note
 from transcript_shelf.notetext import body_text, export_text, note_text
 from transcript_shelf.paragraphs import Paragraph
 from transcript_shelf.read_screen import NOT_SHOWN, ReadScreen, subtitles_state
+from transcript_shelf.xarticle import Article, Piece
 from transcript_shelf.xpost import XPost
 
 TODAY = date(2026, 11, 20)
@@ -240,6 +242,63 @@ def test_the_time_leads_each_paragraph_in_the_accent_colour(make, qapp):
         times = [fragment.text() for block in _blocks(document) for fragment in _fragments(block)
                  if fragment.charFormat().foreground().color().name() == accent]
         assert [t.strip() for t in times] == ["[0:00]", "[0:21]", "[0:40]"], mode
+
+
+ARTICLE = [("text", "MU intro"), ("heading", "MU part"), ("subheading", "MU small part"), ("bullet", "MU a dot " + "MU words that go on " * 12),
+           *(("number", f"MU step {n} " + "MU words that go on " * 12) for n in range(1, 11)), ("quote", "MU said " + "MU words that go on " * 12),
+           ("code", "x = 1\n\n    y = '<b>2</b>'"), ("text", "MU end")]
+
+
+def article_note() -> str:
+    pieces = tuple(Piece(kind, text.strip()) for kind, text in ARTICLE)
+    return render_article_note(Article("MU title", "MU author", "", pieces, False), "1234567890123", [], TODAY,
+                               "https://x.com/someone/status/1234567890123")
+
+
+@pytest.mark.parametrize("mode", ["dark", "light"])
+def test_the_panel_draws_each_kind_and_its_text_is_the_copied_text(make, repo, outside, qapp, mode):
+    theme.apply(qapp, mode)
+    screen = make(rel=put(repo, article_note(), "x", "2026-11-20-mu-title-1234567890123.md"))
+    view = child(screen, QTextEdit, "readText")
+    body = body_text(note_text(screen_path(screen)))
+    assert view.toPlainText() == body
+    view.selectAll()
+    assert view.textCursor().selectedText().replace("\u2029", "\n") == body
+    assert "<b>2</b>" in body and "&lt;b&gt;2&lt;/b&gt;" in view.document().toHtml()  # characters, never markup
+
+    drawn = {block.text(): block for block in _blocks(view.document()) if block.text()}
+
+    def words(start):
+        block = next(block for text, block in drawn.items() if text.startswith(start))
+        return block, [fragment.charFormat() for fragment in _fragments(block)]
+
+    size = theme.sans(14).pixelSize()
+    for start, bigger in (("MU part", True), ("MU small part", False)):
+        _, (look,) = words(start)
+        assert look.font().weight() == QFont.Weight.DemiBold and (look.font().pixelSize() > size) == bigger, start
+    _, (look,) = words("MU intro")
+    assert look.font().weight() == QFont.Weight.Normal and look.font().pixelSize() == size
+
+    muted = theme.TOKENS[mode]["muted"].lower()
+    _, looks = words("> MU said")
+    assert {look.foreground().color().name() for look in looks} == {muted}
+    for line in ("x = 1", "    y = '<b>2</b>'"):
+        _, (look,) = words(line)
+        assert look.font().families() == theme.mono(13).families(), line
+
+    # a list's or quote's words stand in one column: the wrapped lines under the first one, and item 10's under item 9's
+    lefts = set()
+    for start in ("• MU a dot", "> MU said", "9. MU step 9", "10. MU step 10"):
+        block, _ = words(start)
+        layout = block.layout()
+        first = layout.lineAt(0)
+        at = first.cursorToX(start.index("MU"))
+        at = at[0] if isinstance(at, tuple) else at
+        assert layout.lineCount() > 1, start
+        assert layout.lineAt(1).x() == pytest.approx(at, abs=1.0), start
+        if start[0].isdigit():
+            lefts.add((block.blockFormat().leftMargin(), round(layout.position().x() + layout.lineAt(1).x())))
+    assert len(lefts) == 1
 
 
 # ---- a note that cannot be shown --------------------------------------------------------------------------------------

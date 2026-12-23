@@ -19,10 +19,13 @@ filing a note takes its video off the list, and the changed list goes on the out
 each batch the worker also looks for notes a person deleted or changed by hand and tells the window; it never stages,
 commits or restores them.
 
+An X link that leads to an X Article is filed as the article's text: an article's own address straight away, a post once
+yt-dlp says its link leads to one (``_file_article``).
+
 A video or a dropped file also keeps captions for its filing right after the note is written (``captions_store``, named by
 the link row's id): the helper's short lines (``subtitles.srt``) when the store's check accepts them, which records
 ``short``, else the engine's own long ``captions.srt``, which records ``kept`` or ``failed``. A copy that fails never fails
-the link. A written X post and a duplicate have none.
+the link. A written X post, an X Article and a duplicate have none.
 
 In folder mode (``settings.keep_as``) none of the git parts exist: no outbox row is made, nothing is committed or pushed,
 there is no privacy check, no hand-change scan and no deleted-list lookup, and a deleted note's link simply files again.
@@ -43,7 +46,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 
-from transcript_shelf import background, net
+from transcript_shelf import background, net, xarticle
 from transcript_shelf.captions import CAPTIONS_NAME, Cue, EngineUnusable, parse_srt, transcribe
 from transcript_shelf.captions_store import keep_captions
 from transcript_shelf.checker import check_note
@@ -54,7 +57,8 @@ from transcript_shelf.commit import (
 from transcript_shelf.deleted import FILE as DELETED_LIST
 from transcript_shelf.deleted import ListNotUpdated, find_deleted, read_deleted, take_off
 from transcript_shelf.download import (
-    NoVideo, StepFailed, VideoInfo, check_length, fetch_info, post_pages, probe_duration, update_ytdlp,
+    ARTICLE_UNREADABLE, LinksToArticle, NoVideo, StepFailed, VideoInfo, check_length, fetch_info, post_pages,
+    probe_duration, update_ytdlp,
 )
 from transcript_shelf.download import download as download_audio
 from transcript_shelf.gate import WorkerGate
@@ -62,7 +66,7 @@ from transcript_shelf.line import ENGINE_FAILURE, FiledNote, Item, Line, folder_
 from transcript_shelf.engine_helper import FORMAT_WHITELIST
 from transcript_shelf.linkline import NETWORK_REFUSED, is_network_path, tags_from_text, valid_file_path
 from transcript_shelf.links import clean_page_url, platform_for_host
-from transcript_shelf.note import note_rel, render_note, render_post_note
+from transcript_shelf.note import note_rel, render_article_note, render_note, render_post_note
 from transcript_shelf.notetext import MAX_BYTES
 from transcript_shelf.paragraphs import group
 from transcript_shelf.proc import Result, run
@@ -104,7 +108,8 @@ class Context:
     on_progress: Callable[[float, float], None] = _ignore  # how far through the audio the engine is, and its length
     on_info: Callable[[str, str], None] = _ignore  # (title, platform) right after the details, before the duplicate check
     on_failed: Callable[[str, str, str], None] = _ignore  # (url, step, message), right after the line records it
-    get_json: Callable[[str], object] = net.get_json  # the one outside web call (X's embed); replaced in tests
+    get_json: Callable[[str], object] = net.get_json  # X's embed service, for a post's words; replaced in tests
+    x_article: Callable[[str], object] = net.x_article  # X itself, for an X Article; replaced in tests
     # Set by the window when the app is going down (Quit now, or quitting while idle): from then on no link is taken
     # and what a link in hand ends with (its programs end with the process) is neither failed nor finished.
     quitting: threading.Event | None = None
@@ -130,7 +135,8 @@ class Outcome:
     file_path: str | None = None  # "deleted" only, for a dropped file: the file File it anyway adds again
     video_id: str = ""  # "deleted" only: the video's id, for the reply's Bring back my note (found in the history by it)
     # "filed" only, for a video or a dropped file: the link row's id (its caption file is ``captions\<id>.srt``) and what
-    # became of the copy: "short" (the helper's short lines), "kept" (the long captions) or "failed". A written X post and a duplicate keep the defaults: no id, "none".
+    # became of the copy: "short" (the helper's short lines), "kept" (the long captions) or "failed". A written X post, an
+    # X Article and a duplicate keep the defaults: no id, "none".
     filing_id: int | None = None
     captions: str = "none"
 
@@ -179,6 +185,11 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
     problem = repo_problem(settings)
     if problem:
         raise StepFailed("download", problem)
+    if xarticle.is_entity_link(item.url):
+        raise StepFailed("details", ARTICLE_LINK_UNREADABLE)
+    number = xarticle.post_id(item.url)
+    if number is not None:  # the article's address holds the post's number: there is nothing to ask yt-dlp
+        return _file_article(item, ctx, step, number)
     try:
         info = fetch_info(tools, item.url)
     except NoVideo:
@@ -186,6 +197,11 @@ def _file(item: Item, ctx: Context, reached: dict[str, str]) -> Outcome:
         if sid is None:  # only an X status link can still be saved, as text
             raise
         return _file_post(item, ctx, step, sid)
+    except LinksToArticle:
+        sid = status_id(item.url)
+        if sid is None:  # only an X post's own article is asked for
+            raise
+        return _file_article(item, ctx, step, sid)
     ctx.on_info(info.title, info.platform)
     ctx.line.set_info(item.id, info.title, info.platform)
     refused = _refused_as_deleted(item, ctx, info.platform, info.video_id, info.title)
@@ -542,9 +558,42 @@ def _file_post(item: Item, ctx: Context, step: Callable[..., None], sid: str) ->
     return Outcome("filed", repo / rel, f"Filed {rel}", title, "x", tuple(tags))
 
 
+ARTICLE_LINK_UNREADABLE = ("This link leads to an X Article, but the app can't read this kind of link. Share the post "
+                           "the article came with instead.")
+
+
+def _file_article(item: Item, ctx: Context, step: Callable[..., None], sid: str) -> Outcome:
+    """An X Article, by the number of the post it came with: ``_file_post``'s way, with the article as the note. An
+    article X does not give, and a number no post can have, fail at ``details``."""
+    repo = ctx.settings.transcripts
+    ctx.on_info("X Article", "x")
+    refused = _refused_as_deleted(item, ctx, "x", sid, "X Article")
+    if refused is not None:
+        return refused
+    existing = find_existing(repo, "x", sid)
+    if existing is not None:
+        _take_off_the_list(ctx, "x", sid, "X Article")
+        return Outcome("duplicate", existing, f"Already filed as {existing.relative_to(repo).as_posix()}",
+                       "X Article", "x")
+    step("details")
+    try:
+        article = xarticle.read_article(ctx.x_article(sid), sid)
+    except (net.NetError, xarticle.XArticleError, ValueError):
+        raise StepFailed("details", ARTICLE_UNREADABLE) from None
+    title = article.title
+    ctx.on_info(title, "x")
+    today = ctx.today()
+    tags = tags_from_text(item.topic)
+    rel = note_rel(VideoInfo("x", sid, title, article.author, 0, item.url, False), today)
+    text = render_article_note(article, sid, tags, today, item.url)
+    _check_and_write(ctx, step, rel, text)
+    _take_off_the_list(ctx, "x", sid, title)
+    return Outcome("filed", repo / rel, f"Filed {rel}", title, "x", tuple(tags))
+
+
 def _check_and_write(ctx: Context, step: Callable[..., None], rel: str, text: str) -> None:
-    """The check and write steps, the same for a video's note and a written post's: the note is checked as it will be
-    filed, written only inside the folder and never over a file, and (in a library) put on the outbox in the same step."""
+    """The check and write steps, the same for every kind of note: the note is checked as it will be filed, written only
+    inside the folder and never over a file, and (in a library) put on the outbox in the same step."""
     repo = ctx.settings.transcripts
     folder_mode = _in_folder_mode(ctx)
     step("check")

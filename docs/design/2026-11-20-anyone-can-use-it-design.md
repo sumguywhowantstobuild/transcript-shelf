@@ -156,6 +156,10 @@ writer's blocks:
 - an X video's lead blocks;
 - timed paragraphs, both `[m:ss]` and YouTube's linked `[\[m:ss\]](url)` (the writer's exact form in
   `_paragraph_line`), shown as `[m:ss]`.
+- an X Article's headings (`##`, `###`), list lines (`- `, `1. `), quotes (`> `) and code between two fences (blank
+  lines inside it included), each given as its words with its kind. A list item is shown and copied behind `•` or its
+  number, a quote behind `>`; the items of one list are on following lines. In the panel a heading is in the semibold
+  weight, code in the mono face and a quote muted, and every word is still inserted as plain text (added 2026-12-23).
 
 Only the escapes `escape_body` adds are undone, once, so literal backslashes and entity-looking speech come out as
 spoken. A block the writer would not produce (a hand edit that still passes the checker) is shown as its raw line. A

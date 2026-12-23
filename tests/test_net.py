@@ -761,6 +761,180 @@ def test_github_answer_too_big_is_refused(api):
         api("GET", "/hugejson")
 
 
+# ---- X Articles ------------------------------------------------------------------------------------------------
+# As for the keyed call: the real function and its real opener, with only the transport beneath them faked.
+
+X_ACTIVATE = "https://api.x.com/1.1/guest/activate.json"
+X_READ = ("https://api.x.com/graphql/cdlQRFp3jA0rkHZOQqZM7Q/ArticleByTweetId"
+          "?variables=%7B%22restId%22%3A%221234567890123%22%7D")
+X_PASS = "1928374655647382910"
+
+
+class _XHandler(BaseHTTPRequestHandler):
+    """Answers what the test put in ``server.answers``, by method: the status, the body and more headers."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def _answer(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        sent = self.rfile.read(length)
+        self.server.requests.append((self.command, self.path, {k.lower(): v for k, v in self.headers.items()}, sent))
+        status, body, headers = self.server.answers[self.command]
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Connection", "close")
+        if body == "cut":  # a chunked answer that ends before its last chunk
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"5\r\nSERVE\r\n")
+            self.close_connection = True
+        else:
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    do_GET = do_POST = _answer
+
+
+@pytest.fixture
+def x_api(monkeypatch):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _XHandler)
+    server.daemon_threads = True
+    server.requests = []
+    server.opened = []
+    server.answers = {"POST": (200, json.dumps({"guest_token": X_PASS}).encode(), []),
+                      "GET": (200, json.dumps({"data": {"MU": 1}}).encode(), [])}
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+
+    def https_open(self, req):
+        server.opened.append(req.full_url)
+        return self.do_open(lambda host, **kw: http.client.HTTPConnection("127.0.0.1", port, timeout=kw.get("timeout")),
+                            req)
+
+    monkeypatch.setattr(net.urllib.request.HTTPSHandler, "https_open", https_open)
+    monkeypatch.setattr(net.urllib.request, "getproxies", lambda: {})
+    yield server
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
+
+
+def test_x_article_asks_for_a_pass_then_the_article(x_api):
+    assert net.x_article("1234567890123") == {"data": {"MU": 1}}
+    assert x_api.opened == [X_ACTIVATE, X_READ]
+    (first, _, asked, body), (second, _, then, nothing) = x_api.requests
+    assert (first, body, second, nothing) == ("POST", b"", "GET", b"")
+    key = f"Bearer {net._X_WEB_KEY}"
+    assert asked["authorization"] == key and then["authorization"] == key
+    assert asked["user-agent"] == net.USER_AGENT == then["user-agent"]
+    assert "x-guest-token" not in asked and then["x-guest-token"] == X_PASS
+    assert not {"cookie", "referer"} & (set(asked) | set(then))
+    assert len(net._X_WEB_KEY) > 80 and "%" not in net._X_WEB_KEY  # written decoded
+
+
+def test_x_article_takes_neither_an_address_nor_a_key_nor_a_tls_policy():
+    import inspect
+
+    assert list(inspect.signature(net.x_article).parameters) == ["post_id"]
+
+
+@pytest.mark.parametrize("method, asked", [("POST", 1), ("GET", 2)])
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_x_article_never_follows_a_redirect(x_api, method, asked, status):
+    x_api.answers[method] = (status, b"", [("Location", "https://evil.example/SERVER-TEXT")])
+    with pytest.raises(net.NetError) as error:
+        net.x_article("1234567890123")
+    assert len(x_api.requests) == asked and len(x_api.opened) == asked
+    assert not [url for url in x_api.opened if not url.startswith("https://api.x.com/")]
+    assert error.value.status == status and "evil" not in str(error.value)
+
+
+@pytest.mark.parametrize("post_id", ["", "1" * 21, "12a", "-1", "1.0", " 12", "12\n", "１２", "١٢", "1&x=2",
+                                     None, 12, b"12"])
+def test_x_article_refuses_a_number_of_another_shape(x_api, post_id):
+    with pytest.raises(ValueError):
+        net.x_article(post_id)
+    assert x_api.requests == [] and x_api.opened == []
+
+
+@pytest.mark.parametrize("answer", [
+    {}, {"guest_token": ""}, {"guest_token": "12a"}, {"guest_token": "1" * 31}, {"guest_token": "12\r\nX-Evil: 1"},
+    {"guest_token": "１２"}, {"guest_token": 12}, {"guest_token": None}, ["12"], "12",
+])
+def test_x_article_refuses_a_pass_that_is_not_digits(x_api, answer):
+    x_api.answers["POST"] = (200, json.dumps(answer).encode(), [])
+    with pytest.raises(net.NetError):
+        net.x_article("1234567890123")
+    assert len(x_api.requests) == 1  # no second call
+
+
+@pytest.mark.parametrize("method", ["POST", "GET"])
+@pytest.mark.parametrize("status, body", [
+    (401, b'{"errors":[{"message":"SERVER-TEXT"}]}'),
+    (429, b"SERVER-TEXT"),
+    (500, b"SERVER-TEXT"),
+    (204, b""),
+    (200, b"SERVER-TEXT is not JSON"),
+    (200, b"[" * 100_000 + b"]" * 100_000),
+    (200, b'{"SERVER-TEXT": "' + b"a" * (4 * MIB) + b'"}'),
+    (200, "cut"),
+    (200, b"\xff\xfeSERVER-TEXT"),
+])
+def test_x_article_errors_hold_no_key_no_pass_and_no_server_text(x_api, method, status, body):
+    x_api.answers[method] = (status, body, [])
+    with pytest.raises(net.NetError) as error:
+        net.x_article("1234567890123")
+    text = str(error.value) + repr(error.value) + "".join(traceback.format_exception(error.value))
+    assert net._X_WEB_KEY not in text and X_PASS not in text and "SERVER-TEXT" not in text
+    assert len(x_api.requests) == (1 if method == "POST" else 2)
+
+
+def test_x_article_reads_more_than_the_other_calls_and_still_has_a_limit(x_api):
+    big = "a" * (3 * MIB)
+    x_api.answers["GET"] = (200, json.dumps(big).encode(), [])
+    assert net.x_article("1234567890123") == big
+    fits = "a" * (4 * MIB - 2)  # with its two quotes, exactly the limit
+    x_api.answers["GET"] = (200, json.dumps(fits).encode(), [])
+    assert net.x_article("1234567890123") == fits
+    x_api.answers["GET"] = (200, json.dumps(fits + "a").encode(), [])
+    with pytest.raises(net.NetError):
+        net.x_article("1234567890123")
+
+
+def test_x_article_uses_the_standard_checking_context(monkeypatch):
+    seen = []
+    real = net._tls_context
+
+    def nowhere(self, req):
+        raise net.urllib.error.URLError("no network in tests")
+
+    monkeypatch.setattr(net, "_tls_context", lambda: seen.append(real()) or seen[-1])
+    monkeypatch.setattr(net.urllib.request.HTTPSHandler, "https_open", nowhere)
+    monkeypatch.setattr(net.urllib.request, "getproxies", lambda: {})
+    with pytest.raises(net.NetError) as error:
+        net.x_article("1234567890123")
+    assert error.value.status is None
+    assert seen and seen[0].verify_mode == ssl.CERT_REQUIRED and seen[0].check_hostname is True
+    assert seen[0].keylog_filename is None
+
+
+def test_x_article_gives_both_calls_the_time_limit(x_api, monkeypatch):
+    monkeypatch.setattr(net, "TIMEOUT_SECONDS", 0.5)
+    seen = []
+    real = net.urllib.request.OpenerDirector.open
+    monkeypatch.setattr(net.urllib.request.OpenerDirector, "open",
+                        lambda self, request, data=None, timeout=None: seen.append(timeout)
+                        or real(self, request, data, timeout))
+    net.x_article("1234567890123")
+    assert seen == [0.5, 0.5]
+
+
 # ---- the version check -----------------------------------------------------------------------------------------
 
 def _release(tag):
@@ -806,7 +980,7 @@ def test_version_check_other_answers_are_errors_with_fixed_words():
 def test_the_version_is_one_number_in_one_place():
     from transcript_shelf import _version
 
-    assert re.fullmatch(r"\d+\.\d+\.\d+", _version.__version__) and _version.__version__ == "0.3.2"
+    assert re.fullmatch(r"\d+\.\d+\.\d+", _version.__version__) and _version.__version__ == "0.3.3"
     text = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
     assert 'dynamic = ["version"]' in text and "transcript_shelf._version.__version__" in text
     assert not re.search(r'^version\s*=\s*"', text, re.MULTILINE)  # no second, typed-in number

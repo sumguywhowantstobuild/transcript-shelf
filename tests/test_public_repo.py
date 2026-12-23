@@ -1210,23 +1210,25 @@ def test_the_security_policy_states_what_the_code_does():
     assert "stay on" in flat and "optional GitHub backup" in flat and "own private repository" in flat
 
 
-def fetch_post_users(sources: dict[str, str]) -> set[tuple[str, str]]:
-    """Every place that names ``fetch_post`` (the one call of X's embed service), as (module, the function it stands in, or
-    "" outside any), read with ``ast`` so a comment or an import line is not one. Fails on finding none."""
+def users_of(name: str, sources: dict[str, str]) -> set[tuple[str, str]]:
+    """Every place that names ``name``, as (module, the function or class it stands in, or "" outside any), read with
+    ``ast`` so a comment or a plain import line is not one. An import under another name is one, since it can then be
+    called without ``name`` appearing. Fails on finding none."""
     found: set[tuple[str, str]] = set()
 
     def visit(module: str, node: ast.AST, inside: str) -> None:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             inside = node.name
-        if (isinstance(node, ast.Name) and node.id == "fetch_post") or (
-                isinstance(node, ast.Attribute) and node.attr == "fetch_post"):
+        if (isinstance(node, ast.Name) and node.id == name) or (
+                isinstance(node, ast.Attribute) and node.attr == name) or (
+                isinstance(node, ast.alias) and node.name.rpartition(".")[2] == name and node.asname not in (None, name)):
             found.add((module, inside))
         for child in ast.iter_child_nodes(node):
             visit(module, child, inside)
 
     for module, text in sources.items():
         visit(module, ast.parse(text), "")
-    assert found, "nothing names fetch_post"
+    assert found, f"nothing names {name}"
     return found
 
 
@@ -1240,10 +1242,35 @@ def test_security_says_when_x_is_asked_for_a_posts_words():
     assert "no video" not in items[0]
     sources = {path.name: path.read_text(encoding="utf-8") for path in (ROOT / "src" / "transcript_shelf").glob("*.py")}
     callers = {("worker.py", "_file_post"), ("worker.py", "_words_of_post")}
-    assert fetch_post_users(sources) == callers
-    # The scan can fail: a new caller is found, by name or through the module, and so is a tree that holds none.
+    assert users_of("fetch_post", sources) == callers
+    assert users_of("oembed_url", sources) == {("xpost.py", "fetch_post")}  # the address is built for that call only
+    # The scan can fail: a new caller is found, by name, through the module or under another name, and so is a tree that
+    # holds none.
     for call in ("fetch_post(url)", "xpost.fetch_post(url)"):
         added = sources | {"mu_new.py": f"def mu_other(url):\n    return {call}\n"}
-        assert fetch_post_users(added) - callers == {("mu_new.py", "mu_other")}
+        assert users_of("fetch_post", added) - callers == {("mu_new.py", "mu_other")}
+    renamed = sources | {"mu_new.py": "from transcript_shelf.xpost import fetch_post as mu_get\nmu_get('')\n"}
+    assert users_of("fetch_post", renamed) - callers == {("mu_new.py", "")}
     with pytest.raises(AssertionError, match="nothing names fetch_post"):
-        fetch_post_users({"mu_new.py": "# fetch_post\n"})
+        users_of("fetch_post", {"mu_new.py": "# fetch_post\n"})
+
+
+def test_security_says_when_x_itself_is_asked():
+    """SECURITY.md says the app's own call goes to ``api.x.com`` only for a link that leads to an X Article, and that
+    yt-dlp asks the same address about any X link. The first holds while ``net.x_article`` is named only by the worker
+    (the context's default, and ``_file_article``): a new caller anywhere fails here."""
+    security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
+    items = [" ".join(item.split()) for item in re.split(r"\n(?=- |\n|#)", security) if "X itself" in item]
+    assert items == [
+        "- **X itself**, `api.x.com`: the app's own call goes there only for a link that leads to an X Article, to read "
+        "its text. It asks the way X's own page does for a visitor who isn't signed in: with the public key that page "
+        "sends for everyone, and a visitor pass it asks X for each time and doesn't keep. No account is used. yt-dlp "
+        "asks the same address about any X link."]
+    assert net._X_ORIGIN == "https://api.x.com"
+    sources = {path.name: path.read_text(encoding="utf-8") for path in (ROOT / "src" / "transcript_shelf").glob("*.py")}
+    callers = {("worker.py", "Context"), ("worker.py", "_file_article")}
+    assert users_of("x_article", sources) == callers
+    added = sources | {"mu_new.py": "def mu_other(number):\n    return net.x_article(number)\n"}
+    assert users_of("x_article", added) - callers == {("mu_new.py", "mu_other")}
+    # No other module names the host, so no other call of the app's own can go there.
+    assert {name for name, text in sources.items() if "api.x.com" in text} == {"net.py"}

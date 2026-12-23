@@ -162,6 +162,10 @@ What goes wrong:
    date, tags, review mark `new`. No download, no engine; it takes a second or two (a long post, a few more).
 4. **A post with a video** is transcribed as usual, and its words go above the transcript (my call: they are free to
    get and often say what the video is about).
+5. **An X Article** (added 2026-12-23): a post whose link leads to an article, or the article's own address with the
+   author's name in it. The note is filed under `x` with the article's whole text: title, author, date, headings, lists,
+   quotes, code and tables, and each picture's caption. Pictures, videos, quoted posts, dividers, bold, italic and the
+   addresses behind links are left out. X is asked the way its own page asks for a visitor who isn't signed in.
 
 What goes wrong:
 - **A deleted post, a protected account or a post X won't embed:** fails at step `details`: `This X post can't be read
@@ -174,6 +178,12 @@ What goes wrong:
 - **Threads:** only the shared post, not the whole thread (Ariel's pick, 2026-11-06: words and author).
 - **A written or photo-only post from Facebook or Instagram:** not covered (Ariel named X only). It fails at step
   `download`: `No video in this post; only X's written posts are saved as text.`
+- **An article X does not give** (or a post that only links to someone's article): fails at step `details`: `This link
+  leads to an X Article the app couldn't read. Open the link to read it on X.` No note is made, and `retry` tries again.
+  An article over 300,000 characters fails the same way; it is never cut.
+- **An address that starts with `x.com/i/article`** carries the article's own number, which X can't be asked by: `This
+  link leads to an X Article, but the app can't read this kind of link. Share the post the article came with instead.`
+- **A part of an article of a kind the app doesn't know:** the article is saved, and a last line says a part is missing.
 
 ## Batch 3: the gaps (tasks 17, 22, 23)
 
@@ -324,7 +334,8 @@ panel; P, a log.
 - Now, under the notices: the step, the site and title, the block bar, and "at 9:23 of 14:46" with the percentage; when
   idle, "Idle. New shares from your phone start on their own."
 - Three lists side by side: Waiting (number, title, site or tags, Remove), Needs you (number, title, site, reason,
-  Retry, Drop file…, Clear) and Filed today (title, site, how long ago, with "Open in Obsidian").
+  Retry, Drop file…, Open link, Clear; they wrap to a second line in a narrow column) and Filed today (title, site,
+  how long ago, with "Open in Obsidian").
 - Window made narrow: the add box and settings on the top row, then a counts line led by need you, the reply line,
   notices stacked, a short Now line, then the three lists as tabs with their counts.
 
@@ -371,6 +382,8 @@ Approved by Ariel 2026-11-10, drawn the same way.
   review mark, and the post's words. A post with a video puts its words above the transcript. A long one is saved
   whole (since 2026-12-23); if only X's preview could be read, a line after its words says they may be cut short. A
   post that can't be read makes no note and fails as written in task 9. On the board it runs as Get post, File.
+  An X Article (since 2026-12-23) runs the same way: the article's title, then author, link and date, and its whole
+  text with its headings, lists, quotes and code.
 - **From a command (10):** `transcriber add <link> [tags]` puts a link in the line and returns at once, open window or
   not; `--file <list>` adds one link per line. `transcriber run <links>` does the work and waits, for an automation that
   needs the result, and refuses while the window is open so two never work at once. Answers match the window's replies.
@@ -380,11 +393,12 @@ Approved by Ariel 2026-11-10, drawn the same way.
 - **Backlog (11):** no screen; a guide: ask each app for "Download your data" as JSON, Claude turns the saved and liked
   lists into one link per line, `add --file` queues them (already filed ones skipped), the rest shared by hand.
 - **Failures (12, 13, 17):** each Needs you row shows its step as a tag (`DOWNLOAD`, `TRANSCRIBE`, `DETAILS`), the reason,
-  and Retry, Clear and, for download failures, Drop file…; Retry all and Clear all sit in the list's header (closes
-  gap 2). A stuck run moves to Needs you and the next link starts; its Retry reuses the kept audio. "The stuck run could
-  not be stopped" is an error notice. Drop file… opens a picker and types the file and the original link into the add
-  bar; the failed row says the file is in the line and leaves once it is filed. A recording with no link goes under
-  other; a folder is refused.
+  and Retry, Clear, for download failures Drop file…, and for a row that has a link Open link, which opens it in the
+  browser (an `http://` one as `https://`) and leaves the row as it is, or says "That link could not be opened.";
+  Retry all and Clear all sit in the list's header (closes gap 2). A stuck run moves to Needs you and the next link
+  starts; its Retry reuses the kept audio. "The stuck run could not be stopped" is an error notice. Drop file…
+  opens a picker and types the file and the original link into the add bar; the failed row says the file is in the line
+  and leaves once it is filed. A recording with no link goes under other; a folder is refused.
 - **Already in (14):** already filed (with "Open note"), already waiting as number N, already under Needs you as number
   N (press its Retry).
 - **Backup (15) and phone inbox (16):** notices at the top of the board, as worded in tasks 15 and 16, each with its fix

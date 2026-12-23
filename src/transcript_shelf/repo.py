@@ -34,6 +34,7 @@ from transcript_shelf.settings import Settings
 MARKER = ".study-transcriber-repo"  # a fixed format label, not the product's name: every library made before the rename has it
 _GIT_SECONDS = 30
 _HEAD_BYTES = 8192  # the front matter is far smaller; only the top of a note is read to find its id
+_ESCAPE = re.compile(r'\\(["\\]|x3c)')  # the escapes of a quoted value that ``note.yaml_text`` writes
 # Said after "The transcripts folder at <path> cannot be written to" when Windows refused the write and its ransomware
 # protection is on: that protection blocks programs it does not know from Documents, Pictures, Music and Videos, and a
 # new Transcript Shelf is one (Task 19 live check, Defender event 1123). ``notices`` gives the steps to allow it.
@@ -209,7 +210,8 @@ def _front_matter_value(path: Path, name: str) -> str | None:
 
 def _unquote(value: str) -> str:
     if len(value) >= 2 and value[0] == value[-1] == '"':
-        return value[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        # One pass, so the escapes ``note.yaml_text`` writes never read into each other.
+        return _ESCAPE.sub(lambda found: "<" if found[1] == "x3c" else found[1], value[1:-1])
     if len(value) >= 2 and value[0] == value[-1] == "'":
         return value[1:-1].replace("''", "'")
     return value

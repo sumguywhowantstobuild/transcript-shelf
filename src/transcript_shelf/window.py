@@ -308,9 +308,10 @@ class _ShrinkingRow(QWidget):
 
 class _FlowLayout(QLayout):
     """Puts its widgets on one line while they fit and starts a new line for the next one when not (the narrow
-    counts line: the backup's sentence wraps under the counts on a window too narrow for both)."""
+    counts line: the backup's sentence wraps under the counts on a window too narrow for both; a Needs you row's
+    buttons)."""
 
-    def __init__(self, parent: QWidget, hspacing: int = 8, vspacing: int = 2) -> None:
+    def __init__(self, parent: QWidget | None = None, hspacing: int = 8, vspacing: int = 2) -> None:
         super().__init__(parent)
         self._items = []
         self._h = hspacing
@@ -1729,6 +1730,12 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError):
             self.show_reply(Reply("bad", failure))
 
+    def _open_link(self, url: str) -> None:
+        """Open link on a Needs you row: the link as it was added, in the person's browser. The opener takes no ``http://``
+        address, so one is asked for as ``https://``. The row stays as it is."""
+        scheme, rest = url[:7], url[7:]
+        self._open(f"https://{rest}" if scheme.lower() == "http://" else url, "That link could not be opened.")
+
     def _open_note(self) -> None:
         """The reply line's Open note. The reply may stay on screen long after the worker checked its path, and the folder
         can change in between, so the click goes through the same checked opener as a Filed today row, with the folder and
@@ -2404,7 +2411,7 @@ class MainWindow(QMainWindow):
                   progress.STEP_TAGS.get(item.step, ""), item.message,
                   item.step == "download" and item.file_path is None,  # Drop file… only on a link's download failure
                   progress.file_note(item, now, snapshot.current),
-                  self._offers_processor(item)) for n, item in numbered]
+                  self._offers_processor(item), item.url) for n, item in numbered]
         box.set_header(f"NEEDS YOU {len(shown)}", danger=bool(shown))
         _set_text(self._tabs["needs"], f"NEEDS YOU {len(shown)}")
         _set_property(self._tabs["needs"], "tone", "danger" if shown else "muted")
@@ -2421,7 +2428,7 @@ class MainWindow(QMainWindow):
         box.set_rows([self._needs_row(*each, slot) for each in shown], self._acted)
 
     def _needs_row(self, number: int, id: int, title_text: str, site_text: str, step_tag: str, reason_text: str,
-                   can_drop_file: bool, file_note_text: str, can_use_processor: bool, slot: int) -> QFrame:
+                   can_drop_file: bool, file_note_text: str, can_use_processor: bool, url: str, slot: int) -> QFrame:
         row = QFrame()
         row.setObjectName("needsRow")
         row.setProperty("rowKey", id)
@@ -2470,8 +2477,8 @@ class MainWindow(QMainWindow):
             right.addSpacing(3)
             right.addWidget(note)
         right.addSpacing(8)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(6)
+        buttons = _FlowLayout(hspacing=6, vspacing=6)  # a column too narrow for them all puts the rest on a second line
+        buttons.setContentsMargins(0, 0, 0, 0)
         retry = _outlined_button("retryButton", "Retry", accent=True)
         retry.setAccessibleName(f"Retry number {number}")
         retry.clicked.connect(lambda _checked=False, id=id: self._retry(id))
@@ -2488,10 +2495,14 @@ class MainWindow(QMainWindow):
             use = _outlined_button("useProcessorButton", "Use the processor instead")
             use.setAccessibleName(f"Use the processor instead for number {number}")
             use.clicked.connect(lambda _checked=False, id=id: self._use_processor(id))
-        for each in (retry, use, drop, clear):
+        link = None
+        if url:  # a dropped file with no link has nothing to open
+            link = _outlined_button("openLinkButton", "Open link")
+            link.setAccessibleName(f"Open link number {number}")
+            link.clicked.connect(lambda _checked=False, url=url: self._open_link(url))
+        for each in (retry, use, drop, link, clear):
             if each is not None:
                 buttons.addWidget(each)
-        buttons.addStretch(1)
         right.addLayout(buttons)
         layout.addLayout(right, 1)
         return row

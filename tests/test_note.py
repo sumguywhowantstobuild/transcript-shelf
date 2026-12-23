@@ -13,8 +13,12 @@ from transcript_shelf import rules
 from transcript_shelf.checker import check_note
 from transcript_shelf.download import VideoInfo
 from transcript_shelf.linkline import tags_from_text
-from transcript_shelf.note import escape_body, note_rel, render_note, render_post_note, safe_url, slug, yaml_text
+from transcript_shelf.note import (
+    escape_body, note_rel, render_article_note, render_note, render_post_note, safe_url, slug, yaml_text,
+)
 from transcript_shelf.paragraphs import Paragraph
+from transcript_shelf.repo import _front_matter_value
+from transcript_shelf.xarticle import Article, Piece
 from transcript_shelf.xpost import XPost, post_title
 
 TODAY = date(2026, 10, 29)
@@ -762,3 +766,206 @@ def test_a_dead_link_file_note_keeps_the_link_as_its_source():
     assert "Source: <https://www.facebook.com/watch/?v=1>" in text
     assert split_note(text)[0]["url"] == "https://www.facebook.com/watch/?v=1" and "source_file" not in split_note(text)[0]
     assert check_note(note_rel(info, TODAY), text) == []
+
+
+# --- X Articles --------------------------------------------------------------------------------------------------
+
+ARTICLE_LINK = "https://x.com/mu_author/article/1234567890123"
+MISSING_PART = ("A part of this article couldn't be read, so it is missing here. "
+                "The article's own page has it.")
+KINDS = ["text", "heading", "subheading", "bullet", "number", "quote"]
+MARKERS = {"heading": "## ", "subheading": "### ", "bullet": "- ", "quote": "> ", "text": ""}
+
+
+def make_article(pieces=(Piece("text", "MU words"),), **changes) -> Article:
+    fields = dict(title="MU a made-up title", author="MU Author", posted="November 30, 2026", pieces=tuple(pieces),
+                  incomplete=False)
+    fields.update(changes)
+    return Article(**fields)
+
+
+def render_article(article=None, pasted=ARTICLE_LINK, tags=()) -> str:
+    return render_article_note(article or make_article(), "1234567890123", list(tags), TODAY, pasted)
+
+
+def article_body(text: str) -> str:
+    """The body after the title, source and date lines."""
+    return split_note(text)[2].split("Posted: November 30, 2026\n\n", 1)[1]
+
+
+def test_article_note_word_for_word():
+    pieces = [Piece("heading", "MU big part"), Piece("text", "MU intro (words)."), Piece("subheading", "MU small part"),
+              Piece("bullet", "MU one"), Piece("bullet", "MU two"), Piece("number", "MU first"),
+              Piece("number", "MU second"), Piece("quote", "MU said"), Piece("quote", "MU said again"),
+              Piece("code", "x = 1\n    y = [2]"), Piece("text", "Caption: MU a picture")]
+    note = render_article(make_article(pieces), pasted=ARTICLE_LINK + "?s=20", tags=["ai"])
+    assert note == f"""---
+type: transcript
+tags: ["ai"]
+summary: "MU a made-up title"
+updated: 2026-10-29
+platform: "x"
+url: "{ARTICLE_LINK}"
+title: "MU a made-up title"
+creator: "MU Author"
+video_id: "1234567890123"
+duration_seconds: 0
+transcribed: 2026-10-29
+review: new
+---
+# MU a made-up title
+
+Source: <{ARTICLE_LINK}>
+
+Posted: November 30, 2026
+
+## MU big part
+
+MU intro \\(words\\).
+
+### MU small part
+
+- MU one
+- MU two
+
+1. MU first
+2. MU second
+
+> MU said
+
+> MU said again
+
+```
+x = 1
+    y = [2]
+```
+
+Caption: MU a picture
+"""
+    meta = split_note(note)[0]
+    assert rules.check(meta) == []
+    assert check_note("x/2026-10-29-mu-a-made-up-title-1234567890123.md", note) == []
+    assert list(meta) == list(split_note(render_post())[0])  # the same fields in the same order as a post's note
+
+
+def test_article_note_falls_back_without_a_title_author_or_day():
+    note = render_article(make_article(title="", author="", posted=""))
+    meta = split_note(note)[0]
+    assert (meta["title"], meta["creator"]) == ("(untitled)", "(unknown)")
+    assert "Posted:" not in note
+
+
+HOSTILE_LINES = [
+    "[[MU wikilink]]", "![[MU embed]]", "![i](https://e.invalid/i.png)", "[l](https://e.invalid/)",
+    "<img src=x onerror=a>", "<script>a()</script>", "%%hidden%%", "[!danger] callout", "> [!note] quoted callout",
+    "[ ] task", "- [x] done task", "- item", "+ item", "* item", "1. numbered", "1) numbered too", "---", "===", "***",
+    "___", "```dataviewjs", "~~~", "| a | b |", "|---|---|", "MU words ^block-id", "#tag", "# heading",
+    "## heading", "`= this.file.name`", "$$x$$", "<% tp.user %>", "&lt;b&gt;", "\\", "    indented", "Caption: [[x]]",
+    "[^1]: footnote",
+]
+
+
+def test_a_hostile_article_makes_only_the_five_shapes():
+    """Every body line is the tool's own marker (or none) and then words with nothing left that Markdown or Obsidian
+    reads: each special character is escaped, and no line starts as a list, a numbered list or a quote by itself."""
+    checked = 0
+    for kind in KINDS:
+        note = render_article(make_article([Piece(kind, line) for line in HOSTILE_LINES]))
+        lines = [line for line in article_body(note).split("\n") if line]
+        assert len(lines) == len(HOSTILE_LINES)
+        for number, (line, words) in enumerate(zip(lines, HOSTILE_LINES), start=1):
+            marker = f"{number}. " if kind == "number" else MARKERS[kind]
+            assert line.startswith(marker), (kind, line)
+            rest = line[len(marker):]
+            assert unescape(rest) == cleaned(words), (kind, line)
+            assert not re.match(r"[-+>#=|~`*\s]|\d+[.)]\s", rest), (kind, line)
+            checked += 1
+        assert "<%" not in note
+    assert checked == len(KINDS) * len(HOSTILE_LINES)
+
+
+def fences(body: str) -> list[list[str]]:
+    """The fenced blocks of ``body`` as CommonMark reads them: each block's inside lines. Fails on a fence that never
+    closes, and on a fence of another shape than backticks alone."""
+    blocks, inside, length = [], None, 0
+    for line in body.split("\n"):
+        if inside is None:
+            opened = re.fullmatch(r"(`{3,})", line)
+            if opened:
+                inside, length = [], len(opened[1])
+            else:
+                assert not re.match(r" {0,3}(```|~~~)", line), line
+        elif re.fullmatch(r" {0,3}`{%d,}[ \t]*" % length, line):
+            blocks.append(inside)
+            inside = None
+        else:
+            inside.append(line)
+    assert inside is None, "a fence never closes"
+    return blocks
+
+
+@pytest.mark.parametrize("code", [
+    *(f"before\n{'`' * n}\nafter [[x]]" for n in range(3, 9)),
+    *(f"   {'`' * n}\n![[x]]\n{'`' * n}  " for n in range(3, 9)),
+    "~~~\nMU tildes\n~~~",
+    "```dataviewjs\nMU script\n```",
+    "a `b` ``c``",
+    "plain",
+])
+def test_code_cannot_close_its_own_fence(code):
+    body = article_body(render_article(make_article([Piece("code", code), Piece("text", "MU after")])))
+    assert fences(body) == [code.split("\n")]
+    assert body.endswith("\n\nMU after\n")
+    opening = body.split("\n", 1)[0]
+    assert set(opening) == {"`"} and len(opening) >= 3  # backticks alone: no language name
+
+
+def test_no_note_ever_holds_a_templater_tag(tmp_path):
+    """``<%`` starts a command of the Obsidian plugin Templater, which reads a whole new file, code blocks and front
+    matter included."""
+    title, author = "MU <% tp.file.title %>", 'MU <%* a("b\\c") %>'
+    article = make_article([Piece("code", "x = 1\n<% tp.system %>\n<%-* y %>"), Piece("text", "<% z %>")],
+                           title=title, author=author)
+    post = make_post(text="<% MU %>", author=author, posted="<% MU %>")
+    literal = make_info(title="MU \\x3c% as characters", creator="MU \\x3c% \\\\ too")
+    notes = [
+        (render_article(article), title, author),
+        (render(make_info(title=title, creator=author)), title, author),
+        (render_post(post), post_title(post), author),
+        (render(literal), literal.title, literal.creator),
+    ]
+    for number, (note, wanted_title, wanted_creator) in enumerate(notes):
+        assert "<%" not in note, number
+        meta = split_note(note)[0]
+        assert (meta["title"], meta["creator"]) == (cleaned(wanted_title), cleaned(wanted_creator)), number
+        assert check_note(f"{meta['platform']}/2026-10-29-mu-1.md", note) == [], number
+        path = tmp_path / f"{number}.md"
+        path.write_text(note, encoding="utf-8", newline="\n")
+        assert _front_matter_value(path, "title") == cleaned(wanted_title), number
+        assert _front_matter_value(path, "creator") == cleaned(wanted_creator), number
+    code = article_body(notes[0][0])
+    assert "```" not in code and "x \\= 1" in code and "&lt;\\% tp.system \\%&gt;" in code  # escaped lines, no fence
+
+
+def test_numbers_start_again_after_other_text():
+    pieces = [Piece("number", "a"), Piece("number", "b"), Piece("text", "MU between"), Piece("number", "c"),
+              Piece("number", "d"), Piece("bullet", "e"), Piece("number", "f"), Piece("code", "g"), Piece("number", "h")]
+    assert article_body(render_article(make_article(pieces))) == (
+        "1. a\n2. b\n\nMU between\n\n1. c\n2. d\n\n- e\n\n1. f\n\n```\ng\n```\n\n1. h\n")
+
+
+def test_the_missing_part_line():
+    whole = render_article(make_article(incomplete=False))
+    part = render_article(make_article(incomplete=True))
+    assert MISSING_PART not in whole
+    assert part == whole + "\n" + MISSING_PART + "\n"
+
+
+def test_a_huge_list_in_an_article_is_written_at_once():
+    # joined item by item, this list took 20 s, and the Read panel writes it again on the window's own thread
+    pieces = tuple(Piece("bullet", "&" * 9 + ("\U0001f600" if n == 0 else "")) for n in range(33_000))
+    started = time.perf_counter()
+    text = render_article_note(Article("MU", "MU", "", pieces, False), "1234567890123", [], date(2026, 12, 23),
+                               "https://x.com/mu/status/1234567890123")
+    assert time.perf_counter() - started < 5
+    assert text.count("\n- &amp;") == 33_000
