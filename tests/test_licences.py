@@ -829,15 +829,15 @@ def test_the_qt_source_addresses_are_requested_and_each_must_answer_200(lic):
 def test_a_python_patch_version_that_moved_stops_the_build(lic, tmp_path):
     """Review finding 3: the vendored Python page is the one for the Python the row names; any other build Python stops."""
     rows = lic.VENDORED
-    assert lic.vendored_python_version(rows) == "3.14.10"
-    lic.check_python_version("3.14.10", rows)  # the pinned version passes
+    assert lic.vendored_python_version(rows) == "3.14.11"
+    lic.check_python_version("3.14.11", rows)  # the pinned version passes
     with pytest.raises(lic.LicenceError) as caught:
-        lic.check_python_version("3.14.11", rows)
+        lic.check_python_version("3.14.12", rows)
     message = str(caught.value)
-    assert "3.14.11" in message and "3.14.10" in message and "packaging/licences.py" in message
+    assert "3.14.12" in message and "3.14.11" in message and "packaging/licences.py" in message
     bundle = made_up_bundle(tmp_path)
-    with pytest.raises(lic.LicenceError, match="3.14.11"):  # collect itself refuses, before it writes anything
-        lic.collect(bundle, made_up_components(lic), reader=made_up_reader, installer=True, python_version="3.14.11")
+    with pytest.raises(lic.LicenceError, match="3.14.12"):  # collect itself refuses, before it writes anything
+        lic.collect(bundle, made_up_components(lic), reader=made_up_reader, installer=True, python_version="3.14.12")
     assert not (bundle / "licences").exists()
     with pytest.raises(lic.LicenceError, match="no Python page"):
         lic.vendored_python_version(())
@@ -846,7 +846,7 @@ def test_a_python_patch_version_that_moved_stops_the_build(lic, tmp_path):
 def test_the_vendored_addresses_name_the_pinned_versions(lic):
     qt = [url for _, url, _ in lic.VENDORED if "qt/qtbase" in url or "qt/qtimageformats" in url]
     assert len(qt) >= 40 and all("/v6.12.0/" in url for url in qt)
-    assert any("cpython/v3.14.10/Doc/license.rst" in url for _, url, _ in lic.VENDORED)
+    assert any("cpython/v3.14.11/Doc/license.rst" in url for _, url, _ in lic.VENDORED)
     assert any("mesa-11.2.2" in url for _, url, _ in lic.VENDORED)
     assert any("llvmorg-3.6.2" in url for _, url, _ in lic.VENDORED)
     assert any("libyaml/0.2.5" in url for _, url, _ in lic.VENDORED)
