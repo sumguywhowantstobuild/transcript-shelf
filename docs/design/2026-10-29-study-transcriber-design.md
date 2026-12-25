@@ -161,7 +161,7 @@ shortcut ──> study-transcriber (console)
 - **Working folder:** `%LOCALAPPDATA%\study-transcriber\` holds `yt-dlp.exe` and one fresh folder per run (audio and
   Buzz output). Outside Documents, because Defender Controlled Folder Access blocks Buzz there.
 - **Step 2, download:** yt-dlp with the options the prototype proved: `--no-playlist --playlist-items 1 --impersonate
-  chrome -f ba/b -x --audio-format mp3 --restrict-filenames`, an output name of the form `<platform>-<id>`, `--`
+  chrome -f ba/b -x --audio-format best --restrict-filenames`, an output name of the form `<platform>-<id>`, `--`
   before the link, and the video's metadata printed as JSON for the note. yt-dlp runs `-U` once per session, not per
   link. The exact print format is left to the build. Controlled settings, so stray yt-dlp configuration or plugins
   can't add cookies, commands or other runtimes: `--ignore-config --no-plugin-dirs --no-js-runtimes --js-runtimes deno

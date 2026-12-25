@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from transcript_shelf.engine_helper import FORMAT_WHITELIST
 from transcript_shelf.links import platform_for_host
 from transcript_shelf.names import safe_id
 from transcript_shelf.proc import Result, run, run_watched
@@ -69,8 +70,10 @@ _VIDEO_READERS = ("vm.tiktok",)
 # when the web offers nothing else (the length check then guards against a song). Everything else prefers sound only.
 _SOUND_ONLY = "ba/b"
 _FORMAT_FOR = {"tiktok": "b/ba"}
+# "best" keeps the sound as the site sent it: the engine's FFmpeg reads the kinds sites send (m4a, opus, ogg, mp3 ...), so
+# a conversion would only take time and lose a little of the sound. yt-dlp makes an mp3 only of sound it can't keep.
 # --progress is needed because --print makes yt-dlp quiet; --newline gives each report its own line on stdout.
-_DOWNLOAD_FLAGS = ["-x", "--audio-format", "mp3", "--restrict-filenames",
+_DOWNLOAD_FLAGS = ["-x", "--audio-format", "best", "--restrict-filenames",
                    "--progress", "--newline", "--progress-template",
                    "download:" + PROGRESS_PREFIX + "%(progress.downloaded_bytes)s"]
 
@@ -234,8 +237,11 @@ def _seconds(value: object) -> int | None:
 
 
 def probe_duration(tools: Tools, audio: Path) -> int | None:
-    """The audio's length in whole seconds from FFprobe, or None when it cannot say."""
-    command = [*tools.ffprobe, "-v", "error", "-show_entries", "format=duration",
+    """The audio's length in whole seconds from FFprobe, or None when it cannot say. The file is as a site sent it, so
+    FFprobe may only read a plain file, and only as one of the self-contained formats the engine takes: a playlist or list
+    of files that points at other media is refused before anything it names is opened."""
+    command = [*tools.ffprobe, "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", FORMAT_WHITELIST,
+               "-show_entries", "format=duration",
                "-of", "default=noprint_wrappers=1:nokey=1", str(audio)]
     try:
         result = run(command, timeout=_PROBE_SECONDS)
@@ -461,7 +467,7 @@ class _DownloadWatch:
 
     def alive(self) -> bool:
         """Once yt-dlp has reported bytes: True when the files in the run folder are bigger in total than ever
-        before, which is FFmpeg writing the mp3 after the last byte came in. yt-dlp's own error file does not
+        before, which is FFmpeg writing the sound file after the last byte came in. yt-dlp's own error file does not
         count: warnings it prints while it retries are not data."""
         if self._bytes < 0:
             return False

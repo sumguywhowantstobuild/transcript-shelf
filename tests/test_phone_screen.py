@@ -1678,7 +1678,7 @@ def test_an_empty_check_says_nothing_yet_in_the_status_and_the_footer_and_a_late
     click(page, "phoneCheckNow")
     assert text_of(page, "phoneReply") == "› Checking the phone inbox now."
     link.checking = True
-    qtbot.wait(40)
+    wait_for(qtbot, lambda: text_of(page, "phoneStatus") == "Checking…")
     link.checking = False
     link.listed = 1  # the check read the list and found nothing for this page
     wait_for(qtbot, lambda: text_of(page, "phoneStatus") == NOTHING)
@@ -1711,7 +1711,7 @@ def test_a_check_that_ended_with_a_problem_puts_the_problem_in_the_footer(make, 
     page = phone(make(None))
     click(page, "phoneCheckNow")
     link.checking = True
-    qtbot.wait(40)
+    wait_for(qtbot, lambda: text_of(page, "phoneStatus") == "Checking…")
     link.problem = "Phone inbox: can't reach GitHub. Trying again in 5 minutes."
     link.checking = False
     wait_for(qtbot, lambda: text_of(page, "phoneReply") == f"› {link.problem}")
@@ -1726,7 +1726,7 @@ def test_renew_step_four_says_nothing_yet_after_an_empty_check_and_a_later_recei
     assert text_of(page, "renewStatus") == "Share a post from the phone, then check."
     click(page, "renewCheckNow")
     link.checking = True
-    qtbot.wait(40)
+    wait_for(qtbot, lambda: text_of(page, "renewStatus") == "Checking…")
     link.checking = False
     link.listed = 6
     wait_for(qtbot, lambda: text_of(page, "renewStatus") == NOTHING)

@@ -6,6 +6,7 @@ readers wrong shapes and the downloader paths that point outside the run folder.
 
 import json
 import random
+import shutil
 import subprocess
 import sys
 import time
@@ -43,7 +44,7 @@ GLOBAL_FLAGS = [
 STALL = "No new data for 5 minutes, so the download was stopped."
 UNSTOPPABLE = ("The stuck download could not be stopped. Close this window and open it again; "
                "if links still fail, restart the laptop.")
-DOWNLOAD_FLAGS = [["-f", "ba/b"], ["-x"], ["--audio-format", "mp3"], ["--restrict-filenames"],
+DOWNLOAD_FLAGS = [["-f", "ba/b"], ["-x"], ["--audio-format", "best"], ["--restrict-filenames"],
                   ["--progress"], ["--newline"],
                   ["--progress-template", "download:[st-bytes] %(progress.downloaded_bytes)s"]]
 # TikTok's own audio-only format is the post's attached song, so TikTok asks for the video stream with its sound
@@ -120,7 +121,7 @@ def test_tiktok_downloads_the_video_stream_not_a_song(tools, tmp_path):
     # one format request: the best with video and sound first; audio-only only after it, never first
     assert format_of(command) == ["b/ba"]
     for flag in TIKTOK_DOWNLOAD_FLAGS:
-        assert has_flag(command, flag), flag  # the mp3 conversion and every other flag stay as they were
+        assert has_flag(command, flag), flag  # the sound kept as it came, and every other flag, as elsewhere
     assert command[-2:] == ["--", URL] and command.count(URL) == 1
 
 
@@ -309,13 +310,13 @@ def test_a_missing_ytdlp_is_a_download_failure(tmp_path):
 
 def test_download_returns_the_printed_file(tools, tmp_path):
     path = download(tools, URL, tmp_path, INFO)
-    assert path == tmp_path / "youtube-abc123.mp3" and path.read_bytes() == b"audio"
+    assert path == tmp_path / "youtube-abc123.opus" and path.read_bytes() == b"audio"
 
 
 def test_download_works_in_a_folder_with_a_percent_sign(tools, tmp_path):
     run_dir = tmp_path / "100%"
     path = download(tools, URL, run_dir, INFO)
-    assert path == run_dir / "youtube-abc123.mp3" and path.is_file()
+    assert path == run_dir / "youtube-abc123.opus" and path.is_file()
 
 
 def test_download_succeeding_without_printing_a_path_fails(tools, tmp_path, monkeypatch):
@@ -402,7 +403,7 @@ def test_download_progress_reaches_the_box(tools, tmp_path, monkeypatch):
         box.set_bytes(count)
 
     path = download(tools, URL, tmp_path, INFO, on_bytes=on_bytes)
-    assert path == tmp_path / "youtube-abc123.mp3"
+    assert path == tmp_path / "youtube-abc123.opus"
     assert counts == [1024, 3400000]
     assert box.get() == Progress("download", 0.0, None, 3400000)
     view = now_view(box.get(), ("", ""), 12.0, False)
@@ -433,7 +434,7 @@ def test_long_conversion_after_download_not_stopped(tools, tmp_path, monkeypatch
     # 3 s, not less: the limit also covers the fake yt-dlp's Python starting, seconds on a cold start under load.
     path = download(tools, URL, tmp_path, INFO, on_bytes=counts.append, stall_seconds=3, tick=0.05, kill_wait=5)
     assert time.monotonic() - started > 3  # it ran past the limit, so the growth really held it off
-    assert path == tmp_path / "youtube-abc123.mp3" and path.stat().st_size > len(b"audio")
+    assert path == tmp_path / "youtube-abc123.opus" and path.stat().st_size > len(b"audio")
     assert counts == [1000, 2000]
 
 
@@ -602,6 +603,23 @@ def test_probe_duration(tools, tmp_path, monkeypatch):
     for printed in ("N/A", " ", "nan", "inf", "-3"):  # (Windows treats an empty variable as unset)
         monkeypatch.setenv("FAKE_FFPROBE_OUT", printed)
         assert probe_duration(tools, audio) is None, printed
+
+
+def test_the_probe_reads_a_playlist_in_a_downloads_place_as_nothing(tmp_path):
+    """With the real FFprobe: a site can send a playlist or a list of files under a sound file's name. The probe refuses it
+    before it opens what it names (and a plain look would open it), while a real sound still gives its length."""
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("FFmpeg is not installed here")
+    real = Tools(ytdlp=[], engine=[], engine_dir=tmp_path, ffprobe=["ffprobe"])
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=2",
+                    str(tmp_path / "secret.mp3")], check=True)
+    assert probe_duration(real, tmp_path / "secret.mp3") == 2
+    trap = tmp_path / "x.m4a"
+    trap.write_text("ffconcat version 1.0\nfile secret.mp3\nduration 2\n", encoding="utf-8")
+    plain = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of",
+                            "default=noprint_wrappers=1:nokey=1", str(trap)], capture_output=True, text=True)
+    assert plain.stdout.startswith("2.")  # without the limits it reads the other file
+    assert probe_duration(real, trap) is None
 
 
 def test_a_probe_that_hangs_is_stopped_and_gives_no_length(tools, tmp_path, monkeypatch):
