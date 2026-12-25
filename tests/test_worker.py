@@ -365,7 +365,7 @@ def test_partial_download_not_reused(ctx, line, home, ytdlp_calls):
     item = start(line)
     stray = home / "runs" / "left-behind"
     stray.mkdir(parents=True)
-    (stray / "youtube-abc123.mp3").write_bytes(b"half a download")
+    (stray / "youtube-abc123.opus").write_bytes(b"half a download")
     line.set_run_dir(item.id, str(stray))  # recorded, but the download never finished: no audio recorded
     process(current(line), ctx)
     saved = current(line)
@@ -3701,7 +3701,7 @@ def test_a_stop_before_the_captions_are_copied_leaves_the_folder_to_the_recovere
     assert work_one(ctx, finished.append) is True
     assert [o.kind for o in finished] == ["duplicate"] and line.snapshot().done == 1
     assert removals == [] and (folder / "engine-1" / "captions.srt").is_file()  # the engine's captions, and the audio, are still there
-    assert any(path.suffix == ".mp3" for path in folder.iterdir())
+    assert any(path.suffix == ".opus" for path in folder.iterdir())
 
 
 def test_the_unfinished_folder_of_a_retry_is_never_deleted_through_a_junctioned_runs_folder(ctx, line, home, tmp_path):

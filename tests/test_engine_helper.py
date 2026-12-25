@@ -63,9 +63,17 @@ def test_ffmpeg_reads_a_playlist_or_a_list_of_files_as_nothing(tmp_path):
         plain = [part for part in ffmpeg_command(manifest) if part not in
                  ("-protocol_whitelist", "file", "-format_whitelist", engine_helper.FORMAT_WHITELIST)]
         assert subprocess.run(plain, capture_output=True, cwd=tmp_path).stdout  # without them it decodes the other file
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=1",
-                    str(tmp_path / "ok.m4a")], check=True)
-    assert subprocess.run(ffmpeg_command(tmp_path / "ok.m4a"), capture_output=True).stdout  # a real file still decodes
+
+
+@pytest.mark.parametrize("name", ["a.m4a", "a.opus", "a.ogg", "a.mp3", "a.flac"])
+def test_ffmpeg_reads_each_kind_of_sound_a_download_can_be(tmp_path, name):
+    """With the real FFmpeg: a download keeps the sound as the site sent it, so the helper's command reads each kind whole."""
+    if not shutil.which("ffmpeg"):
+        pytest.skip("FFmpeg is not installed here")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=duration=3", str(tmp_path / name)],
+                   check=True)
+    done = subprocess.run(ffmpeg_command(tmp_path / name), capture_output=True)
+    assert done.returncode == 0 and 2.9 < len(done.stdout) / 2 / 16000 < 3.2  # 16-bit samples, 16,000 a second
 
 
 def test_parse_args_takes_the_three_positional_arguments_in_order():

@@ -82,7 +82,7 @@ def main(argv: list[str]) -> int:
     if mode == "path":
         print(os.environ.get("FAKE_YTDLP_PATH", ""))
         return 0
-    template = argv[argv.index("-o") + 1].replace("%(ext)s", "mp3").replace("%%", "%")
+    template = argv[argv.index("-o") + 1].replace("%(ext)s", "opus").replace("%%", "%")
     target = Path(template)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b"audio")
