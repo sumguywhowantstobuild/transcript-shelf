@@ -4674,7 +4674,7 @@ def test_read_is_not_opened_over_the_settings_screen(make_fake, qtbot, fake, rep
 
 def _library_of_one(tmp_path, store):
     """A library with git and one committed note, filed today as the board knows it; its name and the repo."""
-    from test_commit import make_repo
+    from repo_original import make_repo
     from test_delete import file_it
 
     from transcript_shelf.line import FiledNote, folder_key

@@ -30,16 +30,18 @@ It runs side by side, and passes only when all four ran and passed:
   `test_history_holds_no_private_marker`. It must pass before the repository is made public. It shows no value from the
   list: a hit is named by where it is and the first three characters and the length of the marker.
 
-Each check's output is in `.check-logs\<name>.log`. Measured on the development laptop on 2026-12-02 with `--workers
-4` (the setting for sharing the machine with other work): 5518 tests passed, 11 skipped and 2 expected failures, in 6
-minutes 17 seconds of test time; the whole check, with the secret scan and the audit running beside it, took 378
-seconds. On every core it is faster; one process is slower still. CI's Windows test job took about 11 minutes when
+Each check's output is in `.check-logs\<name>.log`. Measured on the development laptop (16 test processes) on 2026-12-25: 6932
+tests passed, 14 skipped and 2 expected failures, in 7 minutes 34 seconds; the secret scan and the audit, which run beside
+them, take a few seconds. The time varies by a minute or so with what else the laptop is doing. With `--workers 4` (the setting
+for sharing the machine with other work) it takes longer, and one process is slower still. CI's Windows test job took about 11 minutes when
 last measured, against a 20-minute limit. The skipped tests need something this account or machine lacks (a right to
 make file links, Node for the phone scripts, or the screenshots only a builder takes). The two expected failures are
 two known gaps in `tests/test_worker.py`, marked `xfail` (strict: they would fail the run if they started passing
 without the mark being removed).
 
-The tests alone: `.venv\Scripts\python.exe -m pytest -q -n auto`. CI (`.github/workflows/ci.yml`) runs the tests on
+The tests alone: `.venv\Scripts\python.exe -m pytest -q -n auto`. The whole suite without `-n` stops with a message
+instead of running in one process, which takes several times as long; `-n 0` asks for one process on purpose. One file, or a
+few, need no `-n`. CI (`.github/workflows/ci.yml`) runs the tests on
 Windows, a secret scan, `pip-audit` on every pinned file, that the engine's pinned packages install, and, on pull
 requests to `main` and on every push to `main`, builds the installer and installs, upgrades and uninstalls it on a clean
 runner (`.github/workflows/build-installer.yml`, the same build the release workflow runs). The same job then does it from

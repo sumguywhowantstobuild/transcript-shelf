@@ -15,6 +15,7 @@ import pytest  # noqa: E402
 import fake_credential  # noqa: E402
 import qt_teardown  # noqa: E402
 from ci_runner import on_ci_runner  # noqa: E402
+from repo_original import RepoCopies  # noqa: E402
 from transcript_shelf.line import MemoryLine  # noqa: E402
 
 # Before any test: the real credential backend is covered for the whole life of this process, so only the active real_store
@@ -224,6 +225,35 @@ def collect_windows_runner_tests(items, env: dict[str, str], platform: str) -> N
 
 def pytest_collection_modifyitems(config, items):
     collect_windows_runner_tests(items, dict(os.environ), sys.platform)
+
+
+WHOLE_RUN = 3000  # selected tests: more than any one file or hand-picked few, and well under the whole suite
+
+
+def refuse_a_slow_whole_run(config, selected: int) -> None:
+    """The whole suite in one process takes several times as long as on every core, and a plain ``pytest`` runs it that way
+    without a word. So it stops and names the two ways to ask: ``-n auto``, or ``-n 0`` for one process on purpose. Without
+    xdist (``-p no:xdist``) there is no choice to make, and a listing runs no test."""
+    option = config.option
+    lists_only = option.collectonly or option.showfixtures or option.show_fixtures_per_test or option.setupplan
+    if (selected < WHOLE_RUN or lists_only or hasattr(config, "workerinput")
+            or not config.pluginmanager.hasplugin("xdist")):
+        return
+    if option.numprocesses is None and option.dist == "no":
+        raise pytest.UsageError(
+            f"{selected} tests in one process would take a very long time. Add -n auto to use every core, or -n 0 if "
+            "one process is what you want.")
+
+
+def pytest_collection_finish(session):
+    """After ``-k``, ``-m`` and ``--deselect`` have taken their tests out, so the count is of what would run."""
+    refuse_a_slow_whole_run(session.config, len(session.items))
+
+
+@pytest.fixture(scope="session")
+def repo_copy(tmp_path_factory):
+    """``repo_copy(path)`` puts a temp git repo with one commit at ``path`` (see ``repo_original.RepoCopies``)."""
+    return RepoCopies(lambda: tmp_path_factory.mktemp("repo-original"))
 
 
 @pytest.fixture(autouse=True)

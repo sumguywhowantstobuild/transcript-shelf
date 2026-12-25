@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_captions_store import make_file_link
-from test_commit import Spy, commit_count, git, head, make_bare, make_repo
+from test_commit import Spy, commit_count, git, head, make_bare
 from test_repo import make_dir_link
 
 from transcript_shelf import commit, deleted, worker
@@ -45,8 +45,8 @@ IN_THE_WAY = "Not brought back: a note is already at that place in your folder."
 
 
 @pytest.fixture
-def repo(tmp_path):
-    return make_repo(tmp_path / "transcripts")
+def repo(tmp_path, repo_copy):
+    return repo_copy(tmp_path / "transcripts")
 
 
 @pytest.fixture
