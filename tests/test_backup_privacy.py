@@ -12,7 +12,7 @@ from dataclasses import replace
 
 import pytest
 from fake_github import NOT_FOUND, FakeGitHub, response
-from test_commit import Spy, commit_count, file_note, git, make_bare, make_repo
+from test_commit import Spy, commit_count, file_note, git, make_bare
 
 from transcript_shelf import commit, net
 from transcript_shelf.commit import PrivacyGate, PushResult, backup_privacy, flush_outbox, parse_github_remote, push_backup
@@ -184,8 +184,8 @@ def test_the_same_repository_in_the_other_spelling_is_still_asked_about_by_addre
 # ---- push_backup behind the gate -------------------------------------------------------------------------------------
 
 @pytest.fixture
-def repo(tmp_path):
-    return make_repo(tmp_path / "transcripts")
+def repo(tmp_path, repo_copy):
+    return repo_copy(tmp_path / "transcripts")
 
 
 @pytest.fixture

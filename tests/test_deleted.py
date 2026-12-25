@@ -59,18 +59,8 @@ def home(tmp_path):
 
 
 @pytest.fixture
-def repo(tmp_path):
-    path = tmp_path / "transcripts"
-    path.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True, capture_output=True)
-    for name, value in (("user.name", "Test"), ("user.email", "test@example.invalid"),
-                        ("commit.gpgsign", "false"), ("core.autocrlf", "false"),
-                        ("core.hooksPath", str(path.parent / "no-hooks"))):
-        git(path, "config", name, value)
-    (path / MARKER).write_bytes(b"")
-    git(path, "add", "--", MARKER)
-    git(path, "commit", "-q", "-m", "first")
-    return path
+def repo(tmp_path, repo_copy):
+    return repo_copy(tmp_path / "transcripts", MARKER, "")
 
 
 @pytest.fixture

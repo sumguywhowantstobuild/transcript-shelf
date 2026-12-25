@@ -17,36 +17,13 @@ from transcript_shelf.linestore import LineStore
 from transcript_shelf.proc import Result, run
 from transcript_shelf.settings import Settings
 from pid_guard import open_listed, stop_and_close
+from repo_original import git, local_identity
 from test_proc import wait_until_gone
 
 FAKE_GIT_HANG = Path(__file__).parent / "fakes" / "fake_git_hang.py"
 NOTE = "youtube/2026-11-02-a-talk-abc123.md"
 OTHER = "tiktok/2026-11-02-another-77.md"
 THIRD = "other/2026-11-02-third-9.md"
-
-
-def git(repo, *args, check=True) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=check)
-
-
-def local_identity(path: Path) -> None:
-    """The repo's own identity (CI has none), no signing, and no hooks: a laptop's machine-wide hooks path may
-    refuse commits by an author it does not know."""
-    for name, value in (("user.name", "Test"), ("user.email", "test@example.invalid"),
-                        ("commit.gpgsign", "false"), ("core.autocrlf", "false"),
-                        ("core.hooksPath", str(path.parent / "no-hooks"))):
-        git(path, "config", name, value)
-
-
-def make_repo(path: Path) -> Path:
-    """A repo on main with its own identity and one commit."""
-    path.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True, capture_output=True)
-    local_identity(path)
-    (path / "README.md").write_text("transcripts\n", encoding="utf-8")
-    git(path, "add", "--", "README.md")
-    git(path, "commit", "-q", "-m", "first")
-    return path
 
 
 def make_bare(path: Path) -> Path:
@@ -63,8 +40,8 @@ def backup_is_private(monkeypatch):
 
 
 @pytest.fixture
-def repo(tmp_path):
-    return make_repo(tmp_path / "transcripts")
+def repo(tmp_path, repo_copy):
+    return repo_copy(tmp_path / "transcripts")
 
 
 @pytest.fixture
